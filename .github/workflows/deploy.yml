@@ -1,0 +1,102 @@
+# Builds the data from the current OpenStreetMap extract, tests and builds the
+# app, checks it works offline, and publishes it to GitHub Pages.
+#
+# Repository setup: Settings → Pages → Build and deployment → Source:
+# "GitHub Actions".
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Mondays 03:00 UTC (11:00 in Ulaanbaatar): fresh roads, places and fuel stations.
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      # pipeline/run.sh makes its own virtualenv; pip's download cache is
+      # shared with it, so cached wheels keep its install fast.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Date for the extract cache
+        id: day
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      # Geofabrik publishes the extract daily; reruns on the same day reuse it.
+      - name: Cache the Geofabrik extract
+        uses: actions/cache@v6
+        with:
+          path: pipeline/.cache/mongolia-latest.osm.pbf
+          key: osm-mongolia-${{ steps.day.outputs.day }}
+
+      - name: Download the Geofabrik extract (checksum verified)
+        run: sh scripts/fetch-osm.sh pipeline/.cache/mongolia-latest.osm.pbf
+
+      - name: Build the data (roads, places, fuel stations)
+        run: sh pipeline/run.sh
+
+      - run: npm ci
+
+      - run: npm test
+
+      - run: npm run build
+
+      - name: Check the build works offline
+        run: |
+          npx playwright install --with-deps chromium
+          npx vite preview --port 5190 --strictPort > preview.log 2>&1 &
+          node scripts/check-offline.mjs --url http://localhost:5190/ --wait 60
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Build'
+            echo
+            echo '| File | Bytes |'
+            echo '| --- | ---: |'
+            for f in dist/data/* dist/sw.js; do
+              [ -f "$f" ] && echo "| ${f#dist/} | $(wc -c < "$f" | tr -d ' ') |"
+            done
+            [ -f dist/data/meta.json ] && { echo; echo '```json'; cat dist/data/meta.json; echo; echo '```'; }
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

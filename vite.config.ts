@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite';
 import preact from '@preact/preset-vite';
+import { pwa } from './src/pwa/plugin.ts';
 
 export default defineConfig({
   base: './',
-  plugins: [preact()],
+  plugins: [preact(), pwa()],
   build: {
     target: 'es2020',
     sourcemap: false,

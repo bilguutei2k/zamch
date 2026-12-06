@@ -1,0 +1,268 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ROAD_CLASS, type DataMeta, type FuelFile, type LoadProgress, type PlacesFile } from '../contracts';
+import { encodeGraph, gzipGraph, type FxEdge, type FxNode } from './__fixtures__/encode';
+import { RoutingClient, RoutingError } from './client';
+import { createRoutingHandler } from './handler';
+import type { WorkerRequest } from './protocol';
+
+/** Runs the real worker handler in-process, with structured cloning like a real worker. */
+class FakeWorker extends EventTarget {
+  terminated = false;
+  private readonly handle = createRoutingHandler((msg) => {
+    const data = structuredClone(msg);
+    setTimeout(() => {
+      if (!this.terminated) this.dispatchEvent(new MessageEvent('message', { data }));
+    }, 0);
+  });
+  postMessage(msg: WorkerRequest): void {
+    const data = structuredClone(msg);
+    setTimeout(() => void this.handle(data), 0);
+  }
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+const BASE = 'https://example.test/app/data/';
+
+const nodes: FxNode[] = [
+  { lat: 47.9, lon: 106.9 },
+  { lat: 47.9, lon: 106.6 },
+  { lat: 48.0, lon: 106.3 },
+];
+const edges: FxEdge[] = [
+  { a: 0, b: 1, cls: ROAD_CLASS.trunk, surface: 'paved', name: 'А0501' },
+  { a: 1, b: 2, cls: ROAD_CLASS.primary, surface: 'unpaved' },
+];
+
+const places: PlacesFile = {
+  version: 1,
+  places: [
+    { id: 'n1', name: 'Эхлэл', kind: 'town', lat: 47.9, lon: 106.9, rank: 10, node: 0, snapM: 0 },
+    { id: 'n2', name: 'Дунд', kind: 'village', lat: 47.905, lon: 106.6, rank: 5, node: 1, snapM: 550 },
+    { id: 'n3', name: 'Хол', kind: 'village', lat: 47.5, lon: 106.6, rank: 5, node: 1, snapM: 44000 },
+  ],
+};
+const fuel: FuelFile = { version: 1, stations: [{ id: 'n9', lat: 47.901, lon: 106.75, brand: 'Петровис' }] };
+
+function meta(graphBytes: number): DataMeta {
+  return {
+    version: 1,
+    osmTimestamp: '2026-12-01T00:00:00Z',
+    builtAt: '2026-12-02T00:00:00Z',
+    counts: { nodes: 3, edges: 2, shapePoints: 0, places: 3, fuel: 1, roadKm: 60 },
+    files: {
+      graph: { path: 'graph.bin.gz', bytes: graphBytes, sha256: '' },
+      places: { path: 'places.json', bytes: 0, sha256: '' },
+      fuel: { path: 'fuel.json', bytes: 0, sha256: '' },
+    },
+  };
+}
+
+interface Served {
+  body: Uint8Array | string;
+  status?: number;
+  headers?: Record<string, string>;
+}
+
+function serve(files: Record<string, Served>, chunk = 64) {
+  const fetchMock = vi.fn(async (url: string) => {
+    const f = files[url.replace(BASE, '')];
+    if (!f) return new Response('not found', { status: 404 });
+    const bytes = typeof f.body === 'string' ? new TextEncoder().encode(f.body) : f.body;
+    let off = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(ctrl) {
+        if (off >= bytes.length) {
+          ctrl.close();
+          return;
+        }
+        ctrl.enqueue(bytes.slice(off, off + chunk));
+        off += chunk;
+      },
+    });
+    return new Response(stream, { status: f.status ?? 200, headers: f.headers });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+function standardFiles(opts: { contentLength?: boolean; graph?: Uint8Array } = {}): Record<string, Served> {
+  const gz = opts.graph ?? gzipGraph(encodeGraph(nodes, edges));
+  return {
+    'graph.bin.gz': {
+      body: gz,
+      headers: opts.contentLength === false ? {} : { 'content-length': String(gz.length) },
+    },
+    'meta.json': { body: JSON.stringify(meta(gz.length)) },
+    'places.json': { body: JSON.stringify(places) },
+    'fuel.json': { body: JSON.stringify(fuel) },
+  };
+}
+
+function client(): RoutingClient {
+  return new RoutingClient(BASE, () => new FakeWorker() as unknown as Worker);
+}
+
+async function rejection(p: Promise<unknown>): Promise<RoutingError> {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(RoutingError);
+    return e as RoutingError;
+  }
+  throw new Error('expected a rejection');
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('RoutingClient', () => {
+  it('loads with byte progress, then routes and finds things along the route', async () => {
+    const files = standardFiles();
+    serve(files);
+    const router = client();
+    const progress: LoadProgress[] = [];
+    const p1 = router.load((p) => progress.push(p));
+    expect(router.load()).toBe(p1);
+    const m = await p1;
+    expect(m.counts.edges).toBe(2);
+    const total = (files['graph.bin.gz'].body as Uint8Array).length;
+    expect(progress.length).toBeGreaterThan(2);
+    expect(progress.every((p) => p.totalBytes === total)).toBe(true);
+    for (let i = 1; i < progress.length; i++) {
+      expect(progress[i].loadedBytes).toBeGreaterThanOrEqual(progress[i - 1].loadedBytes);
+    }
+    expect(progress[progress.length - 1].loadedBytes).toBe(total);
+
+    const res = await router.route({ lat: 47.9, lon: 106.9 }, { lat: 48.0, lon: 106.3 }, 'fastest');
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const route = res.route;
+    expect(route.coords).toBeInstanceOf(Float64Array);
+    expect(route.coords.length).toBe(6);
+    expect(route.segments.map((s) => s.name ?? null)).toEqual(['А0501', null]);
+
+    const along = await router.placesAlong(route, 1000);
+    expect(along.map((a) => a.item.id)).toEqual(['n1', 'n2']);
+    // 556 m north of node 1, but nearer to the next edge heading north-west.
+    expect(along[1].offsetM).toBeGreaterThan(400);
+    expect(along[1].offsetM).toBeLessThan(556);
+    const stations = await router.fuelAlong(route, 500);
+    expect(stations).toHaveLength(1);
+    expect(stations[0].item.brand).toBe('Петровис');
+    expect(stations[0].distM).toBeGreaterThan(10_000);
+    // The route is still usable after the round trips.
+    expect(route.coords.length).toBe(6);
+    router.terminate();
+  });
+
+  it('lets later callers listen to the same download, and tells late ones it finished', async () => {
+    serve(standardFiles());
+    const router = client();
+    const first: LoadProgress[] = [];
+    const second: LoadProgress[] = [];
+    const p = router.load((x) => first.push(x));
+    expect(router.load((x) => second.push(x))).toBe(p);
+    await p;
+    expect(second.length).toBe(first.length);
+    const late: LoadProgress[] = [];
+    await router.load((x) => late.push(x));
+    expect(late).toEqual([first[first.length - 1]]);
+  });
+
+  it('falls back to the size in meta.json when there is no Content-Length', async () => {
+    const files = standardFiles({ contentLength: false });
+    serve(files);
+    const router = client();
+    const progress: LoadProgress[] = [];
+    await router.load((p) => progress.push(p));
+    const last = progress[progress.length - 1];
+    expect(last.loadedBytes).toBe((files['graph.bin.gz'].body as Uint8Array).length);
+    expect(last.totalBytes === null || last.totalBytes === last.loadedBytes).toBe(true);
+  });
+
+  it('accepts a graph the server already decompressed', async () => {
+    const raw = new Uint8Array(encodeGraph(nodes, edges));
+    serve(standardFiles({ graph: raw }));
+    const router = client();
+    await router.load();
+    expect((await router.route(nodes[0], nodes[2], 'paved')).ok).toBe(true);
+  });
+
+  it('uses fflate when DecompressionStream is missing', async () => {
+    vi.stubGlobal('DecompressionStream', undefined);
+    serve(standardFiles());
+    const router = client();
+    await router.load();
+    expect((await router.route(nodes[0], nodes[2], 'fastest')).ok).toBe(true);
+  });
+
+  it('reports not-loaded before load()', async () => {
+    serve(standardFiles());
+    expect(await client().route(nodes[0], nodes[2], 'fastest')).toEqual({ ok: false, reason: 'not-loaded' });
+  });
+
+  it('rejects with a network error on HTTP failures, and can retry', async () => {
+    const files = standardFiles();
+    const missing = { ...files };
+    delete missing['graph.bin.gz'];
+    serve(missing);
+    const router = client();
+    const err = await rejection(router.load());
+    expect(err.kind).toBe('network');
+    expect(await router.route(nodes[0], nodes[2], 'fastest')).toEqual({ ok: false, reason: 'not-loaded' });
+    serve(files);
+    await router.load();
+    expect((await router.route(nodes[0], nodes[2], 'fastest')).ok).toBe(true);
+  });
+
+  it('rejects with a network error when fetch itself fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      }),
+    );
+    expect((await rejection(client().load())).kind).toBe('network');
+  });
+
+  it('rejects damaged data as corrupt', async () => {
+    const gz = gzipGraph(encodeGraph(nodes, edges));
+    const damaged = gz.slice(0, gz.length - 20);
+    serve(standardFiles({ graph: damaged }));
+    expect((await rejection(client().load())).kind).toBe('corrupt');
+
+    serve({ ...standardFiles(), 'places.json': { body: '{"version":1,' } });
+    expect((await rejection(client().load())).kind).toBe('corrupt');
+  });
+
+  it('rejects newer data formats as unsupported', async () => {
+    serve(standardFiles({ graph: gzipGraph(encodeGraph(nodes, edges, { version: 2 })) }));
+    expect((await rejection(client().load())).kind).toBe('unsupported');
+    serve({ ...standardFiles(), 'meta.json': { body: JSON.stringify({ ...meta(1), version: 2 }) } });
+    expect((await rejection(client().load())).kind).toBe('unsupported');
+  });
+
+  it('rejects in-flight requests on terminate()', async () => {
+    serve(standardFiles());
+    const router = client();
+    const p = router.load();
+    router.terminate();
+    expect((await rejection(p)).kind).toBe('network');
+    // A terminated client can load again with a fresh worker.
+    await router.load();
+    expect((await router.route(nodes[0], nodes[2], 'fastest')).ok).toBe(true);
+  });
+
+  it('reports a worker that fails to start', async () => {
+    serve(standardFiles());
+    const router = new RoutingClient(BASE, () => {
+      const w = new FakeWorker();
+      setTimeout(() => w.dispatchEvent(new Event('error')), 0);
+      return w as unknown as Worker;
+    });
+    expect((await rejection(router.load())).kind).toBe('network');
+  });
+});

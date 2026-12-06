@@ -1,0 +1,3 @@
+# Python bytecode anywhere under pipeline/ (the root .gitignore only covers pipeline/__pycache__/)
+__pycache__/
+*.pyc

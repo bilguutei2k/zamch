@@ -10,3 +10,4 @@ pipeline/.cache/
 pipeline/__pycache__/
 pipeline/.venv/
 shots/
+*.tsbuildinfo

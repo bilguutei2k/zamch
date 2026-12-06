@@ -4,10 +4,53 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Замч</title>
-    <meta name="description" content="" />
+    <meta
+      name="description"
+      content="Монгол орны аль ч хоёр газрын хооронд машинаар явах зам: хаана, хэдэн цагт ямар цаг агаар, харанхуйтай таарах, шатахуун түгээх станц, хэзээ гарвал дээр болох."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#F5F4F0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111316" media="(prefers-color-scheme: dark)" />
+    <script>
+      // Apply the stored theme before first paint, so there is no flash.
+      (function () {
+        try {
+          var t = localStorage.getItem('zamch.theme');
+          if (t === 'light' || t === 'dark') {
+            document.documentElement.setAttribute('data-theme', t);
+            var c = t === 'dark' ? '#111316' : '#F5F4F0';
+            var metas = document.querySelectorAll('meta[name="theme-color"]');
+            for (var i = 0; i < metas.length; i++) {
+              metas[i].setAttribute('data-media', metas[i].getAttribute('media') || '');
+              metas[i].removeAttribute('media');
+              metas[i].setAttribute('content', c);
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="icon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="mn_MN" />
+    <meta property="og:site_name" content="Замч" />
+    <meta property="og:title" content="Замч" />
+    <meta
+      property="og:description"
+      content="Монгол орны аль ч хоёр газрын хоорондох зам, замд таарах цаг агаар, харанхуй, шатахуун түгээх станц."
+    />
+    <meta property="og:image" content="og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
   </head>
   <body>
     <div id="app"></div>
+    <noscript>
+      <p style="font-family: sans-serif; padding: 16px">Замч ажиллахын тулд хөтчийн JavaScript асаалттай байх шаардлагатай.</p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
