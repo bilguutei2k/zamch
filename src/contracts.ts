@@ -76,6 +76,8 @@ export interface Place {
   soum?: string;
   /** Latin spelling from OSM (name:en, int_name, name:latin) for Latin-typed search. */
   latin?: string;
+  /** Other Cyrillic names people search by: old_name, alt_name, short_name (e.g. «Өндөрхаан» for Чингис хот, «УБ»). */
+  alt?: string[];
   /** Elevation in metres when OSM has it (passes, lakes). */
   ele?: number;
   /** Search/display weight; higher is more prominent. */
