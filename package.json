@@ -11,7 +11,9 @@
     "lint": "oxlint src",
     "typecheck": "tsc -b",
     "data": "sh pipeline/run.sh",
-    "shots": "node scripts/shots.mjs"
+    "shots": "node scripts/shots.mjs",
+    "perf": "node scripts/perf.mjs",
+    "check:offline": "node scripts/check-offline.mjs"
   },
   "dependencies": {
     "@fontsource-variable/ibm-plex-sans": "^5.3.1",

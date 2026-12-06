@@ -16,11 +16,14 @@
   --ink-2: #4a5059;
   --ink-3: #646973;
   --line: #d8d6d0;
-  --line-strong: #b9b6ae;
+  /* Input and control edges: >= 3:1 against both paper and surface (WCAG 1.4.11). */
+  --line-strong: #8a877f;
   --focus: #1f5edb;
 
-  --night: #3b3a8c;
-  --night-tint: #deddf2;
+  /* Darkness is the absence of light, so it is neutral, not a hue: it must never be
+     confused with cold (blue). Bands of darkness are also hatched where drawn. */
+  --night: #34363c;
+  --night-tint: #dfe0e3;
   --cold: #0a5fb4;
   --cold-tint: #dce9f7;
   --caution: #8a4b00;
@@ -28,12 +31,11 @@
   --severe: #a61b1b;
   --severe-tint: #f6d9d5;
 
-  /* Departure grid: lighter is a better time to leave. Five steps of ink on paper. */
+  /* Departure grid: more ink = a worse time to leave. Three steps, >= 3:1 between
+     neighbours (WCAG 1.4.11); the lightest step needs a --line-strong outline. */
   --score-0: #ffffff;
-  --score-1: #e7e5df;
-  --score-2: #cdc9c0;
-  --score-3: #a29e95;
-  --score-4: #6e6a63;
+  --score-1: #949087;
+  --score-2: #2c2f35;
 
   /* Elevation fill in the profile chart. */
   --terrain: #e4e1d9;
@@ -82,11 +84,11 @@
     --ink-2: #b4b8bf;
     --ink-3: #8e939b;
     --line: #2b2f35;
-    --line-strong: #454a52;
+    --line-strong: #666b73;
     --focus: #7fa8ff;
 
-    --night: #a9a7f5;
-    --night-tint: #25244a;
+    --night: #c9ccd3;
+    --night-tint: #2b2e34;
     --cold: #7db8f5;
     --cold-tint: #16314d;
     --caution: #f2b85c;
@@ -95,10 +97,8 @@
     --severe-tint: #4a1f1a;
 
     --score-0: #1a1d21;
-    --score-1: #2a2e34;
-    --score-2: #3e434b;
-    --score-3: #5d636c;
-    --score-4: #868c96;
+    --score-1: #6b717a;
+    --score-2: #e2e4e7;
 
     --terrain: #23272c;
   }
@@ -113,11 +113,11 @@
   --ink-2: #b4b8bf;
   --ink-3: #8e939b;
   --line: #2b2f35;
-  --line-strong: #454a52;
+  --line-strong: #666b73;
   --focus: #7fa8ff;
 
-  --night: #a9a7f5;
-  --night-tint: #25244a;
+  --night: #c9ccd3;
+  --night-tint: #2b2e34;
   --cold: #7db8f5;
   --cold-tint: #16314d;
   --caution: #f2b85c;
@@ -126,10 +126,8 @@
   --severe-tint: #4a1f1a;
 
   --score-0: #1a1d21;
-  --score-1: #2a2e34;
-  --score-2: #3e434b;
-  --score-3: #5d636c;
-  --score-4: #868c96;
+  --score-1: #6b717a;
+  --score-2: #e2e4e7;
 
   --terrain: #23272c;
 }

@@ -45,6 +45,7 @@ All produced by `npm run data` (= `python3 pipeline/build_data.py`).
 - `places.json` — `PlacesFile` (see `src/contracts.ts`).
 - `fuel.json` — `FuelFile`.
 - `meta.json` — `DataMeta`.
+- `outline.json` — `OutlineFile`: country, aimag and large-lake outlines and the trunk/primary roads, simplified, for the SVG overview map (≤ 150 KB raw).
 
 Size budget: `graph.bin.gz` ≤ 3.0 MB, `places.json` ≤ 400 KB, `fuel.json` ≤ 120 KB.
 
@@ -81,7 +82,7 @@ Sections, in this order:
 | shapeDLat | i16[G] | delta from the previous point in 1/coordScale degree; the first shape point of an edge is relative to node A |
 | shapeDLon | i16[G] | same for longitude |
 | edgeClass | u8[E] | `RoadClassId` |
-| edgeFlags | u8[E] | bits 0–1 surface (0 unknown, 1 paved, 2 unpaved); bit 2 oneway A→B only; bit 3 oneway B→A only |
+| edgeFlags | u8[E] | bits 0–1 surface (0 unknown, 1 paved, 2 unpaved); bit 2 oneway A→B only; bit 3 oneway B→A only; bit 4 built-up area (edge midpoint inside landuse=residential/commercial/retail/industrial or a settlement's built-up extent); bit 5 inside Улаанбаатар's built-up area (implies bit 4) |
 | nameOffsets | u32[K+1] | byte offsets into the blob |
 | names | u8[…] | UTF-8 |
 
@@ -118,14 +119,16 @@ node is reachable (oneway restrictions aside). Node ids in `places.json`
 
 ## Forecast (`src/forecast`)
 
-- `samplePoints(route)` — points every ~30 km (max 60) along the route, always
-  including both ends.
+- `samplePoints(route)` — points every ~50 km (max 24) along the route, always
+  including both ends, deduplicated by 0.1° model cell. Open-Meteo charges one
+  call per location against a per-IP quota that CGNAT users share, so this
+  is kept small, and responses are cached on the device per cell for an hour.
 - `fetchForecast(points, {signal})` — one Open-Meteo request for all points;
   `timeformat=unixtime`, `wind_speed_unit=ms`, 4 forecast days, hourly:
   temperature_2m, apparent_temperature, wind_speed_10m, wind_gusts_10m,
   wind_direction_10m, snowfall, precipitation, weather_code, visibility,
-  snow_depth. Typed errors: `offline`, `rate-limited`, `server`,
-  `bad-response`.
+  snow_depth. Typed errors: `offline`, `timeout`, `rate-limited` (with
+  Retry-After), `server`, `bad-response`.
 - `sun.ts` — NOAA solar position; altitude at (lat, lon, time); civil dawn and
   dusk. "Dark" means the sun is below −6°.
 - `hazards.ts` — thresholds as exported constants (shown on the About page):
@@ -151,9 +154,13 @@ plan can be shared as a link. MapLibre is loaded lazily after first paint. See
 
 ## Platform (`src/pwa`, CI)
 
-- Service worker generated at build: precache the app shell and
-  `public/data/*`; runtime cache for map tiles and glyphs (bounded) and the
-  last forecast responses.
+- Service worker generated at build: precache only the app shell (incl.
+  `places.json`, `fuel.json`, `meta.json`, `outline.json`). The graph, the
+  MapLibre chunk and glyphs are cached the first time they are actually used
+  (never downloaded speculatively). Bounded runtime cache for tiles. Forecast
+  responses: network first; the cache is used only when the network fails or
+  answers 429/5xx, never for entries older than 6 h, and is marked with the
+  `x-zamch-cached-at` header so the page can say how old it is.
 - GitHub Actions: on push to `main` and weekly, download the Geofabrik extract,
   run the pipeline, build, deploy to GitHub Pages.
 - `scripts/shots.mjs`: Playwright screenshots of every screen and state, phone

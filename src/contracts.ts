@@ -106,6 +106,20 @@ export interface FuelFile {
   stations: FuelStation[];
 }
 
+/**
+ * public/data/outline.json: a small, static picture of Mongolia for the
+ * overview map (drawn as SVG, no tiles, works offline). Rings are [lon, lat]
+ * pairs rounded to 4 decimals, outer ring first.
+ */
+export interface OutlineFile {
+  version: 1;
+  country: number[][][];
+  aimags: { name: string; rings: number[][][] }[];
+  lakes: { name: string; rings: number[][][] }[];
+  /** Trunk (1) and primary (2) roads of the main component, simplified. */
+  roads: { cls: 1 | 2; coords: number[][] }[];
+}
+
 export interface DataMeta {
   version: 1;
   /** OSM data timestamp (ISO 8601) from the PBF header. */
@@ -180,6 +194,19 @@ export interface LoadProgress {
   totalBytes: number | null;
 }
 
+/**
+ * Road geometry for drawing the network on the map (from the same graph the
+ * router uses). Line i has vertices coords[offsets[i]*2 .. offsets[i+1]*2),
+ * as [lon, lat] pairs.
+ */
+export interface RoadLines {
+  roadClass: Uint8Array;
+  /** 0 unknown, 1 paved, 2 unpaved (graph.bin surface code). */
+  surface: Uint8Array;
+  offsets: Uint32Array;
+  coords: Float32Array;
+}
+
 /** Implemented by src/routing (runs the graph in a Web Worker). */
 export interface Router {
   /** Loads graph.bin.gz once; later calls return the same promise. */
@@ -187,6 +214,8 @@ export interface Router {
   route(from: LatLon, to: LatLon, profile: Profile): Promise<RouteResult>;
   placesAlong(route: Route, maxOffsetM: number): Promise<AlongItem<Place>[]>;
   fuelAlong(route: Route, maxOffsetM: number): Promise<AlongItem<FuelStation>[]>;
+  /** Roads of the given classes intersecting bbox [w, s, e, n], for the map. Requires load(). */
+  roads(bbox: [number, number, number, number], classes: RoadClassId[]): Promise<RoadLines>;
 }
 
 /** Implemented by src/places (main thread, places.json). */
