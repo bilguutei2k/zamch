@@ -35,7 +35,6 @@ import { STOP_MAX_OFFSET_M, passDistances, type PlannedTrip } from '../../foreca
 import {
   FORECAST_READY,
   GRAPH_STALLED,
-  MARKED_POINT,
   MY_POSITION,
   OFFLINE,
   OFFLINE_GENERIC,
@@ -64,7 +63,7 @@ export interface Endpoint {
   lon: number;
   /** Display name: the place name, «Миний байршил», «Хужирт» or «Хужирт орчим». */
   label: string;
-  /** Second line: place subtitle; for a position the settlement near it, or «Тэмдэглэсэн цэг». */
+  /** Second line: place subtitle; for a position, the subtitle of the settlement it is in or near. */
   sublabel: string;
   /** The name without «Миний байршил»: for the list of recent trips and the page title. */
   plainLabel: string;
@@ -488,8 +487,9 @@ export class PlannerController {
         ref,
         lat: ref.lat,
         lon: ref.lon,
-        label: name ?? MARKED_POINT,
-        sublabel: name ? MARKED_POINT : formatCoord(ref.lat, ref.lon),
+        label: name ?? formatCoord(ref.lat, ref.lon),
+        // The same second line a place chosen from the list has; far from any settlement the label is the coordinates.
+        sublabel: located ? placeSubtitle(located.place) : '',
         plainLabel: name ?? formatCoord(ref.lat, ref.lon),
         settlement,
         aimag: located?.place.aimag,

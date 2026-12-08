@@ -127,8 +127,6 @@ export const PLACES_ERROR_OFFLINE =
 export const PLACES_LOADING = 'Газрын нэрсийг татаж байна.';
 export const UNKNOWN_PLACE = 'Холбоос дахь газар олдсонгүй. Газраа дахин сонгоно уу.';
 export const OUTSIDE_POINT = 'Холбоос дахь цэг Монгол Улсаас гадна байна. Газраа жагсаалтаас сонгоно уу.';
-/** Second line under a point given by coordinates (a link, a reload), instead of the raw numbers. */
-export const MARKED_POINT = 'Тэмдэглэсэн цэг';
 export const MY_POSITION = 'Миний байршил';
 
 /** Offline, with the road network already on the device. */

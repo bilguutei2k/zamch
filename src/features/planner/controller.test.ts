@@ -15,6 +15,7 @@ import type {
 import type { PlannedTrip } from '../../forecast';
 import { PlannerController, type PlannerDeps, type PlanTripInput } from './controller';
 import type { PlanInputs } from './url';
+import { placeSubtitle } from '../../lib/format';
 
 /* Test doubles. Values are fixtures for exercising the state machine only. */
 
@@ -385,7 +386,7 @@ describe('PlannerController', () => {
     c.setInputs({ a: { kind: 'point', lat: 49.4701, lon: 105.9702 }, b: { kind: 'place', id: 'n2' }, t: null, p: 'fastest' });
     const from = c.getState().from;
     expect(from.status === 'ok' && from.endpoint.label).toBe('Дархан');
-    expect(from.status === 'ok' && from.endpoint.sublabel).toBe('Тэмдэглэсэн цэг');
+    expect(from.status === 'ok' && from.endpoint.sublabel).toBe(placeSubtitle(DARKHAN));
   });
   it('drops the settlement a position lies in from the stops: the start row stands for it', async () => {
     const PASS = place('p1', 'Давааны нэр', 48.5, 103, 'pass');
