@@ -5,12 +5,14 @@
  * adjusts its temperatures to.
  *
  * - Points every ELEVATION_SPACING_M (about 4 km) along the route, both ends
- *   included, at most ELEVATION_MAX_POINTS (spread further apart on routes
- *   longer than about 800 km); plus one at each pass's own coordinates, so
- *   its marker sits at the pass's own height, not on a line between two
- *   points either side of it.
- * - At most ELEVATION_BATCH coordinates per request (the API's limit); a
- *   long route takes two or three requests, sent together.
+ *   included, plus one at each pass's own coordinates, so its marker sits at
+ *   the pass's own height, not on a line between two points either side of
+ *   it. All of them fit one request of ELEVATION_BATCH coordinates (the API's
+ *   limit): on routes longer than about 400 km the route points spread
+ *   further apart. One request per route, because Open-Meteo's free quota is
+ *   per IP address and people behind one mobile-carrier address share it.
+ * - Passes beyond the batch (a very long route over many passes) are
+ *   dropped, the furthest-apart kept, so the request never splits.
  * - The ground does not change: a profile is kept on the device
  *   (localStorage, the last ELEVATION_CACHE_MAX routes) and in memory, keyed
  *   by the exact coordinates asked for, and never fetched twice.
@@ -23,8 +25,8 @@ import { positionAt, routeLengthM } from './sample';
 export const OPEN_METEO_ELEVATION_URL = 'https://api.open-meteo.com/v1/elevation';
 /** About one point per this many metres along the route… */
 export const ELEVATION_SPACING_M = 4000;
-/** …and never more than this many route points (passes come on top). */
-export const ELEVATION_MAX_POINTS = 200;
+/** …and never fewer than this many route points, however many passes there are. */
+export const ELEVATION_MIN_POINTS = 60;
 /** Coordinates per request: the API's own limit. */
 export const ELEVATION_BATCH = 100;
 /** Routes kept on the device. */
@@ -67,10 +69,10 @@ function coord(x: number): string {
 }
 
 /** The route points: evenly spaced, both ends included. */
-function routePoints(route: Route): { distM: number[]; lat: number[]; lon: number[]; spacingM: number } {
+function routePoints(route: Route, maxPoints: number): { distM: number[]; lat: number[]; lon: number[]; spacingM: number } {
   const total = routeLengthM(route);
   if (!(total > 0)) return { distM: [0], lat: [route.coords[1]], lon: [route.coords[0]], spacingM: 0 };
-  const count = Math.min(ELEVATION_MAX_POINTS, Math.max(2, Math.ceil(total / ELEVATION_SPACING_M) + 1));
+  const count = Math.min(maxPoints, Math.max(2, Math.ceil(total / ELEVATION_SPACING_M) + 1));
   const spacingM = total / (count - 1);
   const distM: number[] = [];
   const lat: number[] = [];
@@ -171,13 +173,15 @@ export async function fetchElevationProfile(
   const external = opts.signal;
   if (external?.aborted) throw external.reason ?? new DOMException('Aborted', 'AbortError');
   const total = routeLengthM(route);
-  const pts = routePoints(route);
   const seen = new Set<string>();
-  const ps = passes
+  let ps = passes
     .filter((p) => Number.isFinite(p.distM) && Number.isFinite(p.lat) && Number.isFinite(p.lon) && !seen.has(p.id) && seen.add(p.id))
     .map((p) => ({ ...p, distM: Math.min(total, Math.max(0, p.distM)) }));
   // oxlint-disable-next-line unicorn/no-array-sort
   ps.sort((a, b) => a.distM - b.distM);
+  const passRoom = ELEVATION_BATCH - ELEVATION_MIN_POINTS;
+  if (ps.length > passRoom) ps = Array.from({ length: passRoom }, (_, k) => ps[Math.round((k * (ps.length - 1)) / (passRoom - 1))]);
+  const pts = routePoints(route, ELEVATION_BATCH - ps.length);
 
   const lats = [...pts.lat, ...ps.map((p) => p.lat)].map(coord);
   const lons = [...pts.lon, ...ps.map((p) => p.lon)].map(coord);

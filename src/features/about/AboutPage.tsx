@@ -10,7 +10,7 @@ import { getMeta } from '../../app/services';
 import { lastPlannerHash } from '../../app/router';
 import {
   DEPARTURE_SCORE,
-  ELEVATION_MAX_POINTS,
+  ELEVATION_BATCH,
   ELEVATION_SPACING_M,
   HAZARD_THRESHOLDS,
   LONG_TRIP_S,
@@ -228,12 +228,8 @@ export function AboutPage() {
             {formatInt(ELEVATION_SPACING_M / 1000)}
             {NBSP}км
           </span>{' '}
-          тутамд, даваа бүрийг өөрийнх нь цэгээр авна.{' '}
-          <span class="num">
-            {formatInt((ELEVATION_SPACING_M * ELEVATION_MAX_POINTS) / 1000)}
-            {NBSP}км
-          </span>
-          -ээс урт замд цэгүүд үүнээс сийрэг. Температурыг цэг бүрт хүрэх цагийн урьдчилсан мэдээгээр харуулна.
+          тутамд, даваа бүрийг өөрийнх нь цэгээр авна. Нэг замд <span class="num">{ELEVATION_BATCH}</span> хүртэл
+          цэг авдаг тул урт замд цэгүүд үүнээс сийрэг. Температурыг цэг бүрт хүрэх цагийн урьдчилсан мэдээгээр харуулна.
         </p>
         <h3>Хэзээ гарвал дээр вэ?</h3>
         <p>

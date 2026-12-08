@@ -34,7 +34,7 @@ export {
   fetchElevationProfile,
   OPEN_METEO_ELEVATION_URL,
   ELEVATION_SPACING_M,
-  ELEVATION_MAX_POINTS,
+  ELEVATION_BATCH,
   type ElevationProfile,
   type ElevationPass,
   type FetchElevationOptions,

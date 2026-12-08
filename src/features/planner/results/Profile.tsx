@@ -10,7 +10,7 @@
  * A written summary, the numbered passes and a table follow.
  */
 
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Forecast, Route, TimelineStop, TripPlan } from '../../../contracts';
 import { HAZARD_THRESHOLDS, fetchElevationProfile, type ElevationProfile, type PlannedTrip } from '../../../forecast';
 import { formatElevation, formatInt, formatKm, formatTemp } from '../../../lib/format';
@@ -58,9 +58,33 @@ type DenseState =
   | { status: 'error' };
 
 /**
+ * True once the element has come within about a screen of the viewport, and
+ * stays true. Without IntersectionObserver, true at once.
+ */
+function useNearView(ref: { current: Element | null }): boolean {
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (near) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setNear(true);
+      return;
+    }
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), {
+      rootMargin: '800px 0px',
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [near]);
+  return near;
+}
+
+/**
  * The dense elevation profile of this route, fetched once the forecast has
  * settled (so it never competes with the forecast on a weak connection) and
- * cached on the device by the forecast module.
+ * the section is about to be read (Open-Meteo's free quota is per IP address,
+ * shared by everyone behind one mobile-carrier address, so nothing is asked
+ * for that nobody looks at); cached on the device by the forecast module.
  */
 function useDenseGround(route: Route, passes: readonly PassStop[], start: boolean): DenseState {
   const key = passes.map((s) => `${s.place.id}@${Math.round(s.distM)}`).join(',');
@@ -87,7 +111,9 @@ function useDenseGround(route: Route, passes: readonly PassStop[], start: boolea
 export function Profile({ forecast, route, plan, now }: { forecast: ForecastState; route: Route; plan: TripPlan; now: number }) {
   const passes = plan.stops.filter((s): s is PassStop => s.kind === 'pass' && !!s.place);
   const settled = forecast.status === 'ok' || forecast.status === 'error';
-  const dense = useDenseGround(route, passes, settled);
+  const sectionRef = useRef<HTMLElement>(null);
+  const near = useNearView(sectionRef);
+  const dense = useDenseGround(route, passes, settled && near);
   const profile = dense.status === 'ok' ? dense.profile : null;
 
   let body;
@@ -95,7 +121,7 @@ export function Profile({ forecast, route, plan, now }: { forecast: ForecastStat
     body = <ProfileChart forecast={forecast.forecast} dense={profile} route={route} plan={plan} passes={passes} now={now} />;
   } else if (forecast.status === 'error' && profile) {
     body = <ProfileChart forecast={null} dense={profile} route={route} plan={plan} passes={passes} now={now} />;
-  } else if (forecast.status === 'error' && dense.status === 'loading') {
+  } else if (forecast.status === 'error' && (dense.status === 'loading' || dense.status === 'idle')) {
     body = <p class="meta">Урьдчилсан мэдээг татаж чадсангүй. Газрын өндрийг татаж байна.</p>;
   } else if (forecast.status === 'error') {
     body = <p class="meta">Урьдчилсан мэдээ болон газрын өндрийг татаж чадаагүй тул энэ хэсгийг харуулах боломжгүй.</p>;
@@ -103,7 +129,7 @@ export function Profile({ forecast, route, plan, now }: { forecast: ForecastStat
     body = <p class="meta profile__pending">Урьдчилсан мэдээ ирмэгц өндөр, температурыг зураглана.</p>;
   }
   return (
-    <section class="sec profile" aria-labelledby="prof-h">
+    <section class="sec profile" aria-labelledby="prof-h" ref={sectionRef}>
       <h2 id="prof-h">Өндөр ба температур</h2>
       {body}
     </section>

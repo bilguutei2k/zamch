@@ -5,7 +5,6 @@ import {
   ELEVATION_BATCH,
   ELEVATION_CACHE_MAX,
   ELEVATION_KEY_PREFIX,
-  ELEVATION_MAX_POINTS,
   ELEVATION_SPACING_M,
   OPEN_METEO_ELEVATION_URL,
   clearElevationMemory,
@@ -81,19 +80,19 @@ async function kind(fetchImpl: typeof fetch): Promise<string> {
 }
 
 describe('fetchElevationProfile', () => {
-  it('samples about every 4 km, both ends included, plus each pass at its own coordinates', async () => {
+  it('samples evenly, both ends included, plus each pass at its own coordinates, in one request', async () => {
     const a = api();
     const passes = [pass('p2', 400_000), pass('p1', 122_000)];
     const prof = await fetchElevationProfile(route, passes, { fetchImpl: a.fetchImpl, storage: null, now: () => NOW });
-    const n = Math.ceil(total / ELEVATION_SPACING_M) + 1;
+    // A 550 km route: the 98 route points left beside the two passes spread a little wider than 4 km.
+    const n = Math.min(ELEVATION_BATCH - passes.length, Math.ceil(total / ELEVATION_SPACING_M) + 1);
     expect(prof.distM).toHaveLength(n);
     expect(prof.elevation).toHaveLength(n);
     expect(prof.distM[0]).toBe(0);
     expect(prof.distM[n - 1]).toBe(total);
     expect(prof.spacingM).toBeCloseTo(total / (n - 1), 6);
-    expect(prof.spacingM).toBeLessThanOrEqual(ELEVATION_SPACING_M);
-    // Two requests (≤ 100 coordinates each), together holding every point once.
-    expect(a.calls).toHaveLength(Math.ceil((n + 2) / ELEVATION_BATCH));
+    // One request, holding every point once.
+    expect(a.calls).toHaveLength(1);
     for (const c of a.calls) expect(c.lat.length).toBeLessThanOrEqual(ELEVATION_BATCH);
     const lats = a.calls.flatMap((c) => c.lat);
     const lons = a.calls.flatMap((c) => c.lon);
@@ -109,7 +108,7 @@ describe('fetchElevationProfile', () => {
     expect(prof.passes[0]).toEqual({ id: 'p1', distM: 122_000, elevation: height(Math.round(p1.lat * 1e4) / 1e4, Math.round(p1.lon * 1e4) / 1e4) });
   });
 
-  it('spreads at most 200 points over a long route', async () => {
+  it('fits a long route in one request of 100 points', async () => {
     const long = makeRoute([
       [47.918, 106.917],
       [46.26, 102.78],
@@ -118,9 +117,9 @@ describe('fetchElevationProfile', () => {
     ]).route;
     const a = api();
     const prof = await fetchElevationProfile(long, [], { fetchImpl: a.fetchImpl, storage: null });
-    expect(prof.distM).toHaveLength(ELEVATION_MAX_POINTS);
+    expect(prof.distM).toHaveLength(ELEVATION_BATCH);
     expect(prof.spacingM).toBeGreaterThan(ELEVATION_SPACING_M);
-    expect(a.calls.map((c) => c.lat.length)).toEqual([100, 100]);
+    expect(a.calls.map((c) => c.lat.length)).toEqual([100]);
   });
 
   it('keeps a profile on the device and never fetches the same route twice', async () => {
@@ -173,7 +172,7 @@ describe('fetchElevationProfile', () => {
     };
     const a = api();
     const prof = await fetchElevationProfile(route, [], { fetchImpl: a.fetchImpl, storage: broken });
-    expect(prof.elevation.length).toBeGreaterThan(100);
+    expect(prof.elevation.length).toBe(ELEVATION_BATCH);
   });
 
   it('rejects with the forecast error kinds', async () => {

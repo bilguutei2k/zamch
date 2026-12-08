@@ -6,7 +6,7 @@
  *   npx vite preview --port 5190 --strictPort     # in another terminal
  *   node scripts/shots.mjs [--url http://localhost:5190/] [--out shots/]
  *                          [--only home,plan-ub-moron] [--device phone|desktop]
- *                          [--theme light|dark] [--jobs 1] [--list]
+ *                          [--theme light|dark] [--jobs 1] [--list] [--no-meteo-cache]
  *
  * Builds nothing and starts no server: it expects the app at --url (default
  * http://localhost:5190/). Each state is reached through the URL hash or the
@@ -26,6 +26,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { launchChromium } from './lib/browser.mjs';
+import { useMeteoCache } from './lib/meteo-cache.mjs';
 
 const { values: args } = parseArgs({
   options: {
@@ -39,6 +40,9 @@ const { values: args } = parseArgs({
     jobs: { type: 'string', default: '1' },
     headed: { type: 'boolean', default: false },
     list: { type: 'boolean', default: false },
+    // Ask Open-Meteo afresh for every variant instead of reusing real responses
+    // already fetched in this run (scripts/lib/meteo-cache.mjs).
+    'no-meteo-cache': { type: 'boolean', default: false },
   },
 });
 
@@ -681,6 +685,7 @@ async function runStateIn(browser, state, device, theme, index) {
     timezoneId: 'Asia/Ulaanbaatar',
     serviceWorkers: state.serviceWorkers ?? 'block',
   });
+  if (!args['no-meteo-cache']) await useMeteoCache(context);
   const tracker = trackRequests(context);
   const page = await context.newPage();
   page.on('pageerror', (e) => notes.push(`page error: ${e.message}`));
