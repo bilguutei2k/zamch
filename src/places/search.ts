@@ -312,15 +312,16 @@ export class PlaceIndex implements PlaceSearch {
   /**
    * Names a position could go by, best first:
    *
-   * 1. Settlements within NAME_RADIUS_M of it, by their name alone: quarters
-   *    of a city («1-р хороолол»), villages and soum centres nearest first,
-   *    then an aimag centre or the capital.
-   * 2. Otherwise what locate() says: the settlement it lies in («Улаанбаатар»
-   *    for a point in the city with no quarter that close), or the nearest one
-   *    within maxM as «X орчим».
-   * 3. Then quarters, villages and soum centres within ALT_NAME_RADIUS_M as
-   *    «X орчим», for when the other end of the trip already has the first
-   *    name.
+   * 1. The settlement it lies in (locate()): «Улаанбаатар» for any point in
+   *    the capital, «Хужирт» for one in that soum centre. A trip across the
+   *    country reads «Улаанбаатар — Өлгий», not «Бага Тойрог — Өлгий».
+   * 2. Then settlements within NAME_RADIUS_M of it, by their name alone:
+   *    quarters of a city («1-р хороолол»), villages and soum centres nearest
+   *    first, then an aimag centre or the capital. These are for when the
+   *    other end of the trip is in the same city.
+   * 3. Otherwise (in no settlement) the nearest one within maxM as «X орчим».
+   * 4. Then quarters, villages and soum centres within ALT_NAME_RADIUS_M as
+   *    «X орчим».
    *
    * Empty when nothing is within maxM (the position is then its coordinates).
    */
@@ -342,10 +343,11 @@ export class PlaceIndex implements PlaceSearch {
       out.push({ place, distM, inside });
     };
     const nameM = Math.min(NAME_RADIUS_M, maxM);
-    // The finest first: a quarter or a village before the city whose point is nearer.
+    const at = this.locate(p, maxM);
+    if (at?.inside) push(at.place, at.distM, true);
+    // Then the finer names: a quarter or a village before the city whose point is nearer.
     for (const c of close) if (c.d <= nameM && FINE_KINDS.has(c.place.kind)) push(c.place, c.d, true);
     for (const c of close) if (c.d <= nameM) push(c.place, c.d, true);
-    const at = this.locate(p, maxM);
     if (at) push(at.place, at.distM, at.inside);
     for (const c of close) if (c.d <= maxM && FINE_KINDS.has(c.place.kind)) push(c.place, c.d, false);
     return out;

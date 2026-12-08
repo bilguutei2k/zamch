@@ -462,13 +462,24 @@ describe('PlannerController', () => {
       return t;
     };
 
-    it('names a point in the city after its quarter, with the quarter’s subtitle', async () => {
+    it('names a point in the city after the city when the other end is elsewhere', async () => {
+      const { c } = await ready();
+      c.setInputs({ a: pt(47.9144, 106.8425), b: { kind: 'place', id: 'e3' }, t: null, p: 'fastest' });
+      expect(ends(c)[0]).toEqual(['Улаанбаатар', 'Нийслэл', 'Улаанбаатар']);
+      c.setInputs({ a: { kind: 'place', id: 'e3' }, b: pt(47.92, 106.92), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Эрдэнэ', 'Улаанбаатар']);
+    });
+
+    it('names a point after its quarter when the other end is in the same city', async () => {
       const { c } = await ready();
       c.setInputs({ a: pt(47.9144, 106.8425), b: { kind: 'place', id: 'q2' }, t: null, p: 'fastest' });
       expect(ends(c)[0]).toEqual(['1-р хороолол', 'Сонгинохайрхан дүүрэг, Улаанбаатар', '1-р хороолол']);
       // The city is still the settlement the start row stands for.
       const from = c.getState().from;
       expect(from.status === 'ok' && from.endpoint.settlement?.id).toBe('c');
+      // Two points in the city: each by its own quarter.
+      c.setInputs({ a: pt(47.9144, 106.8425), b: pt(47.883, 106.9126), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['1-р хороолол', 'Зайсан']);
     });
 
     it('never gives the two ends the same label', async () => {
@@ -505,7 +516,10 @@ describe('PlannerController', () => {
       const far = pt(47.86, 106.93);
       c.markOwnPosition(far, '');
       c.setInputs({ a: far, b: { kind: 'place', id: 'q1' }, t: null, p: 'fastest' });
-      expect(ends(c)[0]).toEqual(['Миний байршил', 'Улаанбаатар', 'Улаанбаатар (миний байршил)']);
+      expect(ends(c)[0]).toEqual(['Миний байршил', 'Улаанбаатар', 'Зайсан орчим (миний байршил)']);
+      // Going elsewhere, the city's name is enough.
+      c.setInputs({ a: ref, b: { kind: 'place', id: 'e3' }, t: null, p: 'fastest' });
+      expect(ends(c)[0]).toEqual(['Миний байршил', 'Зайсан, Хан-Уул дүүрэг, Улаанбаатар', 'Улаанбаатар (миний байршил)']);
     });
   });
 

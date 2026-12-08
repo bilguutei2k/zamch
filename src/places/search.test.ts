@@ -289,10 +289,10 @@ describe('PlaceIndex.pointNames', () => {
   ]);
   const labels = (lat: number, lon: number) => idx.pointNames({ lat, lon }).map((n) => `${n.place.name}${n.inside ? '' : ' орчим'}`);
 
-  it('names a point in the city after the quarter it is at, not the city', () => {
-    expect(labels(47.9144, 106.8425)).toEqual(['1-р хороолол', 'Баянгол', 'Улаанбаатар', 'Бага Тойрог орчим']);
-    // 240 m from the city's own point, 380 m from Бага Тойрог: the finer name first.
-    expect(labels(47.92, 106.92)[0]).toBe('Бага Тойрог');
+  it('names a point in the city after the city, then the quarters near it', () => {
+    expect(labels(47.9144, 106.8425)).toEqual(['Улаанбаатар', '1-р хороолол', 'Баянгол', 'Бага Тойрог орчим']);
+    // 240 m from the city's own point, 380 m from Бага Тойрог.
+    expect(labels(47.92, 106.92).slice(0, 2)).toEqual(['Улаанбаатар', 'Бага Тойрог']);
   });
 
   it('falls back to the city, then to «орчим», then to nothing', () => {

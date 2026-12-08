@@ -281,13 +281,31 @@ const RAW_FORECAST_KINDS = [
   'bad-response',
 ] as const;
 
+/** One name a position may go by. */
+interface NameOption {
+  endpoint: Endpoint;
+  /** What the name is compared by: the label, or for «Миний байршил» the place it names. */
+  key: string;
+  /** Distance from the position to the named place, metres (Infinity for coordinates). */
+  distM: number;
+  /** A name finer than the settlement (a quarter, «Зайсан орчим»), not the coordinates. */
+  finer: boolean;
+}
+
 /** One end as resolved, before the two ends are made to read differently. */
 interface Resolved {
   state: EndpointState;
-  /** A position's other names, best first, ending with its coordinates. */
-  alternatives?: Endpoint[];
-  /** Distance from a position to the place its label names, metres. */
-  nameDistM?: number;
+  /** A position's names, best first: the first is the one in `state`, the coordinates last. */
+  options?: NameOption[];
+  /** The settlement the end is in: a position's city or village, the city a quarter is part of, a place itself. */
+  settlementId?: string;
+}
+
+const FINE_KINDS: ReadonlySet<string> = new Set(['district', 'village', 'town']);
+
+/** Where a position's first name finer than its settlement is in its options, or 0. */
+function finerName(r: Resolved): number {
+  return Math.max(0, r.options?.findIndex((o) => o.finer) ?? 0);
 }
 
 /**
@@ -518,9 +536,9 @@ export class PlannerController {
   }
 
   /**
-   * One end. A position from a link or this device is named after a place
-   * (PlaceIndex.pointNames); `alternatives` are the other names it may take,
-   * ending with its coordinates, for when the other end has the same label.
+   * One end. A position from a link or this device is named after the
+   * settlement it is in (PlaceIndex.pointNames); `options` holds its finer
+   * names and its coordinates, for when the other end is in the same place.
    */
   private resolve(ref: EndpointRef | null): Resolved {
     if (!ref) return { state: { status: 'empty' } };
@@ -528,6 +546,8 @@ export class PlannerController {
       if (this.state.places === 'loading') return { state: { status: 'pending' } };
       const place = this.placesIndex?.byId(ref.id);
       if (!place) return { state: this.state.places === 'error' ? { status: 'pending' } : { status: 'unknown' } };
+      // A quarter belongs to its city: «Зайсан» is in Улаанбаатар.
+      const at = this.placesIndex?.locate?.(place, NEAR_M);
       return {
         state: {
           status: 'ok',
@@ -542,6 +562,7 @@ export class PlannerController {
             aimag: place.aimag,
           },
         },
+        settlementId: at?.inside ? at.place.id : place.id,
       };
     }
     if (this.deps.isInsideMongolia && !this.deps.isInsideMongolia(ref.lat, ref.lon)) return { state: { status: 'outside' } };
@@ -565,65 +586,92 @@ export class PlannerController {
     const base = { ref, lat: ref.lat, lon: ref.lon, settlement, aimag };
     // «Зайсан» when the point is at it, «Хужирт орчим» when only near.
     const nameOf = (n: Located) => (n.inside ? n.place.name : nearLabel(n.place.name));
+    const coords = formatCoord(ref.lat, ref.lon);
+    const settlementId = settlement?.id;
 
     const own = this.ownPositions.get(refToParam(ref));
     if (own !== undefined) {
-      const name = first ? nameOf(first) : own || null;
-      let where = name ?? '';
-      // The line under «Миний байршил» says where that is: «Зайсан, Хан-Уул дүүрэг, Улаанбаатар».
-      // A city needs no more than its name: «Улаанбаатар», «Дархан орчим».
-      if (first && first.place.kind !== 'capital' && first.place.kind !== 'aimag') {
-        where = `${name}, ${this.subtitleOf(first.place)}`;
+      // The line under «Миний байршил» says where that is, as finely as the
+      // index can: «Зайсан, Хан-Уул дүүрэг, Улаанбаатар»; a city needs no more
+      // than its name: «Улаанбаатар», «Дархан орчим».
+      const fine = names.find((n) => n.inside && FINE_KINDS.has(n.place.kind)) ?? first;
+      let where = fine ? nameOf(fine) : own;
+      if (fine && fine.place.kind !== 'capital' && fine.place.kind !== 'aimag') {
+        where = `${where}, ${this.subtitleOf(fine.place)}`;
       }
-      return {
-        state: {
-          status: 'ok',
-          endpoint: {
-            ...base,
-            label: MY_POSITION,
-            sublabel: where,
-            plainLabel: name ? `${name} (${MY_POSITION.toLowerCase()})` : MY_POSITION,
-          },
-        },
-      };
+      // Text that leaves the form names the place: «Улаанбаатар (миний байршил)».
+      const mine = (name: string): Endpoint => ({
+        ...base,
+        label: MY_POSITION,
+        sublabel: where,
+        plainLabel: name ? `${name} (${MY_POSITION.toLowerCase()})` : MY_POSITION,
+      });
+      const options: NameOption[] = names.map((n, i) => ({
+        endpoint: mine(nameOf(n)),
+        key: nameOf(n),
+        distM: n.distM,
+        finer: i > 0,
+      }));
+      if (options.length === 0) options.push({ endpoint: mine(own), key: own || coords, distM: Infinity, finer: false });
+      return { state: { status: 'ok', endpoint: options[0].endpoint }, options, settlementId };
     }
-    const coords = formatCoord(ref.lat, ref.lon);
-    const variants: Endpoint[] = names.map((n) => {
+    const options: NameOption[] = names.map((n, i) => {
       const label = nameOf(n);
-      return { ...base, label, sublabel: this.subtitleOf(n.place), plainLabel: label };
+      return {
+        endpoint: { ...base, label, sublabel: this.subtitleOf(n.place), plainLabel: label },
+        key: label,
+        distM: n.distM,
+        finer: i > 0,
+      };
     });
     // Far from any settlement the label is the coordinates.
-    variants.push({ ...base, label: coords, sublabel: '', plainLabel: coords });
-    return {
-      state: { status: 'ok', endpoint: variants[0] },
-      alternatives: variants.slice(1),
-      nameDistM: first?.distM ?? Infinity,
-    };
+    options.push({
+      endpoint: { ...base, label: coords, sublabel: '', plainLabel: coords },
+      key: coords,
+      distM: Infinity,
+      finer: false,
+    });
+    return { state: { status: 'ok', endpoint: options[0].endpoint }, options, settlementId };
   }
 
   /**
-   * Both ends, with labels that differ: a trip never reads «Улаанбаатар —
-   * Улаанбаатар». A position gives way to a chosen place and takes its next
-   * name; of two positions, the one farther from the shared name gives way.
-   * Two places of the same name are told apart by aimag, or by the first part
-   * of their subtitles that differs: «Эрдэнэ (тосгон)».
+   * Both ends, with labels that differ. A position is named after its
+   * settlement («Улаанбаатар — Өлгий»); when both ends are in the same one,
+   * a position goes by its finer name instead («1-р хороолол — Зайсан»).
+   * If the labels still match, a position gives way to a chosen place and
+   * takes its next name; of two positions, the one farther from the shared
+   * name gives way. Two places of the same name are told apart by aimag, or
+   * by the first part of their subtitles that differs: «Эрдэнэ (тосгон)».
    */
   private resolveEnds(a: EndpointRef | null, b: EndpointRef | null): [EndpointState, EndpointState] {
     const ra = this.resolve(a);
     const rb = this.resolve(b);
     const sa = ra.state;
     const sb = rb.state;
-    if (sa.status !== 'ok' || sb.status !== 'ok' || sa.endpoint.label !== sb.endpoint.label) return [sa, sb];
+    if (sa.status !== 'ok' || sb.status !== 'ok') return [sa, sb];
+    const same = !!ra.settlementId && ra.settlementId === rb.settlementId;
+    let ia = same ? finerName(ra) : 0;
+    let ib = same ? finerName(rb) : 0;
+    const ka = ra.options?.[ia]?.key ?? sa.endpoint.label;
+    const kb = rb.options?.[ib]?.key ?? sb.endpoint.label;
+    const pick = (r: Resolved, i: number, s: EndpointState): EndpointState =>
+      r.options?.[i] ? { status: 'ok', endpoint: r.options[i].endpoint } : s;
+    if (ka !== kb) return [pick(ra, ia, sa), pick(rb, ib, sb)];
+
+    if (ra.options || rb.options) {
+      const dist = (r: Resolved, i: number) => r.options?.[i]?.distM ?? 0;
+      const aYields = !rb.options || (!!ra.options && dist(ra, ia) >= dist(rb, ib));
+      const mover = aYields ? ra : rb;
+      const from = aYields ? ia : ib;
+      const next = mover.options!.findIndex((o, i) => i > from && o.key !== ka);
+      if (next >= 0) {
+        if (aYields) ia = next;
+        else ib = next;
+      }
+      return [pick(ra, ia, sa), pick(rb, ib, sb)];
+    }
     const ea = sa.endpoint;
     const eb = sb.endpoint;
-    if (ra.alternatives || rb.alternatives) {
-      const aYields = !rb.alternatives || (!!ra.alternatives && (ra.nameDistM ?? 0) >= (rb.nameDistM ?? 0));
-      const [mover, other] = aYields ? [ra, eb] : [rb, ea];
-      const next = mover.alternatives?.find((e) => e.label !== other.label);
-      if (!next) return [sa, sb];
-      const moved: EndpointState = { status: 'ok', endpoint: next };
-      return aYields ? [moved, sb] : [sa, moved];
-    }
     if (ea.place && eb.place && ea.place.id !== eb.place.id) {
       const [qa, qb] = qualifiers(ea.place, ea.sublabel, eb.place, eb.sublabel);
       const named = (e: Endpoint, q: string): EndpointState => {

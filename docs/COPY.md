@@ -44,7 +44,7 @@ throughout.
 | --- | --- | --- |
 | app name | Замч | |
 | from / to | Хаанаас / Хаашаа | field labels |
-| my location | Миний байршил | in shared text and the page title: «1-р хороолол (миний байршил)» |
+| my location | Миний байршил | in shared text and the page title: «Улаанбаатар (миний байршил)», a quarter when the other end is in the same city |
 | near a place | X орчим | «Хужирт орчим»: a position near, not in, a settlement |
 | departure / arrival | Гарах / Хүрэх | «Гарах цаг», «Хүрэх цаг» |
 | route | зам, маршрут | «зам» in running text |

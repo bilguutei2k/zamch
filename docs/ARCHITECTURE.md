@@ -269,12 +269,15 @@ drawn on the device from the page's own font (no glyph files). See
   Activating a stop on the map calls `revealStop(distM)`; the column scrolls
   the nearest row into view (no animation) and marks it for 1 s. Everything
   is in metres from the route start.
-- **Names for positions**: a GPS or link point takes the name of a quarter,
-  village or soum centre within 2 km, then an aimag centre or the capital,
-  then the settlement it lies in, then «X орчим», then its coordinates; the
-  two ends never get the same label (`controller.ts`, `resolveEnds`). The
-  own position stays «Миний байршил» with the place as its subtitle; shared
-  text and the page title use «1-р хороолол (миний байршил)».
+- **Names for positions**: a GPS or link point takes the name of the
+  settlement it lies in («Улаанбаатар — Өлгий», not «Бага Тойрог — Өлгий»),
+  else «X орчим», else its coordinates. When both ends are in the same
+  settlement, a point goes by a quarter, village or soum centre within 2 km
+  instead, then «X орчим» within 6 km («1-р хороолол — Зайсан»); the two
+  ends never get the same label (`PlaceIndex.pointNames`, `controller.ts`
+  `resolveEnds`). The own position stays «Миний байршил» with the finest
+  place as its subtitle («Зайсан, Хан-Уул дүүрэг, Улаанбаатар»); shared text
+  and the page title use the same rule: «Улаанбаатар (миний байршил)».
 
 ## Platform (`src/pwa`, CI)
 
