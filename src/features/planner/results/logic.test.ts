@@ -318,7 +318,7 @@ describe('departures', () => {
     expect(plain(describeOption(o, now))).toBe(
       'Маргааш 14:00. Тохиромжтой. Лхагва гарагийн 00:30 цагт хүрнэ. Анхаарах цаг агаар байхгүй, харанхуйд 43 мин.',
     );
-    expect(plain(describeOption({ ...o, level: 1 }, now, 2))).toContain('Дунд зэрэг. Дээрх жагсаалтын 2-р цаг. Лхагва');
+    expect(plain(describeOption({ ...o, level: 1 }, now, 2))).toContain('Дунд зэрэг. Дээрх жагсаалтын 2-р хувилбар. Лхагва');
   });
 
   it('lays options out as days by hour and drops days with nothing covered', () => {

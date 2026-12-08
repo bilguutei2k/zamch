@@ -482,7 +482,7 @@ export function levelRule(durationS: number): string {
  * A departure from the numbered list says its place in it.
  */
 export function describeOption(o: DepartureOption, now: number, rank?: number): string {
-  const listed = rank ? ` Дээрх жагсаалтын ${rank}-р цаг.` : '';
+  const listed = rank ? ` Дээрх жагсаалтын ${rank}-р хувилбар.` : '';
   // Inside the sentence a weekday takes «гарагийн», so «Даваа» is never read as a pass.
   return `${whenText(o.departure, now)}. ${capitalize(ratingWord(o))}.${listed} ${capitalize(whenInline(o.arrival, now, true))} цагт хүрнэ. ${departureReason(o)}`;
 }
