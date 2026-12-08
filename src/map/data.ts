@@ -7,6 +7,7 @@
 import type { AlongItem, FuelStation, HazardKind, HazardSpan, Place, Route, Surface, TimelineStop } from '../contracts';
 import { conditionsLine } from '../features/planner/results/logic';
 import { surfacesPresent } from '../features/planner/results/marks';
+import { etaText } from '../features/planner/results/when';
 import { formatTime, hazardTone, SNAP_NOTE_M } from '../lib/format';
 import { haversineM } from '../lib/geo';
 import { sortedCopy } from '../ui/sort';
@@ -234,9 +235,19 @@ export function isMainStop(s: TimelineStop): boolean {
   return s.kind === 'place' && (s.place?.kind === 'capital' || s.place?.kind === 'aimag');
 }
 
-/** «Булган 11:20»: a stop's name and when the trip passes it (Ulaanbaatar time). */
-export function stopLabel(s: TimelineStop): string {
-  return `${s.label} ${formatTime(s.eta)}`;
+/** When the trip leaves: the start stop's time. */
+export function tripDeparture(stops: readonly TimelineStop[]): number | undefined {
+  return stops.find((s) => s.kind === 'start')?.eta;
+}
+
+/**
+ * «Булган 11:20»: a stop's name and when the trip passes it (Ulaanbaatar
+ * time); on another day than the departure, with its day, as everywhere in
+ * the results: «Өлгий маргааш 04:30».
+ */
+export function stopLabel(s: TimelineStop, departure?: number): string {
+  const when = departure === undefined ? formatTime(s.eta) : etaText(s.eta, departure, Math.floor(Date.now() / 1000));
+  return `${s.label} ${when}`;
 }
 
 export type StopRole = 'end' | 'main' | 'stop';
@@ -288,11 +299,12 @@ export function stopMarks(route: Route, stops: readonly TimelineStop[], pointAt:
   const out: StopMark[] = [];
   const startAt = stops.findIndex((s) => s.kind === 'start');
   const endAt = stops.findIndex((s) => s.kind === 'end');
+  const dep = tripDeparture(stops);
   out.push({
     role: 'end',
     lon: route.coords[0],
     lat: route.coords[1],
-    label: startAt >= 0 ? stopLabel(stops[startAt]) : '',
+    label: startAt >= 0 ? stopLabel(stops[startAt], dep) : '',
     sort: 0,
     place: labelPlace(route, 0, pointAt),
     stop: startAt,
@@ -301,7 +313,7 @@ export function stopMarks(route: Route, stops: readonly TimelineStop[], pointAt:
     role: 'end',
     lon: route.coords[2 * n - 2],
     lat: route.coords[2 * n - 1],
-    label: endAt >= 0 ? stopLabel(stops[endAt]) : '',
+    label: endAt >= 0 ? stopLabel(stops[endAt], dep) : '',
     sort: 0,
     place: labelPlace(route, total, pointAt),
     stop: endAt,
@@ -314,7 +326,7 @@ export function stopMarks(route: Route, stops: readonly TimelineStop[], pointAt:
       role: main ? 'main' : 'stop',
       lon,
       lat,
-      label: stopLabel(s),
+      label: stopLabel(s, dep),
       // The more prominent place is placed first: the capital, aimag centres, towns, villages, passes.
       sort: 200 - Math.min(150, s.place ? labelRank(s.place) : 25),
       place: labelPlace(route, s.distM, pointAt),
@@ -339,9 +351,9 @@ export function stopFeatures(marks: readonly StopMark[]): FeatureCollection<Poin
  * reaches that moment, the timeline's own weather line
  * («−26° · үүлэрхэг · мэдрэгдэх −30° · салхигүй»).
  */
-export function stopSummary(s: TimelineStop): { title: string; weather: string | null } {
+export function stopSummary(s: TimelineStop, departure?: number): { title: string; weather: string | null } {
   const c = s.conditions;
-  return { title: stopLabel(s), weather: c ? conditionsLine(c) : null };
+  return { title: stopLabel(s, departure), weather: c ? conditionsLine(c) : null };
 }
 
 export function fuelFeatures(fuel: readonly AlongItem<FuelStation>[]): FeatureCollection<Point, { name: string }> {

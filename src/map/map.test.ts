@@ -8,6 +8,7 @@ import {
   legendFacts,
   placeFeatures,
   routePieces,
+  stopLabel,
   stopMarks,
   stopSummary,
   surfaceRuns,
@@ -345,5 +346,16 @@ describe('projection', () => {
       ),
     ).toMatch(/^M[\d.]+ [\d.]+L[\d.]+ [\d.]+$/);
     atLeast([1, 1, 1.1, 1.1], 2).forEach((n, i) => expect(n).toBeCloseTo([0.05, 0.39, 2.05, 1.71][i], 9));
+  });
+});
+
+describe('stop labels', () => {
+  it('name the day when the trip passes a stop on another day than it left', () => {
+    const ub = 8 * 3600;
+    const dep = Math.floor((Date.now() / 1000 + ub) / 86400) * 86400 - ub + 12 * 3600; // 12:00 today, Ulaanbaatar
+    const stop = { kind: 'end', label: 'Өлгий', eta: dep + 16 * 3600 + 30 * 60 } as TimelineStop;
+    expect(stopLabel(stop, dep)).toBe('Өлгий маргааш 04:30');
+    expect(stopLabel({ ...stop, eta: dep + 3600 }, dep)).toBe('Өлгий 13:00');
+    expect(stopLabel(stop)).toBe('Өлгий 04:30');
   });
 });

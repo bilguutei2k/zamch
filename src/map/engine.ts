@@ -34,6 +34,7 @@ import {
   snapLinks,
   stopFeatures,
   stopLabel,
+  tripDeparture,
   stopMarks,
   stopSummary,
   type Along,
@@ -431,9 +432,10 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
     const box = tripBox();
     if (!trip || !box) return;
     const [minLon, minLat, maxLon, maxLat] = box;
+    const dep = tripDeparture(trip.stops);
     const endLabelChars = Math.max(
       0,
-      ...trip.stops.filter((st) => st.kind === 'start' || st.kind === 'end').map((st) => stopLabel(st).length),
+      ...trip.stops.filter((st) => st.kind === 'start' || st.kind === 'end').map((st) => stopLabel(st, dep).length),
     );
     const bounds: [LonLat, LonLat] = [
       [minLon, minLat],
@@ -592,7 +594,7 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
     const hit = stopNear(e.point.x, e.point.y);
     const stop = hit && trip ? trip.stops[hit.i] : undefined;
     if (!hit || !stop) return;
-    const { title, weather } = stopSummary(stop);
+    const { title, weather } = stopSummary(stop, tripDeparture(trip!.stops));
     const el = document.createElement('div');
     el.className = 'map-pop__body';
     const t = document.createElement('p');

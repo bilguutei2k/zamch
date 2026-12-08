@@ -15,7 +15,7 @@
 import { useMemo } from 'preact/hooks';
 import { LINKED_QUERY, useRouteFocus } from '../app/focus';
 import type { OutlineFile, Place, Route, TimelineStop } from '../contracts';
-import { centreSize, darkRanges, hiddenPlaces, isMainStop, routePieces, stopLabel, type Tone } from './data';
+import { centreSize, darkRanges, hiddenPlaces, isMainStop, routePieces, stopLabel, tripDeparture, type Tone } from './data';
 import { pointAtDist, sliceByDist } from './geometry';
 import { placeLabels, type Box, type LabelItem, type Placement } from './labels';
 import { countryBBox } from './outline';
@@ -121,8 +121,8 @@ function tripEnds(trip: MapTrip | null, from: MapEnd | null, to: MapEnd | null):
   const start = trip.stops.find((s) => s.kind === 'start');
   const end = trip.stops.find((s) => s.kind === 'end');
   return [
-    { lon: c[0], lat: c[1], label: start ? stopLabel(start) : (from?.label ?? '') },
-    { lon: c[2 * n - 2], lat: c[2 * n - 1], label: end ? stopLabel(end) : (to?.label ?? '') },
+    { lon: c[0], lat: c[1], label: start ? stopLabel(start, start.eta) : (from?.label ?? '') },
+    { lon: c[2 * n - 2], lat: c[2 * n - 1], label: end ? stopLabel(end, start?.eta) : (to?.label ?? '') },
   ];
 }
 
@@ -217,7 +217,7 @@ export function Overview(props: Props) {
         const [lon, lat] = pointAtDist(route, s.distM);
         const [x, y] = project(view, lon, lat);
         if (!inView(x, y)) return;
-        add('stop', `stop${i}`, x, y, R_STOP, stopLabel(s), sz(11), 500, labelPriority('stop', s.place, i), s.place?.kind === 'capital');
+        add('stop', `stop${i}`, x, y, R_STOP, stopLabel(s, tripDeparture(stops)), sz(11), 500, labelPriority('stop', s.place, i), s.place?.kind === 'capital');
       });
     }
 
