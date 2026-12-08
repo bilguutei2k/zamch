@@ -240,11 +240,13 @@ export function weatherText(code: number): string {
   if (code === 73) return 'Цас';
   if (code === 75) return 'Их цас';
   if (code === 77) return 'Цасан мөхлөг';
-  if (code >= 80 && code <= 82) return 'Аадар бороо';
+  if (code === 80) return 'Түр зуурын бороо';
+  if (code === 81) return 'Аадар бороо';
+  if (code === 82) return 'Хүчтэй аадар бороо';
   if (code === 85) return 'Үе үе цас';
   if (code === 86) return 'Үе үе их цас';
-  if (code === 95) return 'Аянга цахилгаантай';
-  if (code === 96 || code === 99) return 'Аянга цахилгаантай, мөндөртэй';
+  if (code === 95) return 'Аянга цахилгаантай бороо';
+  if (code === 96 || code === 99) return 'Аянга цахилгаантай бороо, мөндөр';
   return 'Тодорхойгүй';
 }
 
@@ -256,7 +258,7 @@ const HAZARD_NAMES: Record<HazardKind, [string, string]> = {
   blizzard: ['Цасан шуурга', 'Хүчтэй цасан шуурга'],
   wind: ['Хүчтэй салхи', 'Маш хүчтэй салхи'],
   snow: ['Цас', 'Их цас'],
-  cold: ['Хэт хүйтэн', 'Аюултай хүйтэн'],
+  cold: ['Их хүйтэн', 'Хэт хүйтэн'],
   dark: ['Харанхуй', 'Харанхуй'],
   visibility: ['Үзэгдэх орчин муу', 'Үзэгдэх орчин маш муу'],
 };
@@ -270,12 +272,12 @@ const DURING: Record<HazardKind, string> = {
   blizzard: 'цасан шуурганд',
   wind: 'хүчтэй салхинд',
   snow: 'цас орох үед',
-  cold: 'хэт хүйтэнд',
+  cold: 'их хүйтэнд',
   dark: 'харанхуйд',
   visibility: 'үзэгдэх орчин муу үед',
 };
 
-/** «хэт хүйтэнд», «харанхуйд»: for «хэт хүйтэнд 2 цаг 10 мин». */
+/** «их хүйтэнд», «харанхуйд»: for «их хүйтэнд 2 цаг 10 мин». */
 export function hazardDuring(kind: HazardKind): string {
   return DURING[kind];
 }
@@ -314,7 +316,7 @@ export function hazardPeak(kind: HazardKind, peak: number | undefined): string {
   }
 }
 
-/** «Хэт хүйтэн, −34° хүртэл». */
+/** «Их хүйтэн, −34° хүртэл». */
 export function describeSpan(span: Pick<HazardSpan, 'kind' | 'severe' | 'peak'>): string {
   const peak = hazardPeak(span.kind, span.peak);
   const name = hazardName(span.kind, span.severe);

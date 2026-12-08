@@ -184,14 +184,14 @@ describe('hazards', () => {
     expect(hazardName('blizzard')).toBe('Цасан шуурга');
     expect(hazardName('wind')).toBe('Хүчтэй салхи');
     expect(hazardName('snow')).toBe('Цас');
-    expect(hazardName('cold')).toBe('Хэт хүйтэн');
+    expect(hazardName('cold')).toBe('Их хүйтэн');
     expect(hazardName('dark')).toBe('Харанхуй');
     expect(hazardName('visibility')).toBe('Үзэгдэх орчин муу');
-    expect(hazardNameLower('cold')).toBe('хэт хүйтэн');
+    expect(hazardNameLower('cold')).toBe('их хүйтэн');
   });
 
   it('describes spans with their peak', () => {
-    expect(describeSpan({ kind: 'cold', severe: false, peak: -34.4 })).toBe('Хэт хүйтэн, −34° хүртэл');
+    expect(describeSpan({ kind: 'cold', severe: false, peak: -34.4 })).toBe('Их хүйтэн, −34° хүртэл');
     expect(plain(describeSpan({ kind: 'wind', severe: true, peak: 26 }))).toBe('Маш хүчтэй салхи, ширүүсэхдээ 26 м/с');
     expect(describeSpan({ kind: 'dark', severe: false })).toBe('Харанхуй');
     expect(plain(describeSpan({ kind: 'visibility', severe: false, peak: 480 }))).toBe(

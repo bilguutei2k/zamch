@@ -9,7 +9,7 @@ import { formatDistance, formatKm, formatKmRange } from '../../../lib/format';
 import { brandList, fuelCount, stationName, type FuelGroup } from './logic';
 
 export const FUEL_HONESTY =
-  'Зөвхөн OpenStreetMap дээр бүртгэгдсэн станцуудыг харуулна. Бүртгэгдээгүй станц байх, бүртгэгдсэн нь хаагдсан байх боломжтой.';
+  'Зөвхөн OpenStreetMap дээр бүртгэгдсэн станцуудыг харуулна. Бүртгэгдээгүй станц байж болох бөгөөд бүртгэгдсэн зарим нь хаагдсан байж магадгүй.';
 
 /** A gap longer than this gets a plain recommendation to fill up before it. */
 const LONG_GAP_M = 150_000;

@@ -389,4 +389,11 @@ export interface DepartureOption {
   maxGust: number | null;
   /** False when the trip would run past the forecast horizon. */
   covered: boolean;
+  /**
+   * Absolute rating, the same for every ranking: 2 = a severe condition on the
+   * road («тохиромжгүй»); 1 = any other condition, a night start, or most of a
+   * short trip in the dark («дунд зэрэг»); 0 = none of these («тохиромжтой»).
+   * Set by the forecast engine; absent only on options built before round 2.
+   */
+  level?: 0 | 1 | 2;
 }

@@ -39,7 +39,7 @@ export function Summary({ plan, route, forecast, coverage, destinationAimag, now
       </p>
       {west && (
         <p class="summary__west">
-          Орон нутгийн цагаар <span class="num">{formatTime(plan.arrival, HOVD_OFFSET_S)}</span>
+          Ховдын цагаар <span class="num">{formatTime(plan.arrival, HOVD_OFFSET_S)}</span>
         </p>
       )}
       <dl class="summary__nums">

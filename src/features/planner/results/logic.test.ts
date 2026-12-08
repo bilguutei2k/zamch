@@ -220,7 +220,7 @@ describe('spans and headline', () => {
 
   it('names one stretch per kind, with its distance, time and peak', () => {
     const h = headline(plan({ spans: [span({ kind: 'cold', fromDistM: 75 * KM, toDistM: 105 * KM, peak: -31 })] }), full, now);
-    expect(plain(h.text)).toBe('Хэт хүйтэн: 75–105 км, 08:00–09:00, -31° хүртэл.');
+    expect(plain(h.text)).toBe('Их хүйтэн: 75–105 км, 08:00–09:00, -31° хүртэл.');
     expect(h.tone).toBe('cold');
     const many = headline(
       plan({
@@ -232,11 +232,11 @@ describe('spans and headline', () => {
       full,
       now,
     );
-    expect(plain(many.text)).toBe('Хэт хүйтэн: 15–273 км-ийн хооронд үе үе, 06:00–10:00, -33° хүртэл.');
+    expect(plain(many.text)).toBe('Их хүйтэн: 15–273 км-ийн хооронд үе үе, 06:00–10:00, -33° хүртэл.');
     const both = headline(plan({ spans: [span({ kind: 'cold', peak: -31 }), span({ kind: 'wind', peak: 16 })] }), full, now);
     expect(both.tone).toBe('caution');
     expect(both.text.startsWith('Хүчтэй салхи:')).toBe(true);
-    expect(both.also).toBe('Мөн хэт хүйтэн.');
+    expect(both.also).toBe('Мөн их хүйтэн.');
     expect(headline(plan({ spans: [span({ kind: 'snow', severe: true, peak: 2 })] }), full, now).tone).toBe('severe');
   });
 
@@ -261,7 +261,7 @@ describe('departures', () => {
   const now = DAY0 + 6 * H;
   it('gives a reason from hazards, darkness and the coldest', () => {
     expect(plain(departureReason(option({ hazardS: { cold: 38 * 60 }, darkS: 43 * 60, minTemp: -31 })))).toBe(
-      'Хэт хүйтэнд 38 мин, харанхуйд 43 мин, хамгийн хүйтэн -31°.',
+      'Их хүйтэнд 38 мин, харанхуйд 43 мин, хамгийн хүйтэн -31°.',
     );
     expect(departureReason(option({}))).toBe('Анхаарах цаг агаар байхгүй, харанхуйд явахгүй.');
     expect(departureReason(option({ covered: false }))).toBe('Аяллын сүүлийн хэсгийг урьдчилсан мэдээ хамрахгүй.');
@@ -490,7 +490,7 @@ describe('shareText', () => {
     expect(lines[0]).toBe('Улаанбаатар — Мөрөн');
     expect(lines[1]).toBe('Гарах: 1-р сарын 12, Даваа, 07:00');
     expect(lines[3]).toBe('776 км, замд зогсолтгүй 10 цаг');
-    expect(lines).toContain('Хэт хүйтэн, -31° хүртэл (0–1 км)');
+    expect(lines).toContain('Их хүйтэн, -31° хүртэл (0–1 км)');
     expect(lines).toContain('Хамгийн хүйтэн -31°');
     expect(text).not.toContain('Салхи ширүүсэхдээ');
     expect(lines).toContain('Харанхуйд 2 цаг');
@@ -511,7 +511,7 @@ describe('shareText', () => {
     expect(text).toContain('Энэ аяллыг урьдчилсан мэдээ хамрахгүй.');
     const none = shareText({ fromLabel: 'A', toLabel: 'B', plan: plan(), distanceM: 5000, forecastLoaded: false, url: '' });
     expect(none).not.toContain('Урьдчилсан');
-    expect(none.split('\n').at(-1)).toBe('Цагийг Улаанбаатарын цагаар бичсэн.');
+    expect(none.split('\n').at(-1)).toBe('Бүх цаг Улаанбаатарын цагаар.');
   });
 });
 

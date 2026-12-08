@@ -376,8 +376,8 @@ function Intro({ state, c, index }: { state: PlannerState; c: PlannerController;
     <section class="intro" aria-label="Замч">
       {state.places === 'error' && <PlacesError state={state} c={c} />}
       <p class="intro__lead">
-        Монголын аль ч хоёр газрын хооронд машинаар явах замыг олж, хэдэн цагт хаана явах, ямар цаг агаартай
-        таарах, хэзээ харанхуй болох, шатахуун хаана байгааг харуулна.
+        Монголын аль ч хоёр газрын хооронд машинаар явах замыг олж, хэдэн цагт хаана явж байх, замд ямар цаг агаар
+        таарах, хэзээ харанхуй болох, шатахуун түгээх станц хаана байгааг харуулна.
       </p>
       <p class="meta intro__data">
         {osmDate ? (

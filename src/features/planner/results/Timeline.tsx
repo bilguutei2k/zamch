@@ -170,7 +170,7 @@ function Row({ row, now }: { row: TimelineRow; now: number }) {
           <span class="tl__time num">{formatTime(row.time)}</span>
           <span class="tl__mark" aria-hidden="true" />
           <p class="tl__name">
-            <span>Цаашид {formatDistance(row.toM - row.fromM)} ШТС байхгүй</span>
+            <span>Дараагийн {formatDistance(row.toM - row.fromM)}-т ШТС байхгүй</span>
             <span class="tl__km num">{formatKmRange(row.fromM, row.toM)}</span>
           </p>
         </li>
@@ -253,7 +253,7 @@ export function Timeline({ rows, forecast, coverage, now }: Props) {
     <section class="sec tl-sec" aria-labelledby="tl-h">
       <h2 id="tl-h">Замын явц</h2>
       <p class="meta tl__intro">
-        Цагийг Улаанбаатарын цагаар бичсэн. ШТС гэдэг нь шатахуун түгээх станц.
+        Бүх цаг Улаанбаатарын цагаар.
         {note && <> {note}</>}
       </p>
       <ol class="tl">

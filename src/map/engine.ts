@@ -113,7 +113,7 @@ const STOP_LAYERS = ['trip-ends', 'trip-stops-main', 'trip-stops'];
 /** How far from a mark a tap still finds it, px (the rings themselves are a few pixels). */
 const TAP_SLOP = 14;
 
-export const REFIT_LABEL = 'Бүх замыг харах';
+export const REFIT_LABEL = 'Замыг бүтнээр нь харах';
 
 /**
  * A small signed-distance image, so icon-color and icon-halo can theme it.
@@ -195,7 +195,7 @@ function fitPadding(container: HTMLElement, inset: Insets, endLabelChars = 0): I
   };
 }
 
-/** «Бүх замыг харах»: a third button under zoom in / out. */
+/** «Замыг бүтнээр нь харах»: a third button under zoom in / out. */
 class RefitControl implements IControl {
   private el: HTMLDivElement | null = null;
   constructor(private readonly onClick: () => void) {}

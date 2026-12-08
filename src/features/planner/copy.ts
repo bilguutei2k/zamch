@@ -29,7 +29,7 @@ export const ROUTE_FAILURE: Record<RouteFailure, string> = {
   'no-route':
     'Энэ хоёр газрыг холбох зам OpenStreetMap-ийн мэдээлэлд олдсонгүй. Ойролцоох өөр суурин сонгоод үзнэ үү.',
   'too-far-from-road': `Сонгосон цэг хамгийн ойрын замаас 25${NBSP}км-ээс илүү зайтай байна. Замд ойр газар сонгоно уу.`,
-  'same-point': 'Хаанаас, хаашаа хоёрт нэг газар сонгогдсон байна. Өөр газар сонгоно уу.',
+  'same-point': 'Хаанаас, хаашаа хоёрт ижил газар сонгосон байна. Өөр газар сонгоно уу.',
   'not-loaded': 'Замын сүлжээг татаж дуусаагүй байна. Дахин оролдоно уу.',
 };
 
@@ -42,7 +42,7 @@ export const GRAPH_ERROR: Record<RoutingErrorKind, string> = {
 
 export const GRAPH_ERROR_DETAIL: Record<RoutingErrorDetail, string> = {
   stalled: 'Замын сүлжээг татах явц зогслоо. Холболт сул байж магадгүй. Дахин оролдоно уу.',
-  timeout: 'Замын сүлжээг татах хэт удаж байна. Холболт сул байж магадгүй. Дахин оролдоно уу.',
+  timeout: 'Замын сүлжээг татахад хэт удаж байна. Холболт сул байж магадгүй. Дахин оролдоно уу.',
 };
 
 /** The graph could not be downloaded because the device is offline (so it was never stored). */
@@ -88,7 +88,7 @@ const RATE_LIMITED = 'Урьдчилсан мэдээний үйлчилгээ �
 /** What happened, in words, including when the planner tries again by itself. */
 export function forecastErrorText(f: ForecastFailure): string {
   if (f.kind === 'rate-limited') {
-    if (f.retryAt !== undefined) return `${RATE_LIMITED} ${formatTime(f.retryAt)} цагт дахин оролдоно.`;
+    if (f.retryAt !== undefined) return `${RATE_LIMITED} ${formatTime(f.retryAt)} цагт автоматаар дахин татна.`;
     if (f.limit === 'daily') return `${RATE_LIMITED} Өнөөдрийн хязгаар дууссан тул маргааш дахин оролдоно уу.`;
     if (f.limit === 'hourly') return `${RATE_LIMITED} Хэсэг хугацааны дараа дахин оролдоно уу.`;
   }
@@ -117,7 +117,7 @@ export const GEO_ERROR: Record<GeoErrorKind, string> = {
   unavailable:
     'Байршлыг тогтоож чадсангүй. Төхөөрөмжийн байршил тогтоох тохиргоо асаалттай эсэхийг шалгана уу.',
   timeout: 'Байршил тогтооход хэт удлаа. Дахин оролдоно уу.',
-  unsupported: 'Энэ хөтөч байршил тогтоох боломжгүй. Газраа жагсаалтаас сонгоно уу.',
+  unsupported: 'Энэ хөтөч дээр байршил тогтоох боломжгүй. Газраа жагсаалтаас сонгоно уу.',
   outside: 'Таны байршил Монгол Улсаас гадна байна. Газраа жагсаалтаас сонгоно уу.',
 };
 
@@ -140,20 +140,20 @@ export const ROUTING = 'Зам тооцоолж байна.';
 export const FORECAST_LOADING = 'Цаг агаарын урьдчилсан мэдээг татаж байна.';
 export const FORECAST_READY = 'Замын дагуух цаг агаарын урьдчилсан мэдээ ирлээ.';
 export const GRAPH_ONCE =
-  'Татсаны дараа интернэтгүй үед ч зам тооцоолно. Замын мэдээлэл долоо хоног бүр шинэчлэгддэг тул тэр үед дахин татна.';
+  'Татсаны дараа интернэтгүй үед ч зам тооцоолно. Замын мэдээллийг долоо хоног бүр шинэчилдэг тул долоо хоногт нэг удаа дахин татна.';
 export const GRAPH_THEN_ROUTE = 'Татагдмагц замыг тооцоолно.';
 export const RETRY = 'Дахин оролдох';
 export const LOCATING = 'Байршлыг тогтоож байна.';
 
 /** Departure picker notes (Ulaanbaatar time; coverage; a past time from a link). */
 export const UB_TIME = 'Улаанбаатарын цагаар.';
-export const BEYOND_FORECAST = 'Урьдчилсан мэдээ энэ өдрийг хамрахгүй тул цаг агаарыг харуулахгүй. Зам, харанхуйг тооцоолно.';
+export const BEYOND_FORECAST = 'Урьдчилсан мэдээ энэ өдрийг хамрахгүй тул цаг агаарыг харуулахгүй. Зам болон харанхуйд явах хугацааг тооцоолно.';
 export const PAST_DEPARTURE = 'Холбоос дахь гарах цаг өнгөрсөн тул ойрын бүтэн цагаар тооцоолсон.';
 export const DAYS_COVERED = 'Урьдчилсан мэдээ хамрах өдрүүд';
 export const DAYS_NOT_COVERED = 'Урьдчилсан мэдээ хамрахгүй өдрүүд';
 
 /** Nothing has arrived for a few seconds; the router gives up after a while longer. */
-export const GRAPH_STALLED = 'Хэдэн секундээс хойш өгөгдөл ирэхгүй байна. Холболт сул байж магадгүй.';
+export const GRAPH_STALLED = 'Сүүлийн хэдэн секундэд өгөгдөл ирсэнгүй. Холболт сул байж магадгүй.';
 /** Downloaded; the worker is decoding it. */
 export const GRAPH_BUILDING = 'Замын сүлжээг боловсруулж байна.';
 
@@ -194,6 +194,6 @@ export function noMatches(query: string): string {
 /** The hint under it: suggest the other alphabet from the one typed. */
 export function noMatchHint(query: string): string {
   return LATIN.test(query)
-    ? 'Өөрөөр бичиж эсвэл кирилл үсгээр хайж үзнэ үү.'
-    : 'Өөрөөр бичиж эсвэл латин үсгээр хайж үзнэ үү.';
+    ? 'Өөр бичлэгээр эсвэл кирилл үсгээр хайж үзнэ үү.'
+    : 'Өөр бичлэгээр эсвэл латин үсгээр хайж үзнэ үү.';
 }

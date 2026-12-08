@@ -218,7 +218,7 @@ function ProfileChart({ forecast, route, plan, now }: { forecast: Forecast; rout
                 {formatTemp(coldC)}
               </text>
               <text x={left + iw - 2} y={yt(coldC) - 4} text-anchor="end" class="chart__label chart__label--cold">
-                хэт хүйтэн
+                их хүйтэн
               </text>
             </g>
           )}

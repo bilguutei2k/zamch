@@ -65,10 +65,13 @@ unpaved are told apart by line style (solid vs dashed), never by colour alone.
 | `--caution` / `--caution-tint` | `#8A4B00` / `#F7E6C8` | `#F2B85C` / `#3D2C10` | wind, snow, blizzard, poor visibility |
 | `--severe` / `--severe-tint` | `#A61B1B` / `#F6D9D5` | `#FF8A7A` / `#4A1F1A` | severe thresholds |
 
-The departure grid uses three steps, `--score-0/1/2` (light `#FFFFFF`,
-`#949087`, `#2C2F35`; dark `#1A1D21`, `#6B717A`, `#E2E4E7`): more ink is a worse
-time to leave, ≥ 3:1 between neighbours, the lightest step outlined with
-`--line-strong`.
+The departure grid uses three steps, `--score-0/1/2`. The **best** step is
+the most prominent in both themes (light: best `#2C2F35`, middle `#949087`,
+worst `#FFFFFF`; dark: best `#E2E4E7`, middle `#6B717A`, worst `#1A1D21`),
+≥ 3:1 between neighbours. The eye goes to the good hours, and the worst hours
+never look highlighted in dark mode. Rows are framed once; cells carry no
+outline of their own. The three hours in the numbered list carry their rank
+(1, 2, 3) in the cell.
 
 The plain colour is safe for text on paper; the tint is for the background
 of bands and chips, with the plain colour as text on it. Check every pair
@@ -96,13 +99,28 @@ Two layers of map, so there is never a blank box:
   graph (`router.roads()`, classes by zoom, tracks and unclassified dashed);
   tile roads only outside Mongolia. No tile place labels (OSM names carry
   traditional script); place labels come from `places.json`, all aimag
-  centres even on a 360 px phone, with leader lines that never cross.
+  centres where they fit. A label always touches its own dot (no leader
+  lines) and is nearer to its own dot than to any other; a label that cannot
+  be placed so is dropped, and the dot stays. Priority: trip ends, the
+  capital, aimag centres by size. Placement is a cheap greedy pass, computed
+  once per layout, never on every plan update.
 - The route in ink with a paper-coloured casing: paved solid, unpaved dashed,
-  unknown surface dotted. A weather condition colours the route line itself;
-  darkness is neutral ticks across it, never blue. The legend lists only what
-  is on the map. Main stops are named with their time; tapping a stop opens
-  a small popover with its conditions. Fuel stations from zoom 8, hidden where
-  they would cover a label. A «Бүх замыг харах» button fits the route again.
+  unknown surface dotted. A weather condition colours the route line itself.
+  Darkness is a continuous neutral band under the casing, wider than it (the
+  map's version of the strip's hatched band), so the surface code on the line
+  stays readable at night; never ticks (they read as a railway), never blue.
+  The legend lists only what is on the map and sits in the strip under the
+  map, not over it. Stop labels never cross the route line or a hazard
+  stretch: at the fitted view the trip ends and aimag centres are named with
+  their time; towns and passes from zoom 7; tapping a stop opens a small
+  popover with its conditions. Fuel stations from zoom 8 as open squares,
+  under the route. A text button «Замыг бүтнээр нь харах» appears once the
+  view has moved away from the whole route. On touch screens there are no
+  +/− buttons (pinch zooms); with a mouse they stay.
+- Desktop (≥ 1024 px): the results and the map are linked. Hovering or
+  focusing a timeline row, strip segment, hazard chip or fuel row marks that
+  point or stretch on the route and brings it into view; activating a stop on
+  the map scrolls the column to its row (`src/app/focus.ts`).
 - Attribution in its own strip under the map, always legible, 24 px targets:
   © OpenStreetMap, OpenFreeMap, OpenMapTiles.
 
@@ -111,13 +129,17 @@ Two layers of map, so there is never a blank box:
 - **Phone (< 760 px)**: one column. A 48 px header (wordmark «Замч», «Тухай»
   link, theme control), the trip form, the answer, the map (40svh, min 240 px,
   max 420 px), then the results. Once a trip is chosen the form folds into a
-  one-line trip bar («Засах» opens it) so the summary is in the first screen;
-  the answer's space is held while it loads. Nothing is fixed over the content
+  trip bar («Засах» opens it) so the summary is in the first screen; the
+  answer's space is held while it loads, filled with the summary's own layout
+  in placeholder form (no blank paper, no shimmer), and its height does not
+  depend on the trip (nothing trip-specific is added to the summary after
+  routing). Nothing is fixed over the content
   except the search suggestions while typing and the status strip at the
   bottom for news that arrives on its own (offline, a new version).
-- **Desktop (≥ 1024 px)**: a 440 px left column that scrolls on its own
-  (header, form, results), the map filling the rest of the viewport; the
-  window itself never scrolls.
+- **Desktop (≥ 1024 px)**: a 440 px left column (520 px from 1280 px) that
+  scrolls on its own (header, form, results), the map filling the rest of the
+  viewport; the window itself never scrolls. The form folds into the trip bar
+  here too once a plan exists, so the answer is above the fold at 1024×768.
 - In between, the phone layout with a wider map.
 - Spacing on a 4 px grid: 4, 8, 12, 16, 24, 32, 48. Side gutter 16 px on
   phones, 24 px from 760 px.
@@ -137,14 +159,19 @@ Two layers of map, so there is never a blank box:
    in darkness and hazard stretches marked, and the main stops labelled.
    Followed by the same information as text for screen readers and for
    anyone who prefers reading.
-3. **When to leave** («Хэзээ гарвал дээр вэ»): the best few departure times as
-   a numbered list with a one-line reason each, and an hour grid for the
-   forecast days (rows = days with a covered hour, 24 columns that fit the
-   width) in three score steps, best cells dotted, arrow keys to move. Choosing
+3. **When to leave** («Хэзээ гарвал дээр вэ?»): the best few departure times
+   as a numbered list with a one-line reason each, and an hour grid for the
+   forecast days (rows = days with a covered hour; 24 columns that fit the
+   width, or below 480 px two rows of 12 per day so a cell is ≥ 22 px wide)
+   in three steps, arrow keys to move. The steps are absolute, not relative:
+   «тохиромжгүй» = a severe condition on the road; «дунд зэрэг» = any other
+   condition, a night start, or most of a short trip in the dark;
+   «тохиромжтой» = none of these. Choosing
    one updates the plan and the URL without moving it under the pointer.
-4. **Timeline**: start, aimag centres, towns and passes as full rows with
-   ETA and the conditions at that moment; villages and roadside fuel folded
-   into short lines; rows where a hazard, darkness, the forecast's end or a
+4. **Timeline**: start, aimag centres, towns (soum centres) and passes as
+   full rows with ETA and the conditions at that moment, the weather line only
+   where it changes; villages and roadside fuel folded into short lines with
+   their own times or a time range, never one time beside a later place; rows where a hazard, darkness, the forecast's end or a
    long stretch without fuel starts or ends; a separator at each change of day.
 5. **Profile**: elevation along the route with the temperature you will meet
    at each point; passes labelled.

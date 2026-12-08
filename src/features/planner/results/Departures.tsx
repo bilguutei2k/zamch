@@ -135,7 +135,9 @@ function DeparturesReady({
       {best.length > 0 ? (
         <>
           <p class="dep__cap" id="best-cap">
-            Ойрын өдрүүдийн хамгийн тохиромжтой {best.length === 1 ? 'цаг' : `${best.length} цаг`}, сайнаас нь эхлэн:
+            {best.length === 1
+              ? 'Ойрын өдрүүдэд гарахад хамгийн тохиромжтой цаг:'
+              : `Ойрын өдрүүдэд гарахад хамгийн тохиромжтой ${best.length} хувилбар, сайнаас нь эхлээд:`}
           </p>
           <ol class="best" aria-labelledby="best-cap">
             {best.map((o, i) => {

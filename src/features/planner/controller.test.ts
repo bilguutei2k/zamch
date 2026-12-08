@@ -236,7 +236,7 @@ describe('PlannerController', () => {
     expect(c.getState().route).toEqual({ status: 'failed', reason: 'no-route' });
     c.setInputs(inputs('n1', 'n1'));
     expect(c.getState().route).toEqual({ status: 'failed', reason: 'same-point' });
-    expect(announced.at(-1)).toContain('нэг газар');
+    expect(announced.at(-1)).toContain('ижил газар');
   });
 
   it('marks unknown place ids', async () => {

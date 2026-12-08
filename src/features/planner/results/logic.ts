@@ -194,8 +194,8 @@ export function mergeSpans(spans: readonly HazardSpan[], maxGapM = Infinity): Me
 }
 
 /**
- * «Хэт хүйтэн: 75–105 км, 08:00–09:00, −31° хүртэл.»
- * «Хэт хүйтэн: 15–273 км-ийн хооронд үе үе, 06:12–09:53, −31° хүртэл.»
+ * «Их хүйтэн: 75–105 км, 08:00–09:00, −31° хүртэл.»
+ * «Их хүйтэн: 15–273 км-ийн хооронд үе үе, 06:12–09:53, −31° хүртэл.»
  */
 export function stretchSentence(s: MergedSpan, departure: number, now: number): string {
   const range = s.pieces > 1 ? `${formatKmRange(s.fromDistM, s.toDistM)}-ийн хооронд үе үе` : formatKmRange(s.fromDistM, s.toDistM);
@@ -933,7 +933,7 @@ export function shareText(s: ShareInput): string {
     lines.push(cov.state === 'none' ? 'Энэ аяллыг урьдчилсан мэдээ хамрахгүй.' : 'Аяллын зарим хэсгийг урьдчилсан мэдээ хамрахгүй.');
   }
   if (plan.darkS >= 60) lines.push(`Харанхуйд ${formatDuration(plan.darkS)}`);
-  lines.push('Цагийг Улаанбаатарын цагаар бичсэн.');
+  lines.push('Бүх цаг Улаанбаатарын цагаар.');
   if (s.url) lines.push(s.url);
   return lines.join('\n');
 }

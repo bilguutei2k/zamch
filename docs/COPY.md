@@ -55,7 +55,7 @@ throughout.
 | blizzard | цасан шуурга | |
 | strong wind | хүчтэй салхи | |
 | snowfall | цас орно | |
-| extreme cold | хэт хүйтэн | |
+| extreme cold | их хүйтэн (−30°, анхаарах); хэт хүйтэн (−38°, аюултай) | «хэт хүйтэн» is the dangerous tier only, as in ЦУОШГ bulletins |
 | darkness | харанхуй | «харанхуйд явах хугацаа» |
 | poor visibility | үзэгдэх орчин муу | |
 | pass | даваа | |
