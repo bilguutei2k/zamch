@@ -1,19 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ROAD_CLASS, type DataMeta, type FuelFile, type LoadProgress, type PlacesFile } from '../contracts';
 import { encodeGraph, gzipGraph, type FxEdge, type FxNode } from './__fixtures__/encode';
-import { RoutingClient, RoutingError } from './client';
-import { createRoutingHandler } from './handler';
+import { RoutingClient, RoutingError, type RoutingLoadProgress } from './client';
+import { createRoutingHandler, type LoadOptions } from './handler';
 import type { WorkerRequest } from './protocol';
 
-/** Runs the real worker handler in-process, with structured cloning like a real worker. */
+/** Runs the real worker handler in-process, with structured cloning (and transfer) like a real worker. */
 class FakeWorker extends EventTarget {
   terminated = false;
-  private readonly handle = createRoutingHandler((msg) => {
-    const data = structuredClone(msg);
-    setTimeout(() => {
-      if (!this.terminated) this.dispatchEvent(new MessageEvent('message', { data }));
-    }, 0);
-  });
+  private readonly handle: (req: WorkerRequest) => Promise<void>;
+  constructor(opts?: LoadOptions) {
+    super();
+    this.handle = createRoutingHandler((msg, transfer) => {
+      const data = structuredClone(msg, { transfer });
+      setTimeout(() => {
+        if (!this.terminated) this.dispatchEvent(new MessageEvent('message', { data }));
+      }, 0);
+    }, opts);
+  }
   postMessage(msg: WorkerRequest): void {
     const data = structuredClone(msg);
     setTimeout(() => void this.handle(data), 0);
@@ -65,14 +69,17 @@ interface Served {
   headers?: Record<string, string>;
 }
 
-function serve(files: Record<string, Served>, chunk = 64) {
+function serve(files: Record<string, Served>, chunk = 64, hangAfter: Record<string, number> = {}) {
   const fetchMock = vi.fn(async (url: string) => {
-    const f = files[url.replace(BASE, '')];
+    const name = url.replace(BASE, '');
+    const f = files[name];
     if (!f) return new Response('not found', { status: 404 });
     const bytes = typeof f.body === 'string' ? new TextEncoder().encode(f.body) : f.body;
     let off = 0;
     const stream = new ReadableStream<Uint8Array>({
       pull(ctrl) {
+        // A dead link: the first bytes arrive, then nothing, ever.
+        if (hangAfter[name] !== undefined && off >= hangAfter[name]) return new Promise<void>(() => {});
         if (off >= bytes.length) {
           ctrl.close();
           return;
@@ -100,8 +107,8 @@ function standardFiles(opts: { contentLength?: boolean; graph?: Uint8Array } = {
   };
 }
 
-function client(): RoutingClient {
-  return new RoutingClient(BASE, () => new FakeWorker() as unknown as Worker);
+function client(opts?: LoadOptions): RoutingClient {
+  return new RoutingClient(BASE, () => new FakeWorker(opts) as unknown as Worker);
 }
 
 async function rejection(p: Promise<unknown>): Promise<RoutingError> {
@@ -254,6 +261,65 @@ describe('RoutingClient', () => {
     // A terminated client can load again with a fresh worker.
     await router.load();
     expect((await router.route(nodes[0], nodes[2], 'fastest')).ok).toBe(true);
+  });
+
+  it('reports the build phase after the download', async () => {
+    serve(standardFiles());
+    const phases: string[] = [];
+    await client().load((p) => phases.push(p.phase));
+    expect(phases[0]).toBe('download');
+    expect(phases[phases.length - 1]).toBe('build');
+    expect(phases.filter((p) => p === 'build')).toHaveLength(1);
+  });
+
+  it('fails a stalled download as a network error with detail, then retries cleanly', async () => {
+    const files = standardFiles();
+    serve(files, 32, { 'graph.bin.gz': 64 });
+    const router = client({ stallWarnMs: 30, stallTimeoutMs: 120 });
+    const progress: RoutingLoadProgress[] = [];
+    const err = await rejection(router.load((p) => progress.push(p)));
+    expect(err.kind).toBe('network');
+    expect(err.detail).toBe('stalled');
+    const stalled = progress.filter((p) => p.phase === 'stalled');
+    expect(stalled).toHaveLength(1);
+    expect(stalled[0].loadedBytes).toBe(64);
+    expect(stalled[0].totalBytes).toBe((files['graph.bin.gz'].body as Uint8Array).length);
+    // The other files were downloaded or cancelled; nothing is left waiting.
+    expect(await router.route(nodes[0], nodes[2], 'fastest')).toEqual({ ok: false, reason: 'not-loaded' });
+
+    serve(files);
+    await router.load();
+    expect((await router.route(nodes[0], nodes[2], 'fastest')).ok).toBe(true);
+  });
+
+  it('stalls on any of the files, not only the graph', async () => {
+    serve(standardFiles(), 64, { 'places.json': 0 });
+    const phases: string[] = [];
+    const err = await rejection(client({ stallWarnMs: 20, stallTimeoutMs: 80 }).load((p) => phases.push(p.phase)));
+    expect(err.detail).toBe('stalled');
+    expect(phases).toContain('stalled');
+  });
+
+  it('draws roads from the loaded graph, transferred as typed arrays', async () => {
+    serve(standardFiles());
+    const router = client();
+    await expect(router.roads([106, 47, 107, 49], [ROAD_CLASS.trunk])).rejects.toMatchObject({ kind: 'network' });
+    const loading = router.load();
+    // Asked while loading: waits for the graph.
+    const early = router.roads([106.5, 47.8, 107, 48.1], [ROAD_CLASS.trunk, ROAD_CLASS.primary]);
+    await loading;
+    const lines = await early;
+    expect(lines.truncated).toBe(false);
+    expect(Array.from(lines.roadClass)).toEqual([ROAD_CLASS.trunk, ROAD_CLASS.primary]);
+    expect(Array.from(lines.surface)).toEqual([1, 2]);
+    expect(Array.from(lines.offsets)).toEqual([0, 2, 4]);
+    expect(lines.coords).toBeInstanceOf(Float32Array);
+    expect(Array.from(lines.coords)).toEqual([106.9, 47.9, 106.6, 47.9, 106.6, 47.9, 106.3, 48.0].map(Math.fround));
+    const trunkOnly = await router.roads([106.5, 47.8, 107, 48.1], [ROAD_CLASS.trunk]);
+    expect(trunkOnly.roadClass.length).toBe(1);
+    const none = await router.roads([90, 42, 91, 43], [ROAD_CLASS.trunk]);
+    expect(none.roadClass.length).toBe(0);
+    expect(Array.from(none.offsets)).toEqual([0]);
   });
 
   it('reports a worker that fails to start', async () => {

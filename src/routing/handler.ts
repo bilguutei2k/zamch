@@ -1,9 +1,12 @@
-import type { DataMeta, FuelFile, FuelStation, LoadProgress, Place, PlacesFile } from '../contracts';
+import type { DataMeta, FuelFile, FuelStation, Place, PlacesFile } from '../contracts';
 import { RoutingEngine } from './engine';
 import { RoutingError } from './errors';
 import { decodeGraph } from './format';
-import { fetchBytes, fetchJson, gunzip } from './load';
-import type { WorkerRequest, WorkerResponse } from './protocol';
+import { type FetchOptions, fetchBytes, fetchJson, gunzip } from './load';
+import type { RoutingLoadProgress, WorkerRequest, WorkerResponse } from './protocol';
+
+/** Download clocks (see load.ts); tests shorten them. */
+export type LoadOptions = Pick<FetchOptions, 'stallWarnMs' | 'stallTimeoutMs' | 'timeoutMs'>;
 
 export type Post = (msg: WorkerResponse, transfer?: Transferable[]) => void;
 
@@ -39,28 +42,61 @@ function checkFuel(v: unknown): FuelStation[] {
  * Downloads meta.json, graph.bin.gz, places.json and fuel.json in parallel and
  * builds the engine. Progress counts the graph download (the only large
  * file); when the server sends no Content-Length, the size recorded in
- * meta.json is used as the total.
+ * meta.json is used as the total. The phase turns 'stalled' while any of the
+ * files has received nothing for STALL_WARN_MS, and 'build' once everything
+ * is downloaded. When one file fails, the others are cancelled.
  */
-export async function loadRoutingData(baseUrl: string, onProgress?: (p: LoadProgress) => void): Promise<LoadedData> {
+export async function loadRoutingData(
+  baseUrl: string,
+  onProgress?: (p: RoutingLoadProgress) => void,
+  opts: LoadOptions = {},
+): Promise<LoadedData> {
+  const ctrl = new AbortController();
   let metaBytes: number | null = null;
-  const report = (loaded: number, contentLength: number | null) => {
-    let total = contentLength ?? metaBytes;
+  let loaded = 0;
+  let length: number | null = null;
+  let stalledFiles = 0;
+  const report = () => {
+    let total = length ?? metaBytes;
     if (total !== null && loaded > total) total = null;
-    onProgress?.({ loadedBytes: loaded, totalBytes: total });
+    onProgress?.({ loadedBytes: loaded, totalBytes: total, phase: stalledFiles > 0 ? 'stalled' : 'download' });
   };
-  const metaP = fetchJson(baseUrl + 'meta.json').then((v) => {
+  const common = (): FetchOptions => ({
+    ...opts,
+    signal: ctrl.signal,
+    onStall: (stalled) => {
+      stalledFiles += stalled ? 1 : -1;
+      report();
+    },
+  });
+  const metaP = fetchJson(baseUrl + 'meta.json', common()).then((v) => {
     const meta = checkMeta(v);
     const bytes = meta.files?.graph?.bytes;
     if (typeof bytes === 'number' && bytes > 0) metaBytes = bytes;
     return meta;
   });
-  const graphP = fetchBytes(baseUrl + 'graph.bin.gz', report);
-  const placesP = fetchJson(baseUrl + 'places.json').then(checkPlaces);
-  const fuelP = fetchJson(baseUrl + 'fuel.json').then(checkFuel);
+  const graphP = fetchBytes(baseUrl + 'graph.bin.gz', {
+    ...common(),
+    onProgress: (l, len) => {
+      loaded = l;
+      length = len;
+      report();
+    },
+  });
+  const placesP = fetchJson(baseUrl + 'places.json', common()).then(checkPlaces);
+  const fuelP = fetchJson(baseUrl + 'fuel.json', common()).then(checkFuel);
   // Avoid unhandled rejections while another download fails first.
   for (const p of [metaP, graphP, placesP, fuelP]) p.catch(() => {});
 
-  const [meta, gz, places, fuel] = await Promise.all([metaP, graphP, placesP, fuelP]);
+  let downloaded: [DataMeta, Uint8Array, Place[], FuelStation[]];
+  try {
+    downloaded = await Promise.all([metaP, graphP, placesP, fuelP]);
+  } catch (e) {
+    ctrl.abort();
+    throw e;
+  }
+  const [meta, gz, places, fuel] = downloaded;
+  onProgress?.({ loadedBytes: gz.length, totalBytes: gz.length, phase: 'build' });
   const graph = decodeGraph(await gunzip(gz));
   return { meta, engine: new RoutingEngine(graph, places, fuel) };
 }
@@ -75,14 +111,18 @@ function toRoutingError(e: unknown): RoutingError {
  * in tests. Requests are answered in order; route results transfer their
  * typed arrays instead of copying them.
  */
-export function createRoutingHandler(post: Post): (req: WorkerRequest) => Promise<void> {
+export function createRoutingHandler(post: Post, opts: LoadOptions = {}): (req: WorkerRequest) => Promise<void> {
   let loading: Promise<LoadedData> | null = null;
   let loadingUrl = '';
   let data: LoadedData | null = null;
 
   const fail = (id: number, e: unknown) => {
     const err = toRoutingError(e);
-    post({ id, type: 'error', kind: err.kind, message: err.message });
+    post(
+      err.detail
+        ? { id, type: 'error', kind: err.kind, message: err.message, detail: err.detail }
+        : { id, type: 'error', kind: err.kind, message: err.message },
+    );
   };
 
   return async (req) => {
@@ -92,7 +132,11 @@ export function createRoutingHandler(post: Post): (req: WorkerRequest) => Promis
           if (!loading || loadingUrl !== req.baseUrl) {
             loadingUrl = req.baseUrl;
             data = null;
-            loading = loadRoutingData(req.baseUrl, (progress) => post({ id: req.id, type: 'progress', progress }));
+            loading = loadRoutingData(
+              req.baseUrl,
+              (progress) => post({ id: req.id, type: 'progress', progress }),
+              opts,
+            );
             loading.then(
               (d) => (data = d),
               () => (loading = null),
@@ -122,6 +166,17 @@ export function createRoutingHandler(post: Post): (req: WorkerRequest) => Promis
               ? data.engine.placesAlong(line, req.maxOffsetM)
               : data.engine.fuelAlong(line, req.maxOffsetM);
           post({ id: req.id, type: 'along', items });
+          return;
+        }
+        case 'roads': {
+          if (!data) throw new RoutingError('network', 'Road network is not loaded');
+          const lines = data.engine.roads(req.bbox, req.classes);
+          post({ id: req.id, type: 'roads', lines }, [
+            lines.roadClass.buffer,
+            lines.surface.buffer,
+            lines.offsets.buffer,
+            lines.coords.buffer,
+          ]);
           return;
         }
       }

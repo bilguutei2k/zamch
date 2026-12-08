@@ -15,7 +15,18 @@ from shapely.ops import polylabel
 
 from .admin import UB_NAME, AdminIndex
 from .geom import M_PER_DEG, RAD, GridIndex, haversine_m
-from .names import alt_names, fold, has_cyrillic, has_traditional, is_cyrillic_text, latin_name, pick_name
+from .names import (
+    alt_names,
+    fix_homoglyphs,
+    fold,
+    has_cyrillic,
+    has_traditional,
+    is_cyrillic_text,
+    is_junk_name,
+    latin_name,
+    pick_name,
+    tidy_name,
+)
 from .osm_read import CAMP_VALUES, Feature
 
 RANK = {
@@ -68,7 +79,20 @@ AIMAG_CENTRES: dict[str, str] = {
 
 MIN_LAKE_KM2 = 2.0
 DEDUPE_M = 5000.0
+# A settlement mapped as an area has its point at the polygon's centre, which can sit several
+# km from the node of the same village when the polygon covers pasture too (Түнэл, Хөвсгөл:
+# r7305528 is 6.4 km from n2001144813). Same kind, same name, same soum, one of them an area:
+# one place up to this distance. A soum has one centre, so this cannot join two real villages.
+DEDUPE_AREA_SAME_SOUM_M = 10000.0
 CITY_DISTRICT_RADIUS_M = 6000.0
+
+# Names that are garbled beyond what tidy_name() can see, keyed by OSM id with the exact name
+# they had when checked; an entry stops applying as soon as the name changes in OSM.
+# Value None = not shown.
+NAME_OVERRIDES: dict[str, tuple[str, Optional[str]]] = {
+    # «Сургуулийн төв» (school centre) typed with п for л and в for ө; a hamlet in Баян-Өлгий.
+    "n725122490": ("Сургуупиин Твв", None),
+}
 
 _TRAILING_ADMIN = re.compile(r"\s+(сум|дүүрэг|аймаг)$", re.IGNORECASE)
 _ELE = re.compile(r"-?\d+(?:[.,]\d+)?")
@@ -104,11 +128,12 @@ class Candidate:
         return RANK[self.kind]
 
 
-def display_name(tags: dict[str, str]) -> Optional[str]:
-    """A Cyrillic display name or None."""
+def raw_display_name(tags: dict[str, str]) -> Optional[str]:
+    """The Cyrillic part of the OSM name, before tidy_name()."""
     name = pick_name(tags)
     if not name:
         return None
+    name = fix_homoglyphs(name)
     if not is_cyrillic_text(name) and has_cyrillic(name):
         # "Хатгал / Khatgal", "Хатгал (Khatgal)": keep the Cyrillic part.
         for part in re.split(r"\s[-\u2013\u2014]\s|[/()|;,\[\]]", name):
@@ -119,6 +144,30 @@ def display_name(tags: dict[str, str]) -> Optional[str]:
     if not has_cyrillic(name) or has_traditional(name):
         return None
     return name
+
+
+def place_name(tags: dict[str, str], kind: str = "town", osm_id: Optional[str] = None) -> tuple[Optional[str], list[str]]:
+    """(display name, extra alt names) or (None, []) when nothing presentable remains.
+    See names.tidy_name for the rules."""
+    raw = raw_display_name(tags)
+    if not raw:
+        return None, []
+    if osm_id in NAME_OVERRIDES and NAME_OVERRIDES[osm_id][0] == raw:
+        fixed = NAME_OVERRIDES[osm_id][1]
+        return (fixed, [raw]) if fixed else (None, [])
+    name, extra = tidy_name(raw, generic_lower=FAMILY.get(kind) != "settlement")
+    if name and FAMILY.get(kind) == "settlement":
+        name = settlement_name(name)
+    return name, extra
+
+
+def display_name(tags: dict[str, str]) -> Optional[str]:
+    """A Cyrillic display name or None."""
+    return place_name(tags)[0]
+
+
+def lake_name(tags: dict[str, str]) -> Optional[str]:
+    return place_name(tags, "lake")[0]
 
 
 def settlement_name(name: str) -> str:
@@ -180,7 +229,13 @@ def inside_point(geom: shapely.Geometry) -> Point:
     return largest.representative_point()
 
 
-def _base(f: Feature, name: str, kind: str, pt: Point, osm_place: Optional[str] = None) -> Candidate:
+def _base(f: Feature, name: str, kind: str, pt: Point, osm_place: Optional[str] = None, extra_alt: Optional[list[str]] = None) -> Candidate:
+    alt = alt_names(f.tags, name)
+    seen = {fold(name)} | {fold(a) for a in alt}
+    for a in extra_alt or []:
+        if fold(a) not in seen:
+            alt.append(a)
+            seen.add(fold(a))
     return Candidate(
         id=f.id,
         name=name,
@@ -192,7 +247,7 @@ def _base(f: Feature, name: str, kind: str, pt: Point, osm_place: Optional[str] 
         osm_capital=f.tags.get("capital"),
         population=parse_population(f.tags.get("population")),
         latin=latin_name(f.tags),
-        alt=alt_names(f.tags, name),
+        alt=alt,
         ele=parse_ele(f.tags.get("ele")),
     )
 
@@ -220,12 +275,16 @@ def feature_kind(f: Feature) -> Optional[str]:
     return None
 
 
-def collect_candidates(features: list[Feature], country: shapely.Geometry, drops: collections.Counter) -> list[Candidate]:
+def collect_candidates(
+    features: list[Feature], country: shapely.Geometry, drops: collections.Counter, name_report: Optional[dict] = None
+) -> list[Candidate]:
     """Place candidates strictly inside Mongolia with a Cyrillic name.
 
     Border posts on the line belong to whichever side they stand on: the Russian and
     Chinese checkpoints just outside are not Mongolian places."""
     out: list[Candidate] = []
+    if name_report is None:
+        name_report = {}
     for f in features:
         kind = feature_kind(f)
         if kind is None:
@@ -240,18 +299,33 @@ def collect_candidates(features: list[Feature], country: shapely.Geometry, drops
         if not country.contains(pt):
             drops[f"{family}: outside Mongolia"] += 1
             continue
-        name = display_name(f.tags)
-        if not name:
+        raw = raw_display_name(f.tags)
+        if not raw:
             unnamed = not (f.tags.get("name") or f.tags.get("name:mn"))
             drops[f"{family}: {'unnamed' if unnamed else 'no Cyrillic name'}"] += 1
             continue
-        if family == "settlement":
-            name = settlement_name(name)
-        if kind == "camp" and not name[0].isupper() and not name[0].isdigit():
+        if kind == "camp" and not raw[0].isupper() and not raw[0].isdigit():
             # Proper names are capitalised; «гуанз», «дугуй хагарсан» are mappers' notes.
             drops["camp: lowercase note, not a name"] += 1
             continue
-        c = _base(f, name, kind, pt, osm_place=f.tags.get("place"))
+        name, extra_alt = place_name(f.tags, kind, f.id)
+        if not name:
+            reason = "name dropped by hand (garbled)" if f.id in NAME_OVERRIDES else "Latin letters mixed in, or a Russian name"
+            drops[f"{family}: {reason}"] += 1
+            examples = name_report.setdefault("dropped_examples", [])
+            if len(examples) < 40:
+                examples.append(f"{pick_name(f.tags)} ({f.id})")
+            continue
+        if is_junk_name(name):
+            drops[f"{family}: a note, not a name (year or number in a word)"] += 1
+            examples = name_report.setdefault("dropped_examples", [])
+            if len(examples) < 40:
+                examples.append(f"{pick_name(f.tags)} ({f.id})")
+            continue
+        if name != (settlement_name(raw) if family == "settlement" else raw):
+            changed = name_report.setdefault("changed", [])
+            changed.append(f"{pick_name(f.tags)} -> {name}")
+        c = _base(f, name, kind, pt, osm_place=f.tags.get("place"), extra_alt=extra_alt)
         c.area_km2 = km2
         out.append(c)
     return out
@@ -363,6 +437,17 @@ def refine_kinds(cands: list[Candidate], report: dict) -> None:
     report["suburbs_outside_towns_as_village"] = demoted
 
 
+def _same_settlement_area(a: Candidate, b: Candidate) -> bool:
+    return (
+        a.family == "settlement"
+        and a.kind == b.kind
+        and bool(a.soum)
+        and a.soum == b.soum
+        and a.aimag == b.aimag
+        and (a.source in (1, 2) or b.source in (1, 2))
+    )
+
+
 def dedupe(cands: list[Candidate], report: dict) -> list[Candidate]:
     """Same family + same folded name within DEDUPE_M -> one place (best kind, node over area)."""
     groups: dict[tuple[str, str], list[Candidate]] = collections.defaultdict(list)
@@ -377,7 +462,8 @@ def dedupe(cands: list[Candidate], report: dict) -> list[Candidate]:
         for c in items:
             dup = None
             for k in kept:
-                if haversine_m(k.lat, k.lon, c.lat, c.lon) <= DEDUPE_M:
+                dist = haversine_m(k.lat, k.lon, c.lat, c.lon)
+                if dist <= DEDUPE_M or (dist <= DEDUPE_AREA_SAME_SOUM_M and _same_settlement_area(k, c)):
                     dup = k
                     break
             if dup is None:

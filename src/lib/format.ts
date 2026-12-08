@@ -72,6 +72,22 @@ export function formatDateShort(unixS: number, offsetS: number = UB_OFFSET_S): s
   return `${p.month}-р сарын ${p.day}`;
 }
 
+/** «2026 оны 12-р сарын 7»: a date that may be in another year (data build dates). */
+export function formatDateLong(unixS: number, offsetS: number = UB_OFFSET_S): string {
+  const p = localParts(unixS, offsetS);
+  return `${p.year} оны ${p.month}-р сарын ${p.day}`;
+}
+
+/**
+ * An ISO 8601 timestamp (as in meta.json, in UTC) as the Ulaanbaatar date
+ * «2026 оны 12-р сарын 7». Null when the string is not a date.
+ */
+export function formatIsoDate(iso: string, offsetS: number = UB_OFFSET_S): string | null {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  return formatDateLong(Math.floor(ms / 1000), offsetS);
+}
+
 /** Whole local days from `nowS` to `unixS` (0 = same day, 1 = tomorrow, −1 = yesterday). */
 export function dayDiff(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): number {
   return Math.round((startOfLocalDay(unixS, offsetS) - startOfLocalDay(nowS, offsetS)) / DAY);
@@ -101,6 +117,28 @@ export function formatDay(unixS: number, nowS: number, offsetS: number = UB_OFFS
 /** «Маргааш 07:40», «12-р сарын 9, Лхагва 07:40». */
 export function formatWhen(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): string {
   return `${formatDay(unixS, nowS, offsetS)} ${formatTime(unixS, offsetS)}`;
+}
+
+/**
+ * formatWhen for the middle of a sentence: «өнөөдөр 05:48», «12-р сарын 9,
+ * Лхагва 07:40» (a relative day is lower case; a date starts with a digit).
+ */
+export function formatWhenInline(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): string {
+  const s = formatWhen(unixS, nowS, offsetS);
+  return s.charAt(0).toLocaleLowerCase('mn') + s.slice(1);
+}
+
+/**
+ * A day as an option label in the departure picker: «Өнөөдөр, 12-р сарын 7,
+ * Даваа», «Маргааш, 12-р сарын 8, Мягмар», then «12-р сарын 9, Лхагва».
+ */
+export function formatDayOption(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): string {
+  const diff = dayDiff(unixS, nowS, offsetS);
+  const date = formatDate(unixS, offsetS);
+  if (diff === 0) return `Өнөөдөр, ${date}`;
+  if (diff === 1) return `Маргааш, ${date}`;
+  if (diff === -1) return `Өчигдөр, ${date}`;
+  return date;
 }
 
 /**
@@ -184,13 +222,13 @@ export function windFrom(deg: number): string {
   return names[i];
 }
 
-/** Short Mongolian description of a WMO weather code, as a forecast would word it. */
+/** Short Mongolian description of a WMO weather code: always a state (noun or adjective), never a verb. */
 export function weatherText(code: number): string {
   if (code === 0) return 'Цэлмэг';
   if (code === 1) return 'Багавтар үүлтэй';
-  if (code === 2) return 'Үүлшинэ';
+  if (code === 2) return 'Үүлтэй';
   if (code === 3) return 'Үүлэрхэг';
-  if (code === 45) return 'Манантай';
+  if (code === 45) return 'Манан';
   if (code === 48) return 'Цантай манан';
   if (code >= 51 && code <= 55) return 'Шиврээ бороо';
   if (code === 56 || code === 57) return 'Хөлдөх шиврээ';
@@ -203,8 +241,8 @@ export function weatherText(code: number): string {
   if (code === 75) return 'Их цас';
   if (code === 77) return 'Цасан мөхлөг';
   if (code >= 80 && code <= 82) return 'Аадар бороо';
-  if (code === 85) return 'Цас үе үе орно';
-  if (code === 86) return 'Их цас үе үе орно';
+  if (code === 85) return 'Үе үе цас';
+  if (code === 86) return 'Үе үе их цас';
   if (code === 95) return 'Аянга цахилгаантай';
   if (code === 96 || code === 99) return 'Аянга цахилгаантай, мөндөртэй';
   return 'Тодорхойгүй';
@@ -217,7 +255,7 @@ export function weatherText(code: number): string {
 const HAZARD_NAMES: Record<HazardKind, [string, string]> = {
   blizzard: ['Цасан шуурга', 'Хүчтэй цасан шуурга'],
   wind: ['Хүчтэй салхи', 'Маш хүчтэй салхи'],
-  snow: ['Цас орно', 'Их цас орно'],
+  snow: ['Цас', 'Их цас'],
   cold: ['Хэт хүйтэн', 'Аюултай хүйтэн'],
   dark: ['Харанхуй', 'Харанхуй'],
   visibility: ['Үзэгдэх орчин муу', 'Үзэгдэх орчин маш муу'],
@@ -297,17 +335,22 @@ export function hazardTone(kind: HazardKind, severe: boolean): 'dark' | 'cold' |
 
 const KIND_NOUN: Partial<Record<PlaceKind, string>> = {
   lake: 'Нуур',
-  pass: 'Даваа',
+  /* Not a bare «Даваа», which also reads as Monday in the date lines. */
+  pass: 'Уулын даваа',
   border: 'Хилийн боомт',
   camp: 'Жуулчны бааз',
 };
+
+/** A pass whose name already says what it is («Тахилтын даваа») needs no kind noun. */
+const PASS_WORD = /(даваа|хөтөл|давхар)$/iu;
 
 const CAPITAL = 'Улаанбаатар';
 
 /**
  * The line under a place name in suggestions and the timeline:
  * «Хужирт сум, Өвөрхангай аймаг», «Баянзүрх дүүрэг, Улаанбаатар»,
- * «Өвөрхангай аймгийн төв», «Даваа, Төв аймаг», «Нийслэл».
+ * «Өвөрхангай аймгийн төв», «Борнуур сум, Төв аймаг» (for «Тахилтын даваа»),
+ * «Уулын даваа, Тариат сум, Архангай аймаг», «Нийслэл».
  */
 export function placeSubtitle(place: Place): string {
   if (place.kind === 'capital') return 'Нийслэл';
@@ -315,7 +358,7 @@ export function placeSubtitle(place: Place): string {
 
   const parts: string[] = [];
   const noun = KIND_NOUN[place.kind];
-  if (noun) parts.push(noun);
+  if (noun && !(place.kind === 'pass' && PASS_WORD.test(place.name.trim()))) parts.push(noun);
 
   if (place.aimag === CAPITAL) {
     if (place.soum && !(place.kind === 'district' && place.soum === place.name)) {

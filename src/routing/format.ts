@@ -1,4 +1,5 @@
 import { RoutingError } from './errors';
+import type { UrbanArea } from './speeds';
 
 /**
  * Decoder for graph.bin format v1 (see docs/ARCHITECTURE.md). The typed arrays
@@ -12,9 +13,21 @@ export const GRAPH_HEADER_BYTES = 64;
 /** Highest RoadClassId defined in contracts.ts. */
 const MAX_ROAD_CLASS = 10;
 
+/** edgeFlags bits 0–1: surface code (0 unknown, 1 paved, 2 unpaved). */
 export const FLAG_SURFACE_MASK = 0b11;
+/** edgeFlags bit 2: may only be driven A→B. */
 export const FLAG_ONEWAY_AB = 0b100;
+/** edgeFlags bit 3: may only be driven B→A. */
 export const FLAG_ONEWAY_BA = 0b1000;
+/** edgeFlags bit 4: the edge's midpoint lies in a built-up area. */
+export const FLAG_BUILT_UP = 0b1_0000;
+/** edgeFlags bit 5: the edge's midpoint lies in Улаанбаатар's built-up area (implies bit 4). */
+export const FLAG_CAPITAL = 0b10_0000;
+
+/** Urban area of an edge from its edgeFlags byte (bit 5 counts even if a writer forgot bit 4). */
+export function urbanArea(flags: number): UrbanArea {
+  return flags & FLAG_CAPITAL ? 'capital' : flags & FLAG_BUILT_UP ? 'builtUp' : 'open';
+}
 
 export interface Graph {
   nodeCount: number;
@@ -37,6 +50,7 @@ export interface Graph {
   shapeDLat: Int16Array;
   shapeDLon: Int16Array;
   edgeClass: Uint8Array;
+  /** Bits: see FLAG_* (surface, oneway, built-up, Улаанбаатар) and urbanArea(). */
   edgeFlags: Uint8Array;
   /** names[0] is '' (unnamed); names[i] for i in 1..K is the i-th name. */
   names: string[];

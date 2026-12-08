@@ -16,6 +16,8 @@ I16_MAX = 32767
 
 FLAG_ONEWAY_AB = 1 << 2
 FLAG_ONEWAY_BA = 1 << 3
+# Bits 4-5 (built-up, inside Улаанбаатар) come from zamch_data.builtup, per raw edge.
+AREA_FLAGS = 0b110000
 
 
 def gather_ranges(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
@@ -163,6 +165,27 @@ def split_at_junctions(ways: RoadWays) -> RawGraph:
         loops_split=int(splittable.sum()),
         loops_dropped=int(degenerate.sum()),
     )
+
+
+def edge_midpoints(g: RawGraph) -> tuple[np.ndarray, np.ndarray]:
+    """(lon, lat) of the point halfway along each raw edge's full-resolution geometry."""
+    ways = g.ways
+    n_v = len(ways.lon)
+    seg = np.zeros(n_v, dtype=np.float64)
+    if n_v > 1:
+        seg[1:] = haversine_m(ways.lat[:-1], ways.lon[:-1], ways.lat[1:], ways.lon[1:])
+    cum = np.cumsum(seg)  # cum[i] = length from vertex 0 to vertex i (across ways; only differences within an edge are used)
+    s, e = g.edge_s, g.edge_e
+    target = cum[s] + (cum[e] - cum[s]) / 2.0
+    j = np.searchsorted(cum, target, side="left")
+    j = np.clip(j, s + 1, e)
+    i = j - 1
+    span = cum[j] - cum[i]
+    t = np.where(span > 0, (target - cum[i]) / np.where(span > 0, span, 1.0), 0.0)
+    t = np.clip(t, 0.0, 1.0)
+    lon = ways.lon[i] + (ways.lon[j] - ways.lon[i]) * t
+    lat = ways.lat[i] + (ways.lat[j] - ways.lat[i]) * t
+    return lon, lat
 
 
 def connected_components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -426,10 +449,13 @@ def build_final_graph(
     merge: bool = True,
     progress: Optional[Callable[[str], None]] = None,
     length_resolution_m: float = 1.0,
+    area_flags: Optional[np.ndarray] = None,
 ) -> FinalGraph:
     """Main-component subgraph -> merged chains -> spatial order -> simplified, quantised shapes.
 
-    tolerance_fn(lon, lat, road_class) gives the Douglas-Peucker tolerance in metres per vertex."""
+    tolerance_fn(lon, lat, road_class) gives the Douglas-Peucker tolerance in metres per vertex.
+    area_flags (uint8 per raw edge, bits 4-5 only) is copied into edgeFlags; degree-2 merging
+    never joins pieces whose area flags differ, so every written edge is classified uniformly."""
     ways = raw.ways
     edge_keep = keep_nodes[raw.edge_a] & keep_nodes[raw.edge_b]
     eidx = np.flatnonzero(edge_keep)
@@ -442,7 +468,8 @@ def build_final_graph(
     cls = ways.road_class[w].astype(np.int64)
     surf = ways.surface[w].astype(np.int64)
     name = ways.name[w].astype(np.int64)
-    key = (name * 16 + surf) * 16 + cls
+    area = (area_flags[eidx] if area_flags is not None else np.zeros(len(eidx), dtype=np.uint8)).astype(np.int64) & AREA_FLAGS
+    key = ((name * 16 + surf) * 16 + cls) * 4 + (area >> 4)
     oneway = ways.oneway[w].astype(np.int64)
     n_main = len(old_nodes)
 
@@ -532,7 +559,7 @@ def build_final_graph(
         nm = int(name[first_raw])
         edge_name[out_i] = name_new[ways.names[nm]] if nm else 0
         edge_class[out_i] = ways.road_class[rw]
-        flags = int(ways.surface[rw]) & 3
+        flags = (int(ways.surface[rw]) & 3) | int(area[first_raw])
         if ow > 0:
             flags |= FLAG_ONEWAY_AB
         elif ow < 0:

@@ -21,7 +21,8 @@ import { ROAD_CLASS, type RoadClassId, type RoadClassName, type Surface } from '
  *   value is a cautious blend between the two.
  * - Inside settlements (residential, service, living streets): slow streets,
  *   pedestrians, and in Ulaanbaatar heavy traffic; 25 km/h on paved streets,
- *   less on dirt streets in ger districts.
+ *   less on dirt streets in ger districts. Every other class is capped inside
+ *   built-up areas too: see URBAN_CAP_KMH.
  * - Motorway: the few kilometres of expressway (UB – new airport).
  *
  * Driving times computed from these speeds do not include stops, and snow,
@@ -56,6 +57,31 @@ export const PAVED_PROFILE_PENALTY: Readonly<{ unpaved: number; unknown: number 
   unknown: 1.5,
 };
 
+/**
+ * Speed caps inside settlements, km/h, from graph.bin edgeFlags bit 4
+ * (built-up area) and bit 5 (Улаанбаатар's built-up area). An edge's speed is
+ * min(class/surface speed, cap), so the cap only ever slows a road down and
+ * the A* heuristic stays admissible.
+ *
+ * - capital 25: Улаанбаатар's main roads (Энхтайвны өргөн чөлөө, the ring
+ *   roads, the roads out of the city) carry the country's only real traffic
+ *   jams. Rush-hour flow on them is 10–20 km/h and night-time traffic still
+ *   meets lights every few hundred metres, so 25 is the all-day average for a
+ *   trip across the city: 14 km takes about 35 minutes, not the 12 that
+ *   national-road speeds would give. Residential and service streets are
+ *   already at or below 25 and are not changed.
+ * - builtUp 40: aimag and soum centres are calm, but a national road through
+ *   one is a street with pedestrians, livestock, junctions and speed bumps,
+ *   and the legal limit in a settlement is 60. 40 is the average through town.
+ */
+export const URBAN_CAP_KMH: Readonly<{ capital: number; builtUp: number }> = {
+  capital: 25,
+  builtUp: 40,
+};
+
+/** Where an edge lies: open country, a built-up area, or Улаанбаатар's built-up area (see format.ts urbanArea). */
+export type UrbanArea = 'open' | 'builtUp' | 'capital';
+
 /** Road class names indexed by RoadClassId. */
 export const ROAD_CLASS_NAMES: readonly RoadClassName[] = (() => {
   const names: RoadClassName[] = [];
@@ -73,8 +99,12 @@ export const MAX_SPEED_KMH: number = Math.max(
   ...Object.values(SPEED_TABLE).flatMap((s) => [s.paved, s.unpaved, s.unknown]),
 );
 
-/** Average speed in km/h for a road class and surface. Unknown class ids fall back to 'road'. */
-export function speedKmh(cls: RoadClassId, surface: Surface): number {
+/**
+ * Average speed in km/h for a road class and surface, capped inside
+ * settlements (URBAN_CAP_KMH). Unknown class ids fall back to 'road'.
+ */
+export function speedKmh(cls: RoadClassId, surface: Surface, area: UrbanArea = 'open'): number {
   const name = ROAD_CLASS_NAMES[cls] ?? 'road';
-  return SPEED_TABLE[name][surface];
+  const v = SPEED_TABLE[name][surface];
+  return area === 'open' ? v : Math.min(v, URBAN_CAP_KMH[area]);
 }

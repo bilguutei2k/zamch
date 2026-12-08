@@ -1,11 +1,13 @@
-import { SKIP_WAITING, SW_FILE } from './config';
+import { KEEP_USED, SKIP_WAITING, SW_FILE, isLowData, type ConnectionHint } from './config';
 
 /** How often a long-lived page checks for a new version when it becomes visible again. */
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
  * Registers the service worker in production builds, after the window has
- * loaded so it never competes with first paint.
+ * loaded and the main thread is idle, so it never competes with first paint.
+ * The worker's install downloads only the app shell, most of which the page
+ * has just loaded; with data saver on or on 2G it downloads nothing at all.
  *
  * `onUpdateReady` is called when a new version has been installed and is
  * waiting. Calling the `apply` it receives activates that version; the page
@@ -18,12 +20,21 @@ export function registerServiceWorker(onUpdateReady: (apply: () => void) => void
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   const start = () => {
     setupServiceWorker(
-      { container: navigator.serviceWorker, document, reload: () => location.reload() },
+      {
+        container: navigator.serviceWorker,
+        document,
+        reload: () => location.reload(),
+        lowData: () => isLowData((navigator as Navigator & { connection?: ConnectionHint }).connection),
+      },
       onUpdateReady,
     ).catch((err: unknown) => console.warn('Service worker registration failed', err));
   };
-  if (document.readyState === 'complete') start();
-  else window.addEventListener('load', start, { once: true });
+  const whenIdle = () => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(start, { timeout: 3000 });
+    else setTimeout(start, 0);
+  };
+  if (document.readyState === 'complete') whenIdle();
+  else window.addEventListener('load', whenIdle, { once: true });
 }
 
 export interface SwEnvironment {
@@ -31,6 +42,8 @@ export interface SwEnvironment {
   document: Pick<Document, 'addEventListener' | 'visibilityState' | 'baseURI'>;
   reload: () => void;
   now?: () => number;
+  /** True when background downloads should be skipped (data saver, 2G). */
+  lowData?: () => boolean;
 }
 
 /** The registration logic, separated from globals for tests. */
@@ -43,11 +56,20 @@ export async function setupServiceWorker(
 
   let controller = container.controller;
   let reloading = false;
+  // Files the page loaded before a worker controlled it (the road graph on
+  // a first visit through a shared link) are kept from the HTTP cache.
+  // ServiceWorker.postMessage has no targetOrigin; the rule is for window.postMessage.
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin
+  const keepUsed = () => container.controller?.postMessage(KEEP_USED);
   container.addEventListener('controllerchange', () => {
     const previous = controller;
     controller = container.controller;
     // The first install claiming an uncontrolled page is not an update.
-    if (!previous || reloading) return;
+    if (!previous) {
+      keepUsed();
+      return;
+    }
+    if (reloading) return;
     reloading = true;
     env.reload();
   });
@@ -82,7 +104,13 @@ export async function setupServiceWorker(
   // comes back to the foreground, at most once an hour.
   let lastCheck = now();
   env.document.addEventListener('visibilitychange', () => {
+    if (env.document.visibilityState === 'hidden') {
+      keepUsed();
+      return;
+    }
     if (env.document.visibilityState !== 'visible' || now() - lastCheck < UPDATE_CHECK_INTERVAL_MS) return;
+    // The browser still checks on navigations; no extra requests on data saver.
+    if (env.lowData?.()) return;
     lastCheck = now();
     registration.update().catch(() => undefined);
   });

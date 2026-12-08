@@ -7,23 +7,34 @@
  * - navigations: network first (navigation preload when available), the
  *   precached index.html when the network fails, is slow or errors (5xx);
  * - app shell and data files: cache first from this build's precache, keyed
- *   by content revision, so a new build only downloads what changed;
+ *   by content revision, so a new build only downloads what changed. Install
+ *   downloads only the shell (with Save-Data or on 2G, not even that: only
+ *   what the browser already has). Lazy files (road graph, map chunk, map
+ *   worker) are cached the first time the app asks for them; a road
+ *   graph from the previous deploy is kept as an offline fallback until the
+ *   new one has been downloaded once;
  * - OpenFreeMap tiles, glyphs, sprites: cache first, bounded LRU;
  *   TileJSON / style documents: stale-while-revalidate in the same cache;
- * - Open-Meteo: network first with a timeout, the last responses kept.
+ * - Open-Meteo: network first, no timeout. The cache answers only when the
+ *   request fails or the server says 429/5xx, and never with a response
+ *   older than FORECAST_MAX_AGE_S. Cached answers carry x-zamch-cached-at
+ *   and x-zamch-fallback.
  */
 import {
   CACHE_PREFIX,
   CACHED_AT_HEADER,
+  FALLBACK_HEADER,
   FORECAST_CACHE,
   FORECAST_HOST,
-  FORECAST_TIMEOUT_MS,
+  FORECAST_MAX_AGE_S,
   MAX_FORECAST_ENTRIES,
   MAX_TILE_ENTRIES,
   NAVIGATION_TIMEOUT_MS,
   PRECACHE_PREFIX,
   REVISION_LENGTH,
+  REVISION_PARAM,
   RUNTIME_CACHES,
+  STALE_HEADER,
   TILE_CACHE,
   TILE_HOST,
   forecastCacheKey,
@@ -31,6 +42,7 @@ import {
   precacheName,
   revisionKey,
   stripSearch,
+  type ForecastFallback,
   type PrecacheEntry,
   type SwManifest,
 } from './config';
@@ -45,10 +57,16 @@ export interface WorkerDeps {
   subtle: SubtleCrypto;
   /** Milliseconds since the epoch. */
   now?: () => number;
-  timeouts?: Partial<{ forecastMs: number; navigationMs: number }>;
+  timeouts?: Partial<{ navigationMs: number }>;
   limits?: Partial<{ tiles: number; forecasts: number }>;
   /** Concurrent downloads while installing. */
   installConcurrency?: number;
+  /**
+   * True when the person asked the browser to save data (Save-Data) or the
+   * connection is 2G. Install then downloads nothing: it keeps only what the
+   * browser already has in its HTTP cache, and the rest is cached on use.
+   */
+  lowData?: () => boolean;
   log?: (message: string, error?: unknown) => void;
 }
 
@@ -64,6 +82,12 @@ export interface ZamchWorker {
   activate(): Promise<void>;
   /** A response for requests this worker handles, or null to leave the request to the browser. */
   handleFetch(request: Request, ctx: FetchContext): Promise<Response> | null;
+  /**
+   * Stores files of this build that are not cached yet but are in the HTTP
+   * cache (the page loaded them before this worker controlled it). Never
+   * touches the network. Returns how many were stored.
+   */
+  keepUsed(): Promise<number>;
 }
 
 const TIMEOUT = Symbol('timeout');
@@ -73,7 +97,6 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
   const scopeUrl = new URL(deps.scope);
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((m: string, e?: unknown) => console.warn(`[sw] ${m}`, e ?? ''));
-  const forecastMs = deps.timeouts?.forecastMs ?? FORECAST_TIMEOUT_MS;
   const navigationMs = deps.timeouts?.navigationMs ?? NAVIGATION_TIMEOUT_MS;
   const precache = precacheName(manifest.version);
 
@@ -118,37 +141,79 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
     throw new Error(`${entry.url}: expected revision ${entry.revision}, server sent ${got}`);
   }
 
-  async function precacheEntry(cache: Cache, entry: PrecacheEntry, older: Cache[]): Promise<void> {
+  /** Copies this revision over from this or an older precache. True when the cache has it now. */
+  async function carryOver(cache: Cache, entry: PrecacheEntry, older: Cache[]): Promise<boolean> {
     const key = keyOf.get(entry)!;
-    if (await cache.match(key)) return;
+    if (await cache.match(key)) return true;
     for (const old of older) {
       const hit = await old.match(key);
       if (hit) {
         await cache.put(key, hit);
-        return;
+        return true;
       }
     }
-    await cache.put(key, await fetchVerified(entry));
+    return false;
   }
 
+  /** Same-origin: what the browser already has, revalidated or not; never the network. */
+  async function fromHttpCache(entry: PrecacheEntry): Promise<Response | undefined> {
+    const url = new URL(entry.url, scopeUrl).href;
+    try {
+      const res = await deps.fetch(
+        new Request(url, { cache: 'only-if-cached', mode: 'same-origin', credentials: 'same-origin' }),
+      );
+      if (!res.ok) return undefined;
+      const body = await res.arrayBuffer();
+      return accepts(entry, await digest(body)) ? storable(res, body) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Install: the shell is downloaded (or, with lowData, taken from the HTTP
+   * cache only). Lazy files are never downloaded here. One the previous
+   * build already cached is carried over; one the page already loaded
+   * before this worker controlled it (a first visit) is taken from the HTTP
+   * cache; otherwise, for the same path, an older revision is carried over
+   * as an offline fallback (see `staleCopy`).
+   */
   async function install(): Promise<void> {
     const names = await caches.keys();
     const older = await Promise.all(
       names.filter((n) => n.startsWith(PRECACHE_PREFIX) && n !== precache).map((n) => caches.open(n)),
     );
     const cache = await caches.open(precache);
-    const required = entries.filter((e) => !e.optional);
-    await mapLimit(required, deps.installConcurrency ?? 4, (e) => precacheEntry(cache, e, older));
-    for (const e of entries.filter((x) => x.optional)) {
-      try {
-        await precacheEntry(cache, e, older);
-      } catch (err) {
-        // A user who already has an older revision keeps the old worker and
-        // its consistent data set; a first install goes ahead without it.
-        const abs = new URL(e.url, scopeUrl).href;
-        const hadOlder = await anyMatch(older, abs);
-        if (hadOlder) throw err;
-        log(`${e.url} not precached; it will be cached when the app first loads it`, err);
+    const lean = deps.lowData?.() ?? false;
+    const eager = entries.filter((e) => !e.lazy);
+    let skipped = 0;
+    await mapLimit(eager, deps.installConcurrency ?? 4, async (e) => {
+      if (await carryOver(cache, e, older)) return;
+      if (!lean) {
+        await cache.put(keyOf.get(e)!, await fetchVerified(e));
+        return;
+      }
+      const res = await fromHttpCache(e);
+      if (res) await cache.put(keyOf.get(e)!, res);
+      else skipped++;
+    });
+    if (skipped) log(`save-data: ${skipped} shell files left to be cached when first used`);
+    for (const e of entries.filter((x) => x.lazy)) {
+      if (await carryOver(cache, e, older)) continue;
+      const used = await fromHttpCache(e);
+      if (used) {
+        await cache.put(keyOf.get(e)!, used);
+        continue;
+      }
+      const abs = new URL(e.url, scopeUrl).href;
+      for (const old of older) {
+        const keys = await old.keys(abs, { ignoreSearch: true });
+        const key = keys[0]?.url;
+        const hit = key ? await old.match(key) : undefined;
+        if (key && hit) {
+          await cache.put(key, hit);
+          break;
+        }
       }
     }
   }
@@ -160,6 +225,7 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
         .filter((n) => n.startsWith(CACHE_PREFIX) && n !== precache && !RUNTIME_CACHES.includes(n))
         .map((n) => caches.delete(n)),
     );
+    if (names.includes(FORECAST_CACHE)) await forecasts.prune((res) => !forecastIsFresh(res));
   }
 
   async function fromPrecache(entry: PrecacheEntry): Promise<Response | undefined> {
@@ -167,25 +233,66 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
     return cache.match(keyOf.get(entry)!);
   }
 
-  /** Stores a file fetched at runtime if it is the revision this build expects. */
-  async function adopt(entry: PrecacheEntry, res: Response): Promise<void> {
+  /**
+   * Stores a file fetched at runtime if it is the revision this build
+   * expects, then drops other revisions of the same path (a road graph kept
+   * from the previous deploy). Returns whether it was stored.
+   */
+  async function adopt(entry: PrecacheEntry, res: Response): Promise<boolean> {
     const body = await res.arrayBuffer();
     const revision = await digest(body);
     if (!accepts(entry, revision)) {
       log(`${entry.url}: server has revision ${revision}, this build expects ${entry.revision}; not cached`);
-      return;
+      return false;
     }
     const cache = await caches.open(precache);
-    await cache.put(keyOf.get(entry)!, storable(res, body));
+    const key = keyOf.get(entry)!;
+    await cache.put(key, storable(res, body));
+    const others = await cache.keys(new URL(entry.url, scopeUrl).href, { ignoreSearch: true });
+    await Promise.all(others.filter((r) => r.url !== key).map((r) => cache.delete(r)));
+    return true;
   }
 
+  /**
+   * Another revision of this path kept in the precache: a road graph from
+   * the previous deploy, still good for routing (routes snap by coordinates)
+   * while the new one cannot be downloaded. Marked with STALE_HEADER.
+   */
+  async function staleCopy(entry: PrecacheEntry): Promise<Response | undefined> {
+    const cache = await caches.open(precache);
+    const key = keyOf.get(entry)!;
+    const keys = await cache.keys(new URL(entry.url, scopeUrl).href, { ignoreSearch: true });
+    const other = keys.find((r) => r.url !== key);
+    const hit = other ? await cache.match(other) : undefined;
+    if (!other || !hit) return undefined;
+    const headers = new Headers(hit.headers);
+    headers.set(STALE_HEADER, new URL(other.url).searchParams.get(REVISION_PARAM) ?? 'unknown');
+    return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers });
+  }
+
+  /**
+   * Cache first. On a miss (a lazy file before its first use, a shell file
+   * skipped by a save-data install, or a cache cleared under us) the
+   * network answers and the file is kept for next time. When the network
+   * fails or errors, an older revision of the same path is better than
+   * nothing.
+   */
   async function precached(request: Request, entry: PrecacheEntry, ctx: FetchContext): Promise<Response> {
     const hit = await fromPrecache(entry);
     if (hit) return hit;
-    // Not in the precache yet: the optional road graph before its first use,
-    // or the cache was cleared under us.
-    const res = await deps.fetch(request);
-    if (res.ok) ctx.waitUntil(adopt(entry, res.clone()).catch((e) => log(`caching ${entry.url} failed`, e)));
+    let res: Response;
+    try {
+      res = await deps.fetch(request);
+    } catch (err) {
+      const stale = request.signal?.aborted ? undefined : await staleCopy(entry);
+      if (stale) return stale;
+      throw err;
+    }
+    if (res.ok) {
+      ctx.waitUntil(adopt(entry, res.clone()).catch((e: unknown) => log(`caching ${entry.url} failed`, e)));
+      return res;
+    }
+    if (res.status >= 500) return (await staleCopy(entry)) ?? res;
     return res;
   }
 
@@ -209,10 +316,23 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
     } catch {
       result = undefined;
     }
-    if (result instanceof Response && result.status < 500) return result;
     const shell = fallbackEntry ? await fromPrecache(fallbackEntry) : undefined;
+    if (result instanceof Response && result.status < 500) {
+      // A save-data install may have left the shell out: keep this one.
+      if (!shell && fallbackEntry && result.ok && servesShell(request.url)) {
+        const copy = result.clone();
+        ctx.waitUntil(adopt(fallbackEntry, copy).catch(() => undefined));
+      }
+      return result;
+    }
     if (shell) return shell;
     return network;
+  }
+
+  /** The scope root or the fallback file itself: URLs whose body is index.html. */
+  function servesShell(url: string): boolean {
+    const path = new URL(url).pathname;
+    return path === scopeUrl.pathname || (fallbackEntry !== undefined && path === new URL(fallbackEntry.url, scopeUrl).pathname);
   }
 
   async function cacheFirst(request: Request, ctx: FetchContext): Promise<Response> {
@@ -237,30 +357,73 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
     return refresh;
   }
 
+  function forecastIsFresh(res: Response): boolean {
+    const at = Number(res.headers.get(CACHED_AT_HEADER));
+    return at > 0 && now() / 1000 - at <= FORECAST_MAX_AGE_S;
+  }
+
+  /** The cached forecast for this key if it is recent enough, marked with why the cache answered. */
+  async function cachedForecast(key: string, reason: ForecastFallback, ctx: FetchContext): Promise<Response | undefined> {
+    const hit = await forecasts.match(key, ctx);
+    if (!hit) return undefined;
+    if (!forecastIsFresh(hit)) {
+      ctx.waitUntil(forecasts.delete(key));
+      return undefined;
+    }
+    const headers = new Headers(hit.headers);
+    headers.set(FALLBACK_HEADER, reason);
+    return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers });
+  }
+
+  /**
+   * Network first, without a timeout: on a slow connection the page shows
+   * its own loading state and timeout. The cache answers only when the
+   * request fails or the server answers 429 or 5xx.
+   */
   async function forecast(request: Request, ctx: FetchContext): Promise<Response> {
     const key = forecastCacheKey(request.url);
-    const network = deps.fetch(request);
-    // Registered first, so the clone is taken before the page reads the body.
-    ctx.waitUntil(
-      network.then(
-        async (res) => {
-          if (res.ok) await forecasts.put(key, await stamped(res.clone(), now()));
-        },
-        () => undefined,
-      ),
-    );
-    let result: Response | typeof TIMEOUT | undefined;
+    let res: Response;
     try {
-      result = await withTimeout(network, forecastMs);
-    } catch {
-      result = undefined;
+      res = await deps.fetch(request);
+    } catch (err) {
+      // The page gave up on this request: nothing is listening.
+      if (request.signal?.aborted) throw err;
+      const cached = await cachedForecast(key, 'offline', ctx);
+      if (cached) return cached;
+      throw err;
     }
-    if (result instanceof Response) return result;
-    const cached = await forecasts.match(key, ctx);
-    if (cached) return cached;
-    // Nothing cached: let the page see what the network does (a TypeError
-    // offline, or the response whenever it arrives).
-    return network;
+    if (res.ok) {
+      // Cloned before the page starts reading the body.
+      const copy = res.clone();
+      ctx.waitUntil(
+        stamped(copy, now())
+          .then((r) => forecasts.put(key, r))
+          .catch((e: unknown) => log('storing a forecast failed', e)),
+      );
+      return res;
+    }
+    const reason: ForecastFallback | null = res.status === 429 ? 'rate-limited' : res.status >= 500 ? 'server' : null;
+    if (reason) {
+      const cached = await cachedForecast(key, reason, ctx);
+      if (cached) return cached;
+    }
+    return res;
+  }
+
+  async function keepUsed(): Promise<number> {
+    let kept = 0;
+    for (const e of entries) {
+      if (await fromPrecache(e)) continue;
+      const res = await fromHttpCache(e);
+      if (!res) continue;
+      const cache = await caches.open(precache);
+      const key = keyOf.get(e)!;
+      await cache.put(key, res);
+      const others = await cache.keys(new URL(e.url, scopeUrl).href, { ignoreSearch: true });
+      await Promise.all(others.filter((r) => r.url !== key).map((r) => cache.delete(r)));
+      kept++;
+    }
+    return kept;
   }
 
   function handleFetch(request: Request, ctx: FetchContext): Promise<Response> | null {
@@ -291,7 +454,7 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
     return null;
   }
 
-  return { precacheName: precache, install, activate, handleFetch };
+  return { precacheName: precache, install, activate, handleFetch, keepUsed };
 }
 
 /**
@@ -361,6 +524,31 @@ export class BoundedCache {
     }
   }
 
+  async delete(key: string): Promise<void> {
+    try {
+      const { cache, index } = await this.open();
+      index.delete(key);
+      await this.serial(key, async () => {
+        await cache.delete(key);
+      });
+    } catch (err) {
+      this.log(`${this.name}: could not delete ${key}`, err);
+    }
+  }
+
+  /** Deletes every entry for which `expired` returns true. */
+  async prune(expired: (res: Response) => boolean): Promise<void> {
+    try {
+      const { cache } = await this.open();
+      for (const req of await cache.keys()) {
+        const res = await cache.match(req);
+        if (!res || expired(res)) await this.delete(req.url);
+      }
+    } catch (err) {
+      this.log(`${this.name}: pruning failed`, err);
+    }
+  }
+
   /** Runs writes to one key one after another, in call order. */
   private serial(key: string, write: () => Promise<void>): Promise<void> {
     const previous = this.writes.get(key) ?? Promise.resolve();
@@ -407,11 +595,6 @@ function isDocumentPath(pathname: string, scopePath: string): boolean {
   if (pathname === scopePath || pathname.endsWith('.html')) return true;
   const last = pathname.slice(pathname.lastIndexOf('/') + 1);
   return !last.includes('.');
-}
-
-async function anyMatch(caches: Cache[], absUrl: string): Promise<boolean> {
-  for (const c of caches) if (await c.match(absUrl, { ignoreSearch: true })) return true;
-  return false;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMEOUT> {

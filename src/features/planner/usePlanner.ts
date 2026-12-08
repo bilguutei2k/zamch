@@ -4,19 +4,35 @@
  * and the last plan survive a visit to the About page.
  */
 
-import { useEffect, useState } from 'preact/hooks';
+import { useLayoutEffect, useState } from 'preact/hooks';
+import type { TripPlan } from '../../contracts';
 import { bestDepartures, fetchForecast, planTrip, rankDepartures, samplePoints } from '../../forecast';
 import { announce } from '../../app/announce';
 import { getMeta, getPlaces, getRouter, resetRouter } from '../../app/services';
 import { nowS } from '../../lib/time';
+import { loadOutline } from '../../map/outline';
+import { isInsideMongolia, setCountryOutline } from '../../places/region';
 import { PlannerController, type PlannerState } from './controller';
 import { saveRecent } from './recent';
+import { coverage, headline } from './results/logic';
 
 let controller: PlannerController | null = null;
 
 function defer(fn: () => void): void {
   // Let the plan paint first; ranking is the heaviest synchronous step.
   setTimeout(fn, 30);
+}
+
+/** The summary's headline (and what the forecast does not cover), for the departure-change announcement. */
+function describePlan(plan: TripPlan, state: PlannerState): string | null {
+  const r = state.route;
+  if (r.status !== 'ok' || state.forecast.status !== 'ok') return null;
+  try {
+    const h = headline(plan, coverage(plan, r.route, state.forecast.forecast), nowS());
+    return h.coverage ? `${h.text} ${h.coverage}` : h.text;
+  } catch {
+    return null;
+  }
 }
 
 export function getPlanner(): PlannerController {
@@ -38,11 +54,24 @@ export function getPlanner(): PlannerController {
       },
       defer,
       isOnline: () => (typeof navigator === 'undefined' ? true : navigator.onLine !== false),
+      isInsideMongolia,
+      describePlan,
     });
     controller.start();
     const c = controller;
     window.addEventListener('online', () => c.setOnline(true));
     window.addEventListener('offline', () => c.setOnline(false));
+    // The country outline (shared with the map, fetched once) replaces the
+    // bounding box in «is this point in Mongolia». Without it the box is used.
+    const useOutline = () =>
+      loadOutline().then(
+        (o) => {
+          setCountryOutline(o);
+          c.regionChanged();
+        },
+        () => window.addEventListener('online', useOutline, { once: true }),
+      );
+    void useOutline();
   }
   return controller;
 }
@@ -50,7 +79,9 @@ export function getPlanner(): PlannerController {
 export function usePlanner(): [PlannerState, PlannerController] {
   const c = getPlanner();
   const [state, setState] = useState<PlannerState>(c.getState);
-  useEffect(() => {
+  // Subscribed before paint, so the inputs a page sets in its own layout
+  // effect (from the URL) are on screen in the first frame, not one later.
+  useLayoutEffect(() => {
     setState(c.getState());
     return c.subscribe(() => setState(c.getState()));
   }, [c]);

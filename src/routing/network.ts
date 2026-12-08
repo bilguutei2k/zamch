@@ -1,7 +1,13 @@
 import type { Profile, RoadClassId, Surface } from '../contracts';
 import { haversineM } from '../lib/geo';
-import { FLAG_ONEWAY_AB, FLAG_ONEWAY_BA, FLAG_SURFACE_MASK, type Graph } from './format';
-import { PAVED_PROFILE_PENALTY, SURFACE_BY_CODE, speedKmh } from './speeds';
+import { FLAG_BUILT_UP, FLAG_CAPITAL, FLAG_ONEWAY_AB, FLAG_ONEWAY_BA, FLAG_SURFACE_MASK, type Graph, urbanArea } from './format';
+import { PAVED_PROFILE_PENALTY, SURFACE_BY_CODE, type UrbanArea, speedKmh } from './speeds';
+
+const AREAS: readonly UrbanArea[] = ['open', 'builtUp', 'capital'];
+/** Index into AREAS from an edgeFlags byte. */
+function areaIndex(flags: number): number {
+  return flags & FLAG_CAPITAL ? 2 : flags & FLAG_BUILT_UP ? 1 : 0;
+}
 
 /**
  * The decoded graph plus everything derived from it once at load time:
@@ -51,17 +57,22 @@ export class RoadNetwork {
       }
     }
 
-    // Times and costs. Speeds are looked up once per (class, surface) pair.
-    const speedMs = new Float64Array(16 * 4);
+    // Times and costs. Speeds are looked up once per (class, surface, urban area).
+    const speedMs = new Float64Array(16 * 4 * 3);
     let maxSpeed = 0;
     for (let c = 0; c < 16; c++) {
-      for (let s = 0; s < 4; s++) speedMs[c * 4 + s] = speedKmh(c as RoadClassId, SURFACE_BY_CODE[s]) / 3.6;
+      for (let s = 0; s < 4; s++) {
+        for (let a = 0; a < 3; a++) {
+          speedMs[(c * 4 + s) * 3 + a] = speedKmh(c as RoadClassId, SURFACE_BY_CODE[s], AREAS[a]) / 3.6;
+        }
+      }
     }
     const time = (this.edgeTimeS = new Float64Array(E));
     const paved = new Float64Array(E);
     for (let e = 0; e < E; e++) {
-      const s = edgeFlags[e] & FLAG_SURFACE_MASK;
-      const v = speedMs[edgeClass[e] * 4 + s];
+      const f = edgeFlags[e];
+      const s = f & FLAG_SURFACE_MASK;
+      const v = speedMs[(edgeClass[e] * 4 + s) * 3 + areaIndex(f)];
       if (v > maxSpeed) maxSpeed = v;
       const t = edgeLen[e] / v;
       time[e] = t;
@@ -113,6 +124,11 @@ export class RoadNetwork {
 
   surface(e: number): Surface {
     return SURFACE_BY_CODE[this.graph.edgeFlags[e] & FLAG_SURFACE_MASK];
+  }
+
+  /** Open country, a built-up area or Улаанбаатар (edgeFlags bits 4–5). */
+  area(e: number): UrbanArea {
+    return urbanArea(this.graph.edgeFlags[e]);
   }
 
   roadClass(e: number): RoadClassId {

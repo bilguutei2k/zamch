@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AlongItem, Place, TripPlan } from '../contracts';
+import type { AlongItem, Place } from '../contracts';
 import { fromLocal } from '../lib/time';
 import {
   FIXTURE_HORIZON,
@@ -11,10 +11,10 @@ import {
   ubMoron,
 } from './__fixtures__/route';
 import { conditionsAt } from './conditions';
-import { positionAt } from './sample';
+import { nominalTimeAt, positionAt } from './sample';
 import { ENDPOINT_MERGE_M, buildStops, longestFuelGap } from './stops';
 import { solarAltitude } from './sun';
-import { planTrip, type PlanTripInput } from './timeline';
+import { planTrip, type PlannedTrip, type PlanTripInput } from './timeline';
 
 const um = ubMoron();
 const { route, forecast, points } = um;
@@ -24,7 +24,7 @@ const MORNING = fromLocal(2026, 12, 7, 8, 0);
 /** 2026-12-07 12:00 Улаанбаатар time: arrives after dark. */
 const NOON = fromLocal(2026, 12, 7, 12, 0);
 
-function plan(over: Partial<PlanTripInput> = {}): TripPlan {
+function plan(over: Partial<PlanTripInput> = {}): PlannedTrip {
   return planTrip({
     route,
     departure: MORNING,
@@ -60,13 +60,24 @@ describe('planTrip with the recorded forecast', () => {
     expect(p.stops[0].conditions).toEqual(conditionsAt(forecast, 0, NOON, positionAt(route, 0)));
   });
 
-  it('reports the coldest temperature and strongest gust along the way', () => {
+  it('reports the coldest temperature and strongest gust along the way, with where and when', () => {
     expect(p.minTemp).not.toBeNull();
     expect(p.maxGust).not.toBeNull();
     for (const s of p.stops) {
       expect(p.minTemp!).toBeLessThanOrEqual(s.conditions!.temp + 1e-9);
       expect(p.maxGust!).toBeGreaterThanOrEqual(s.conditions!.gust - 1e-9);
     }
+    expect(p.coldest!.value).toBe(p.minTemp);
+    expect(p.windiest!.value).toBe(p.maxGust);
+    // The same number the forecast gives at that place and moment.
+    const c = conditionsAt(forecast, p.coldest!.distM, p.coldest!.time)!;
+    expect(c.temp).toBeCloseTo(p.minTemp!, 9);
+    const w = conditionsAt(forecast, p.windiest!.distM, p.windiest!.time)!;
+    expect(w.gust).toBeCloseTo(p.maxGust!, 9);
+    expect(p.coldest!.time).toBeGreaterThanOrEqual(p.departure);
+    expect(p.coldest!.time).toBeLessThanOrEqual(p.arrival + 1e-6);
+    // Every cold span's peak is within the plan's minimum.
+    for (const sp of p.spans) if (sp.kind === 'cold') expect(sp.peak!).toBeGreaterThanOrEqual(p.minTemp!);
   });
 
   it('marks darkness where the sun is below −6° at the actual place and time', () => {
@@ -92,8 +103,9 @@ describe('planTrip with the recorded forecast', () => {
       expect(s.toDistM).toBeGreaterThan(s.fromDistM);
       expect(s.toTime).toBeGreaterThan(s.fromTime);
       if (i > 0) expect(s.fromDistM).toBeGreaterThanOrEqual(p.spans[i - 1].fromDistM);
-      if (s.kind === 'cold') expect(s.peak!).toBeLessThanOrEqual(-30);
-      if (s.kind === 'visibility') expect(s.peak!).toBeLessThan(1000);
+      // Peaks are model values; the hazard holds for them as shown.
+      if (s.kind === 'cold') expect(Math.round(s.peak!)).toBeLessThanOrEqual(-30);
+      if (s.kind === 'visibility') expect(Math.round(s.peak! / 50) * 50).toBeLessThan(1000);
     }
   });
 });
@@ -104,6 +116,8 @@ describe('planTrip coverage', () => {
     expect(p.coveredByForecast).toBe(false);
     expect(p.minTemp).toBeNull();
     expect(p.maxGust).toBeNull();
+    expect(p.coldest).toBeNull();
+    expect(p.windiest).toBeNull();
     expect(p.stops.every((s) => s.conditions === undefined)).toBe(true);
     expect(p.spans.every((s) => s.kind === 'dark')).toBe(true);
     expect(p.darkS).toBeCloseTo(plan({ departure: NOON }).darkS, 6);
@@ -162,6 +176,42 @@ describe('hazard spans', () => {
     expect(kinds.filter((k) => k === 'blizzard')).toHaveLength(1);
     expect(kinds.filter((k) => k === 'wind')).toHaveLength(1);
     expect(kinds.filter((k) => k === 'snow')).toHaveLength(1);
+  });
+});
+
+describe('one coldest temperature for the whole screen', () => {
+  // Warm everywhere except one point, which turns colder on the hour: a
+  // stop that passes exactly on that hour sees a value colder than the
+  // samples a few minutes either side of it.
+  const f = syntheticForecast(points, FIXTURE_T0, 96, (pt, h) => ({
+    temp: pt === 6 ? (h === 28 ? -30.4 : -29.0) : -10,
+    gust: pt === 6 && h === 28 ? 14.6 : 5,
+  }));
+  const hourAt = FIXTURE_T0 + 28 * 3600;
+  // Depart so that the stop at point 6 is passed exactly on that hour.
+  const d6 = points[6].distM;
+  const departure = hourAt - nominalTimeAt(route, d6);
+  const stop = place('Тосонцэнгэл', 'town', d6, 100);
+  const p = plan({ forecast: f, departure, places: [stop] });
+  const s = p.stops.find((x) => x.label === 'Тосонцэнгэл')!;
+
+  it('counts the stops, so the minimum is never milder than a stop shows', () => {
+    expect(Math.abs(s.eta - hourAt)).toBeLessThan(1e-6);
+    expect(s.conditions!.temp).toBeCloseTo(-30.4, 6);
+    expect(p.minTemp).toBeCloseTo(-30.4, 6);
+    expect(p.coldest).toMatchObject({ distM: d6 });
+    expect(Math.abs(p.coldest!.time - hourAt)).toBeLessThan(1e-6);
+    expect(p.maxGust).toBeCloseTo(14.6, 6);
+  });
+
+  it('gives the stop and the span the same verdict and the same peak', () => {
+    // −30.4 is shown as «−30°»: cold at the stop, a cold span through it with that peak.
+    expect(s.conditions!.hazards.map((h) => h.kind)).toContain('cold');
+    expect(s.conditions!.hazards.map((h) => h.kind)).toContain('wind');
+    const cold = p.spans.filter((x) => x.kind === 'cold');
+    expect(cold.length).toBeGreaterThan(0);
+    const through = cold.find((x) => x.fromDistM <= d6 && x.toDistM >= d6)!;
+    expect(through.peak).toBeCloseTo(-30.4, 6);
   });
 });
 

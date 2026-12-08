@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Place } from '../contracts';
 import { PLACES } from './__fixtures__/places';
 import { fold, foldKey, withinOneEdit } from './fold';
 import { loadPlaces, PlaceIndex, RoutingError } from './search';
@@ -162,9 +163,10 @@ describe('PlaceIndex.search', () => {
 });
 
 describe('PlaceIndex.nearest', () => {
-  it('names the nearest settlement within range', () => {
+  it('names the settlement a position is in, or the nearest one within range', () => {
     expect(index.nearest({ lat: 46.95, lon: 102.8 })?.name).toBe('Хужирт');
-    expect(index.nearest({ lat: 47.919, lon: 106.97 })?.name).toBe('Баянзүрх');
+    // In Улаанбаатар, 760 m from the Баянзүрх quarter: the city, not the quarter.
+    expect(index.nearest({ lat: 47.919, lon: 106.97 })?.name).toBe('Улаанбаатар');
     expect(index.nearest({ lat: 47.919, lon: 106.92 })?.name).toBe('Улаанбаатар');
   });
 
@@ -172,6 +174,73 @@ describe('PlaceIndex.nearest', () => {
     expect(index.nearest({ lat: 51.0, lon: 100.5 })).toBeUndefined();
     expect(index.nearest({ lat: 48.55, lon: 97.35 })).toBeUndefined();
     expect(index.nearest({ lat: 46.95, lon: 102.8 }, 1000)).toBeUndefined();
+    expect(index.nearest({ lat: Number.NaN, lon: 102.8 })).toBeUndefined();
+  });
+});
+
+function place(p: Partial<Place> & Pick<Place, 'id' | 'name' | 'kind' | 'lat' | 'lon'>): Place {
+  return { rank: 40, node: 0, snapM: 0, ...p };
+}
+
+describe('PlaceIndex.locate', () => {
+  const ub = place({ id: 'c', name: 'Улаанбаатар', kind: 'capital', lat: 47.91847, lon: 106.9177, aimag: 'Улаанбаатар', rank: 100 });
+  const choibalsan = place({ id: 'a', name: 'Чойбалсан', kind: 'aimag', lat: 48.06882, lon: 114.52414, aimag: 'Дорнод', rank: 80 });
+  const places = [
+    ub,
+    choibalsan,
+    place({ id: 'd1', name: 'Бага Тойрог', kind: 'district', lat: 47.92267, lon: 106.9168, aimag: 'Улаанбаатар' }),
+    place({ id: 'd2', name: 'Эмээлт', kind: 'district', lat: 47.89166, lon: 106.58236, aimag: 'Улаанбаатар' }),
+    place({ id: 'd3', name: 'Малчин', kind: 'district', lat: 48.08708, lon: 114.59653, aimag: 'Дорнод' }),
+    place({ id: 'v1', name: 'Хүрэл тогоот', kind: 'village', lat: 47.86535, lon: 107.05309, aimag: 'Улаанбаатар' }),
+    place({ id: 't1', name: 'Хужирт', kind: 'town', lat: 46.9036, lon: 102.7736, aimag: 'Өвөрхангай' }),
+  ];
+  const idx = new PlaceIndex(places);
+
+  it('puts a point in the city in the city, without «орчим», even next to a quarter', () => {
+    const r = idx.locate({ lat: 47.92, lon: 106.92 });
+    expect(r?.place.name).toBe('Улаанбаатар');
+    expect(r?.inside).toBe(true);
+    expect(r?.distM).toBeGreaterThan(100);
+    expect(r?.distM).toBeLessThan(300);
+  });
+
+  it('prefers the village a point is in over the city around it', () => {
+    const r = idx.locate({ lat: 47.866, lon: 107.052 });
+    expect(r?.place.name).toBe('Хүрэл тогоот');
+    expect(r?.inside).toBe(true);
+  });
+
+  it("names the city for a quarter beyond the city's own radius", () => {
+    // Малчин lies 5.7 km from Чойбалсан's point, outside its 4 km radius.
+    const r = idx.locate({ lat: 48.087, lon: 114.596 });
+    expect(r?.place.name).toBe('Чойбалсан');
+    expect(r?.inside).toBe(true);
+  });
+
+  it('keeps an outlying quarter that is too far from its city', () => {
+    // Эмээлт is 25.1 km west of Улаанбаатар's point.
+    const r = idx.locate({ lat: 47.892, lon: 106.583 });
+    expect(r?.place.name).toBe('Эмээлт');
+    expect(r?.inside).toBe(true);
+  });
+
+  it('says «near» outside any settlement, and nothing beyond maxM', () => {
+    const r = idx.locate({ lat: 46.95, lon: 102.8 });
+    expect(r?.place.name).toBe('Хужирт');
+    expect(r?.inside).toBe(false);
+    expect(r?.distM).toBeGreaterThan(5000);
+    expect(idx.locate({ lat: 46.95, lon: 102.8 }, 5000)).toBeUndefined();
+    expect(idx.locate({ lat: 44, lon: 100 })).toBeUndefined();
+  });
+
+  it('agrees with nearest()', () => {
+    for (const p of [
+      { lat: 47.92, lon: 106.92 },
+      { lat: 48.087, lon: 114.596 },
+      { lat: 46.95, lon: 102.8 },
+    ]) {
+      expect(idx.nearest(p)).toBe(idx.locate(p)?.place);
+    }
   });
 });
 

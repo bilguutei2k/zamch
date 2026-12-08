@@ -8,8 +8,8 @@ import { createTripContext, evaluateTrip, sunTableFor, type TripTotals } from '.
 /**
  * Score weights, in points per minute of driving (lower score is better).
  * Severe-threshold time weighs most; then hazard time by kind; then
- * darkness; then a fixed penalty for leaving in the middle of the night,
- * when people are tired and help is far.
+ * darkness (not for trips longer than LONG_TRIP_S); then a fixed penalty for
+ * leaving in the middle of the night, when people are tired and help is far.
  */
 export const DEPARTURE_SCORE = {
   severePerMin: 10,
@@ -20,6 +20,16 @@ export const DEPARTURE_SCORE = {
   nightFromHour: 23,
   nightToHour: 5,
 } as const;
+
+/**
+ * Driving time beyond which the nonstop timeline stops being a plan: nobody
+ * should drive that long without a night's rest, and a rest moves every
+ * later hour of the trip. For such trips the ranking ignores darkness (where
+ * the darkness falls depends on where one stops, which the timeline does not
+ * know) and ranks by weather and the night-departure penalty only. The UI
+ * says the times assume no stops and suggests an overnight stop.
+ */
+export const LONG_TRIP_S = 14 * 3600;
 
 /** Options chosen by bestDepartures are at least this far apart. */
 export const BEST_DEPARTURES_MIN_GAP_S = 3 * 3600;
@@ -43,7 +53,8 @@ function isNight(departure: number, utcOffsetS: number): boolean {
   return h >= DEPARTURE_SCORE.nightFromHour || h < DEPARTURE_SCORE.nightToHour;
 }
 
-export function scoreOf(t: TripTotals, night: boolean): number {
+/** Score of one departure; `countDark` false leaves darkness out (long trips). */
+export function scoreOf(t: TripTotals, night: boolean, countDark = true): number {
   const w = DEPARTURE_SCORE.hazardPerMin;
   return (
     (t.severeS * DEPARTURE_SCORE.severePerMin +
@@ -52,7 +63,7 @@ export function scoreOf(t: TripTotals, night: boolean): number {
       t.snowS * w.snow +
       t.windS * w.wind +
       t.coldS * w.cold +
-      t.darkS * DEPARTURE_SCORE.darkPerMin) /
+      (countDark ? t.darkS * DEPARTURE_SCORE.darkPerMin : 0)) /
       60 +
     (night ? DEPARTURE_SCORE.nightDeparture : 0)
   );
@@ -73,6 +84,7 @@ export function rankDepartures(input: RankDeparturesInput): DepartureOption[] {
   const offset = input.utcOffsetS ?? UB_OFFSET_S;
   const ctx = createTripContext(input.route, input.speedFactor, input.forecast);
   const sun = sunTableFor(ctx, input.from, input.to);
+  const countDark = ctx.durationS <= LONG_TRIP_S;
   const out: DepartureOption[] = [];
   for (let dep = input.from; dep <= input.to; dep += stepS) {
     const t = evaluateTrip(ctx, sun, dep);
@@ -85,7 +97,7 @@ export function rankDepartures(input: RankDeparturesInput): DepartureOption[] {
     out.push({
       departure: dep,
       arrival: dep + ctx.durationS,
-      score: t.covered ? scoreOf(t, isNight(dep, offset)) : Infinity,
+      score: t.covered ? scoreOf(t, isNight(dep, offset), countDark) : Infinity,
       darkS: t.darkS,
       hazardS,
       severeS: t.severeS,

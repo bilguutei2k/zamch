@@ -7,11 +7,12 @@ import type {
   FuelStation,
   LoadProgress,
   Place,
+  RoadLines,
   Route,
   RouteResult,
   Router,
-  TripPlan,
 } from '../../contracts';
+import type { PlannedTrip } from '../../forecast';
 import { PlannerController, type PlannerDeps, type PlanTripInput } from './controller';
 import type { PlanInputs } from './url';
 
@@ -82,6 +83,14 @@ class FakeRouter implements Router {
   async fuelAlong(): Promise<AlongItem<FuelStation>[]> {
     return [];
   }
+  async roads(): Promise<RoadLines> {
+    return {
+      roadClass: new Uint8Array(0),
+      surface: new Uint8Array(0),
+      offsets: new Uint32Array([0]),
+      coords: new Float32Array(0),
+    };
+  }
 }
 
 function setup(over: Partial<PlannerDeps> = {}) {
@@ -109,7 +118,7 @@ function setup(over: Partial<PlannerDeps> = {}) {
       }),
     planTrip: (input) => {
       plans.push(input);
-      return { departure: input.departure, arrival: input.departure + 1 } as TripPlan;
+      return { departure: input.departure, arrival: input.departure + 1, coldest: null, windiest: null } as PlannedTrip;
     },
     rankDepartures: () => [{ departure: 1, score: 0 } as DepartureOption],
     bestDepartures: (o) => o.slice(0, 1),
@@ -142,10 +151,10 @@ describe('PlannerController', () => {
     await flush();
     expect(c.getState().places).toBe('ready');
     expect(c.getState().route.status).toBe('waiting');
-    expect(c.getState().graph).toEqual({ status: 'loading', loaded: 0, total: null });
+    expect(c.getState().graph).toEqual({ status: 'loading', loaded: 0, total: null, phase: 'download' });
 
     router.progress?.({ loadedBytes: 1_000_000, totalBytes: 2_000_000 });
-    expect(c.getState().graph).toEqual({ status: 'loading', loaded: 1_000_000, total: 2_000_000 });
+    expect(c.getState().graph).toEqual({ status: 'loading', loaded: 1_000_000, total: 2_000_000, phase: 'download' });
 
     router.loadResult.resolve(META);
     await flush();
@@ -179,6 +188,26 @@ describe('PlannerController', () => {
     expect(plans.at(-1)!.departure).toBe(1_796_400_000);
   });
 
+  it('with the paved profile, also finds the fastest route to compare against', async () => {
+    const { c, router } = setup();
+    router.loadResult.resolve(META);
+    router.routeResults = [
+      { ok: true, route: { ...fakeRoute(640_000), profile: 'paved' } },
+      { ok: true, route: fakeRoute(600_000) },
+    ];
+    c.start();
+    c.setInputs({ ...inputs('n1', 'n2'), p: 'paved' });
+    await flush();
+    await flush();
+    expect(router.routeCalls).toHaveLength(2);
+    const r = c.getState().route;
+    expect(r.status === 'ok' && r.fastest).toEqual({
+      distanceM: 600_000,
+      durationS: 30_000,
+      surfaceM: { paved: 600_000, unpaved: 0, unknown: 0 },
+    });
+  });
+
   it('aborts the stale forecast when the trip changes', async () => {
     const { c, router, forecasts } = setup();
     router.loadResult.resolve(META);
@@ -206,7 +235,7 @@ describe('PlannerController', () => {
     expect(c.getState().route).toEqual({ status: 'failed', reason: 'no-route' });
     c.setInputs(inputs('n1', 'n1'));
     expect(c.getState().route).toEqual({ status: 'failed', reason: 'same-point' });
-    expect(announced.at(-1)).toContain('ижил');
+    expect(announced.at(-1)).toContain('нэг газар');
   });
 
   it('marks unknown place ids', async () => {
@@ -239,7 +268,8 @@ describe('PlannerController', () => {
   });
 
   it('keeps forecast errors by kind and retries offline failures when back online', async () => {
-    const { c, router, forecasts } = setup();
+    let online = false;
+    const { c, router, forecasts } = setup({ isOnline: () => online });
     router.loadResult.resolve(META);
     c.start();
     c.setInputs(inputs('n1', 'n2'));
@@ -248,7 +278,7 @@ describe('PlannerController', () => {
     forecasts[0].reject({ kind: 'offline' });
     await flush();
     expect(c.getState().forecast).toEqual({ status: 'error', kind: 'offline' });
-    c.setOnline(false);
+    online = true;
     c.setOnline(true);
     expect(forecasts).toHaveLength(2);
     expect(c.getState().forecast.status).toBe('loading');
@@ -268,5 +298,146 @@ describe('PlannerController', () => {
     const from = c.getState().from;
     expect(from.status === 'ok' && from.endpoint.label).toBe('Миний байршил');
     expect(from.status === 'ok' && from.endpoint.sublabel).toBe('Дархан орчим');
+  });
+
+  it('never blames the internet for a forecast failure while the device is online', async () => {
+    const { c, router, forecasts, announced } = setup();
+    router.loadResult.resolve(META);
+    c.start();
+    c.setInputs(inputs('n1', 'n2'));
+    await flush();
+    await flush();
+    forecasts[0].reject({ kind: 'offline' });
+    await flush();
+    expect(c.getState().forecast).toEqual({ status: 'error', kind: 'unreachable' });
+    expect(announced.at(-1)).not.toContain('Интернэт');
+  });
+
+  it('waits out a rate limit with a known wait and tries again by itself', async () => {
+    vi.useFakeTimers();
+    try {
+      const { c, router, forecasts } = setup();
+      router.loadResult.resolve(META);
+      c.start();
+      c.setInputs(inputs('n1', 'n2'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      forecasts[0].reject({ kind: 'rate-limited', retryAfterS: 90 });
+      await vi.advanceTimersByTimeAsync(0);
+      const f = c.getState().forecast;
+      expect(f.status === 'error' && f.retryAt).toBe(1_796_000_090);
+      expect(forecasts).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(forecasts).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('moves a departure from a link that has already passed to the next whole hour', async () => {
+    const { c, router } = setup();
+    router.loadResult.resolve(META);
+    c.start();
+    await flush();
+    c.setInputs(inputs('n1', 'n2', 1_796_000_000 - 3600));
+    expect(c.getState().departureAdjusted).toBe(true);
+    expect(c.getState().departure).toBe(Math.floor(1_796_000_000 / 3600) * 3600 + 3600);
+    // A few minutes ago still counts as leaving now.
+    c.setInputs(inputs('n1', 'n2', 1_796_000_000 - 600));
+    expect(c.getState().departureAdjusted).toBe(false);
+    expect(c.getState().departure).toBe(1_796_000_000 - 600);
+  });
+
+  it('says a point from a link outside Mongolia is outside, not far from a road', async () => {
+    const { c, router } = setup({ isInsideMongolia: (lat) => lat < 52 });
+    router.loadResult.resolve(META);
+    c.start();
+    await flush();
+    c.setInputs({ a: { kind: 'point', lat: 55.75, lon: 37.6 }, b: { kind: 'place', id: 'n2' }, t: null, p: 'fastest' });
+    expect(c.getState().from.status).toBe('outside');
+    expect(c.getState().route.status).toBe('idle');
+  });
+
+  it('downloads the road network again by itself when the connection comes back', async () => {
+    let online = false;
+    const { c, router } = setup({ isOnline: () => online });
+    c.start();
+    c.setInputs(inputs('n1', 'n2'));
+    await flush();
+    router.loadResult.reject({ kind: 'network' });
+    await flush();
+    expect(c.getState().route).toEqual({ status: 'error', kind: 'network' });
+    router.loadResult = deferred<DataMeta>();
+    online = true;
+    c.setOnline(true);
+    expect(router.loadCalls).toBe(2);
+    router.loadResult.resolve(META);
+    await flush();
+    await flush();
+    expect(c.getState().route.status).toBe('ok');
+  });
+
+  it('labels a link position by the settlement it is in, without raw coordinates', async () => {
+    const { c, router } = setup();
+    router.loadResult.resolve(META);
+    c.start();
+    await flush();
+    c.setInputs({ a: { kind: 'point', lat: 49.4701, lon: 105.9702 }, b: { kind: 'place', id: 'n2' }, t: null, p: 'fastest' });
+    const from = c.getState().from;
+    expect(from.status === 'ok' && from.endpoint.label).toBe('Дархан');
+    expect(from.status === 'ok' && from.endpoint.sublabel).toBe('Тэмдэглэсэн цэг');
+  });
+  it('drops the settlement a position lies in from the stops: the start row stands for it', async () => {
+    const PASS = place('p1', 'Давааны нэр', 48.5, 103, 'pass');
+    const along = [
+      { item: UB, distM: 900, offsetM: 0 },
+      { item: PASS, distM: 300_000, offsetM: 100 },
+      { item: DARKHAN, distM: 200_000, offsetM: 500 },
+    ];
+    const sampled: (readonly number[])[] = [];
+    const all = [UB, MORON, DARKHAN];
+    const { c, router, plans } = setup({
+      loadPlaces: async () => ({
+        all,
+        byId: (id: string) => all.find((p) => p.id === id),
+        search: () => [],
+        nearest: () => UB,
+        locate: () => ({ place: UB, distM: 400, inside: true }),
+      }),
+      samplePoints: (_r, opts) => {
+        sampled.push(opts.include);
+        return [{ lat: 1, lon: 2, distM: 0 }];
+      },
+    });
+    router.placesAlong = async () => along;
+    router.loadResult.resolve(META);
+    c.start();
+    await flush();
+    const ref = { kind: 'point' as const, lat: 47.921, lon: 106.921 };
+    c.markOwnPosition(ref, 'Улаанбаатар');
+    c.setInputs({ a: ref, b: { kind: 'place', id: 'n2' }, t: null, p: 'fastest' });
+    const from = c.getState().from;
+    expect(from.status === 'ok' && from.endpoint.label).toBe('Миний байршил');
+    // Inside the settlement: its name alone, no «орчим».
+    expect(from.status === 'ok' && from.endpoint.sublabel).toBe('Улаанбаатар');
+    await flush();
+    await flush();
+    expect(plans.at(-1)?.places.map((a) => a.item.id)).toEqual(['p1', 'n3']);
+    // Passes get a forecast point of their own.
+    expect(sampled.at(-1)).toEqual([300_000]);
+  });
+
+  it('checks link points again once the country outline is known', async () => {
+    let outline = false;
+    const { c, router } = setup({ isInsideMongolia: (lat) => !outline || lat < 50 });
+    router.loadResult.resolve(META);
+    c.start();
+    await flush();
+    c.setInputs({ a: { kind: 'point', lat: 50.2, lon: 106.5 }, b: { kind: 'place', id: 'n2' }, t: null, p: 'fastest' });
+    expect(c.getState().from.status).toBe('ok');
+    outline = true;
+    c.regionChanged();
+    expect(c.getState().from.status).toBe('outside');
+    expect(c.getState().route.status).toBe('idle');
   });
 });

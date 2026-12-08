@@ -57,8 +57,14 @@ export class FakeCache {
     return this.entries.length !== before;
   }
 
-  async keys(): Promise<Request[]> {
-    return this.entries.map((e) => new Request(e.url));
+  async keys(req?: RequestInfo | URL, opts?: CacheQueryOptions): Promise<Request[]> {
+    const url = req === undefined ? undefined : urlOf(req);
+    return this.entries
+      .filter(
+        (x) =>
+          url === undefined || (opts?.ignoreSearch ? withoutSearch(x.url) === withoutSearch(url) : x.url === url),
+      )
+      .map((e) => new Request(e.url));
   }
 
   urls(): string[] {
@@ -109,6 +115,8 @@ export interface FakeFetch {
   (input: Request | string): Promise<Response>;
   calls: { url: string; cache: RequestCache }[];
   routes: Map<string, Route>;
+  /** URLs the browser's HTTP cache holds: the only ones a `cache: 'only-if-cached'` request gets. */
+  httpCache: Set<string>;
 }
 
 /** fetch that answers from a route table keyed by absolute URL (search ignored when no exact match). */
@@ -117,12 +125,16 @@ export function fakeFetch(routes: Record<string, Route> = {}): FakeFetch {
   const fn = (async (input: Request | string) => {
     const req = typeof input === 'string' ? new Request(input) : input;
     fn.calls.push({ url: req.url, cache: req.cache });
+    if (req.cache === 'only-if-cached' && !fn.httpCache.has(req.url)) {
+      throw new TypeError(`Not in the HTTP cache: ${req.url}`);
+    }
     const route = table.get(req.url) ?? table.get(withoutSearch(req.url));
     if (!route) throw new TypeError(`Failed to fetch ${req.url}`);
     return route(req);
   }) as FakeFetch;
   fn.calls = [];
   fn.routes = table;
+  fn.httpCache = new Set();
   return fn;
 }
 

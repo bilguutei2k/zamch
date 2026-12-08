@@ -24,6 +24,8 @@ const SURFACES: Surface[] = ['paved', 'unpaved', 'unknown'];
  */
 export function randomGraph(seed: number, side = 12): { nodes: FxNode[]; edges: FxEdge[] } {
   const r = rng(seed);
+  // Urban flags from their own stream, so the graphs are otherwise what they always were.
+  const rArea = rng(seed ^ 0x5eed);
   const nodes: FxNode[] = [];
   const step = 0.02; // ~2 km
   for (let y = 0; y < side; y++) {
@@ -51,6 +53,9 @@ export function randomGraph(seed: number, side = 12): { nodes: FxNode[]; edges: 
       oneway: o < 0.1 ? 'ab' : o < 0.2 ? 'ba' : undefined,
       shape,
     };
+    const u = rArea();
+    if (u < 0.15) edge.area = 'capital';
+    else if (u < 0.35) edge.area = 'builtUp';
     // Real lengths follow the full-resolution geometry, so they are at least the polyline length.
     edge.len = polylineLengthM(nodes, edge) * (1 + r() * 0.3);
     edges.push(edge);

@@ -69,15 +69,19 @@ export function Share({ url, title, text }: Props) {
   return (
     <section class="sec share" aria-labelledby="share-h">
       <h2 id="share-h">Хуваалцах</h2>
+      <p class="meta share__lead">
+        Холбоосоор орсон хүн ижил замыг харна. Цаг агаарыг тухайн үед гарсан хамгийн сүүлийн урьдчилсан мэдээгээр
+        дахин тооцоолно.
+      </p>
       <div class="share__actions">
-        <button type="button" class="btn" onClick={onCopy}>
-          Холбоос хуулах
-        </button>
         {canShare && (
-          <button type="button" class="btn btn--line" onClick={onShare}>
+          <button type="button" class="btn" onClick={onShare}>
             Хуваалцах
           </button>
         )}
+        <button type="button" class={canShare ? 'btn btn--line' : 'btn'} onClick={onCopy}>
+          Холбоос хуулах
+        </button>
       </div>
       <p class="share__status meta" aria-hidden="true">
         {copy === 'copied' ? 'Холбоос хуулагдлаа.' : ' '}
@@ -99,10 +103,6 @@ export function Share({ url, title, text }: Props) {
           <p class="field__note is-error">Холбоосыг хуулж чадсангүй. Талбараас сонгоод хуулна уу.</p>
         </div>
       )}
-      <p class="meta">
-        Холбоосоор орсон хүн ижил замыг харна. Цаг агаарыг тухайн үед гарсан хамгийн сүүлийн урьдчилсан мэдээгээр
-        дахин тооцно.
-      </p>
     </section>
   );
 }

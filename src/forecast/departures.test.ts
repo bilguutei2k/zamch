@@ -3,7 +3,14 @@ import type { DepartureOption } from '../contracts';
 import { fromLocal } from '../lib/time';
 import { FIXTURE_HORIZON, FIXTURE_T0, makeRoute, syntheticForecast, ubMoron } from './__fixtures__/route';
 import fixture from './__fixtures__/open-meteo-ub-moron.json';
-import { BEST_DEPARTURES_MIN_GAP_S, DEPARTURE_SCORE, bestDepartures, rankDepartures, scoreOf } from './departures';
+import {
+  BEST_DEPARTURES_MIN_GAP_S,
+  DEPARTURE_SCORE,
+  LONG_TRIP_S,
+  bestDepartures,
+  rankDepartures,
+  scoreOf,
+} from './departures';
 import type { TripTotals } from './evaluate';
 import { parseForecast } from './openMeteo';
 import { samplePoints } from './sample';
@@ -80,6 +87,23 @@ describe('rankDepartures', () => {
     for (const b of bestDepartures(opts)) expect(b.hazardS.blizzard).toBeUndefined();
   });
 
+  it('ranks trips longer than LONG_TRIP_S by weather, not by darkness', () => {
+    // UB → Мөрөн driven at 25 km/h: about 26 hours nonstop.
+    const slow = ubMoron([25]);
+    expect(slow.route.durationS).toBeGreaterThan(LONG_TRIP_S);
+    const calm = syntheticForecast(slow.points, FIXTURE_T0, 96);
+    const opts = rankDepartures({ route: slow.route, forecast: calm, from: FIXTURE_T0, to: FIXTURE_T0 + 60 * HOUR, speedFactor: 1 });
+    const covered = opts.filter((o) => o.covered);
+    expect(covered.length).toBeGreaterThan(10);
+    // Darkness still differs between departures and is still reported…
+    expect(new Set(covered.map((o) => Math.round(o.darkS / 600))).size).toBeGreaterThan(1);
+    // …but with calm weather only the night-departure penalty separates them.
+    for (const o of covered) expect([0, DEPARTURE_SCORE.nightDeparture]).toContain(o.score);
+    // A short trip on the same forecast is still ranked by darkness.
+    const fast = rankDepartures({ route, forecast: syntheticForecast(points, FIXTURE_T0, 96), from: FIXTURE_T0, to: FIXTURE_T0 + 30 * HOUR, speedFactor: 1 });
+    expect(fast.some((o) => o.covered && o.score > 0 && o.score !== DEPARTURE_SCORE.nightDeparture)).toBe(true);
+  });
+
   it('returns nothing for an empty window and rejects a bad step', () => {
     expect(rankDepartures({ route, forecast, from: FIXTURE_T0 + HOUR, to: FIXTURE_T0, speedFactor: 1 })).toEqual([]);
     expect(() => rankDepartures({ route, forecast, from: FIXTURE_T0, to: FIXTURE_HORIZON, stepS: 0, speedFactor: 1 })).toThrow(
@@ -99,6 +123,8 @@ describe('scoring', () => {
     severeS: 0,
     minTemp: null,
     maxGust: null,
+    minTempK: -1,
+    maxGustK: -1,
     covered: true,
   };
   const min = (over: Partial<TripTotals>) => scoreOf({ ...zero, ...over }, false);
@@ -111,6 +137,12 @@ describe('scoring', () => {
     expect(min({ windS: 60 })).toBeGreaterThan(min({ coldS: 60 }));
     expect(min({ coldS: 60 })).toBeGreaterThan(min({ darkS: 60 }));
     expect(min({ darkS: 60 })).toBeGreaterThan(0);
+  });
+
+  it('leaves darkness out when asked (long trips)', () => {
+    expect(scoreOf({ ...zero, darkS: 3600 }, false, false)).toBe(0);
+    expect(scoreOf({ ...zero, darkS: 3600, coldS: 60 }, false, false)).toBe(min({ coldS: 60 }));
+    expect(scoreOf({ ...zero, darkS: 3600 }, true, false)).toBe(DEPARTURE_SCORE.nightDeparture);
   });
 
   it('adds a mild penalty for leaving between 23:00 and 05:00', () => {
@@ -190,8 +222,9 @@ describe('performance', () => {
     ).route;
     const km = long.cumDistM[long.cumDistM.length - 1] / 1000;
     expect(km).toBeGreaterThan(1550);
-    const pts = samplePoints(long, 20000, 60); // worst case: the maximum of 60 points
-    expect(pts).toHaveLength(60);
+    // Far more points than the app asks for (at most SAMPLE_MAX_POINTS): a worst case.
+    const pts = samplePoints(long, { spacingM: 20000, maxPoints: 60 });
+    expect(pts.length).toBeGreaterThan(55);
     // Real hourly series from the recording, reused along the longer route.
     const f = parseForecast(
       pts.map((_, i) => fixture[i % fixture.length]),

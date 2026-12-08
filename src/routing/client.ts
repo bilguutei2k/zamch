@@ -3,17 +3,21 @@ import type {
   DataMeta,
   FuelStation,
   LatLon,
-  LoadProgress,
   Place,
   Profile,
+  RoadClassId,
   Route,
   RouteResult,
   Router,
 } from '../contracts';
 import { RoutingError } from './errors';
-import type { WorkerRequest, WorkerResponse } from './protocol';
+import type { RoutingLoadProgress, WorkerRequest, WorkerResponse } from './protocol';
+import type { RoadLinesResult } from './roads';
 
-export { RoutingError, isRoutingError, type RoutingErrorKind } from './errors';
+export { RoutingError, isRoutingError, type RoutingErrorDetail, type RoutingErrorKind } from './errors';
+export { DOWNLOAD_TIMEOUT_MS, STALL_TIMEOUT_MS, STALL_WARN_MS } from './load';
+export type { LoadPhase, RoutingLoadProgress } from './protocol';
+export { MAX_ROAD_VERTICES, type RoadLinesResult } from './roads';
 
 /** Distributive Omit, so each request variant keeps its own fields. */
 type RequestBody = WorkerRequest extends infer R ? (R extends WorkerRequest ? Omit<R, 'id'> : never) : never;
@@ -21,7 +25,7 @@ type RequestBody = WorkerRequest extends infer R ? (R extends WorkerRequest ? Om
 interface Pending {
   resolve: (msg: WorkerResponse) => void;
   reject: (err: RoutingError) => void;
-  onProgress?: (p: LoadProgress) => void;
+  onProgress?: (p: RoutingLoadProgress) => void;
 }
 
 function spawnWorker(): Worker {
@@ -37,7 +41,14 @@ function spawnWorker(): Worker {
  *   const res = await router.route(a, b, 'fastest');
  *
  * Errors reject with RoutingError ({ kind: 'network' | 'corrupt' |
- * 'unsupported' }). A failed load() may be retried by calling load() again.
+ * 'unsupported' }, and for a download that hangs, detail 'stalled' or
+ * 'timeout'). A failed load() may be retried by calling load() again, or by
+ * terminate() and load().
+ *
+ * Load progress (RoutingLoadProgress) carries a phase: 'download', 'stalled'
+ * (nothing has arrived for STALL_WARN_MS; it fails after STALL_TIMEOUT_MS
+ * unless bytes come back) and 'build' (downloaded, being decoded). Announce
+ * phase changes, not every tick.
  */
 export class RoutingClient implements Router {
   private readonly dataBaseUrl: string;
@@ -46,8 +57,8 @@ export class RoutingClient implements Router {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private loadPromise: Promise<DataMeta> | null = null;
-  private readonly progressListeners = new Set<(p: LoadProgress) => void>();
-  private lastProgress: LoadProgress | null = null;
+  private readonly progressListeners = new Set<(p: RoutingLoadProgress) => void>();
+  private lastProgress: RoutingLoadProgress | null = null;
   private loading = false;
 
   /**
@@ -59,8 +70,12 @@ export class RoutingClient implements Router {
     this.createWorker = createWorker;
   }
 
-  /** Loads the road network, places and fuel stations once; later calls return the same promise. */
-  load(onProgress?: (p: LoadProgress) => void): Promise<DataMeta> {
+  /**
+   * Loads the road network, places and fuel stations once; later calls return
+   * the same promise. A listener added while loading first hears the latest
+   * progress.
+   */
+  load(onProgress?: (p: RoutingLoadProgress) => void): Promise<DataMeta> {
     if (!this.loadPromise) {
       this.lastProgress = null;
       this.loading = true;
@@ -119,6 +134,32 @@ export class RoutingClient implements Router {
     return (await this.along('fuel', route, maxOffsetM)) as AlongItem<FuelStation>[];
   }
 
+  /**
+   * Roads of the given classes whose geometry meets bbox [w, s, e, n], with
+   * their full shape geometry, for drawing on the map. The typed arrays are
+   * transferred from the worker, not copied. Lines are grouped by class in the
+   * order given, which is also the priority under the MAX_ROAD_VERTICES cap
+   * (`truncated` says whether anything was left out). Cheap enough for every
+   * map moveend: a z8 view of all classes (≈ 110 000 lines, 350 000
+   * vertices) takes about 5 ms round trip in Chromium on a laptop, all trunk to
+   * secondary roads of Mongolia about 2 ms. Drawing that many lines is the
+   * expensive part, so ask only for the classes the zoom level shows.
+   *
+   * Never starts the download itself: rejects with RoutingError('network')
+   * when load() has not been called or failed; waits while it is running.
+   */
+  async roads(bbox: [number, number, number, number], classes: RoadClassId[]): Promise<RoadLinesResult> {
+    if (!this.loadPromise) throw new RoutingError('network', 'Road network is not loaded');
+    await this.loadPromise;
+    const msg = await this.request({
+      type: 'roads',
+      bbox: [bbox[0], bbox[1], bbox[2], bbox[3]],
+      classes: [...classes],
+    });
+    if (msg.type !== 'roads') throw new RoutingError('corrupt', `Unexpected reply ${msg.type}`);
+    return msg.lines;
+  }
+
   /** Stops the worker and rejects anything in flight. The client can be loaded again afterwards. */
   terminate(): void {
     this.worker?.terminate();
@@ -172,7 +213,7 @@ export class RoutingClient implements Router {
     return worker;
   }
 
-  private request(body: RequestBody, onProgress?: (p: LoadProgress) => void): Promise<WorkerResponse> {
+  private request(body: RequestBody, onProgress?: (p: RoutingLoadProgress) => void): Promise<WorkerResponse> {
     return new Promise<WorkerResponse>((resolve, reject) => {
       let worker: Worker;
       try {
@@ -196,7 +237,9 @@ export class RoutingClient implements Router {
       return;
     }
     this.pending.delete(msg.id);
-    if (msg.type === 'error') p.reject(new RoutingError(msg.kind, msg.message));
+    if (msg.type === 'error') {
+      p.reject(new RoutingError(msg.kind, msg.message, msg.detail ? { detail: msg.detail } : undefined));
+    }
     else p.resolve(msg);
   }
 

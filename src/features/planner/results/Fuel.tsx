@@ -1,12 +1,12 @@
 /**
- * «Шатахуун»: known fuel stations on the route, grouped where they cluster,
- * and the longest stretch without one. Honest about OSM coverage.
+ * «Шатахуун»: known fuel stations on the route in the same groups, with the
+ * same counts, as the timeline (see fuelGroups), and the longest stretch
+ * without one. Honest about OSM coverage.
  */
 
-import type { AlongItem, FuelStation, TripPlan } from '../../../contracts';
-import { formatDistance, formatKm, formatKmRange, nearLabel } from '../../../lib/format';
-import type { PlaceIndexLike } from '../controller';
-import { brandList, fuelClusters, stationName } from './logic';
+import type { FuelGap, TripPlan } from '../../../contracts';
+import { formatDistance, formatKm, formatKmRange } from '../../../lib/format';
+import { brandList, fuelCount, stationName, type FuelGroup } from './logic';
 
 export const FUEL_HONESTY =
   'Зөвхөн OpenStreetMap дээр бүртгэгдсэн станцуудыг харуулна. Бодит байдал дээр илүү олон эсвэл цөөн байж болно.';
@@ -16,67 +16,59 @@ const LONG_GAP_M = 150_000;
 
 interface Props {
   plan: TripPlan;
-  fuel: AlongItem<FuelStation>[];
-  index: PlaceIndexLike | null;
+  groups: FuelGroup[];
 }
 
-export function Fuel({ plan, fuel, index }: Props) {
-  const clusters = fuelClusters(fuel);
+/** «572 км, Хутаг-Өндөр орчим»: where a gap's end station is, by its group. */
+function stationWhere(id: string | undefined, distM: number, groups: readonly FuelGroup[]): string {
+  const g = id ? groups.find((x) => x.stations.some((s) => s.item.id === id)) : undefined;
+  return g?.label ? `${formatKm(distM)}, ${g.label}` : formatKm(distM);
+}
+
+function Gap({ gap, groups }: { gap: FuelGap; groups: readonly FuelGroup[] }) {
+  return (
+    <div class="fuel__gap">
+      <p class="fuel__gap-num num">{formatDistance(gap.lengthM)}</p>
+      <p>
+        ШТС-гүй хамгийн урт хэсэг: <span class="num">{formatKmRange(gap.fromDistM, gap.toDistM)}</span>.
+      </p>
+      <p class="meta">
+        {gap.from ? `Өмнөх ШТС: ${stationWhere(gap.from.id, gap.fromDistM, groups)}.` : 'Гарах цэгээс эхэлнэ.'}{' '}
+        {gap.to ? `Дараагийн ШТС: ${stationWhere(gap.to.id, gap.toDistM, groups)}.` : 'Хүрэх цэг хүртэл үргэлжилнэ.'}
+      </p>
+      {gap.lengthM >= LONG_GAP_M && <p class="meta">Энэ хэсэгт орохоос өмнө шатахуунаа дүүргэнэ үү.</p>}
+    </div>
+  );
+}
+
+export function Fuel({ plan, groups }: Props) {
+  const count = groups.reduce((n, g) => n + g.stations.length, 0);
   const gap = plan.fuelGap;
-  const where = (f: FuelStation) => {
-    const near = index?.nearest({ lat: f.lat, lon: f.lon }, 15000);
-    return near ? nearLabel(near.name) : null;
-  };
-  const describeStation = (f: FuelStation) => {
-    const w = where(f);
-    const named = !!(f.name?.trim() || f.brand?.trim());
-    if (!named) return w ?? stationName(f);
-    return w ? `${stationName(f)}, ${w}` : stationName(f);
-  };
 
   return (
     <section class="sec fuel" aria-labelledby="fuel-h">
       <h2 id="fuel-h">Шатахуун</h2>
-      {fuel.length === 0 ? (
-        <p>Энэ замын дагуу OpenStreetMap дээр бүртгэгдсэн шатахуун түгээх станц алга.</p>
+      {count === 0 ? (
+        <p>Энэ замын дагуу OpenStreetMap дээр бүртгэгдсэн шатахуун түгээх станц (ШТС) байхгүй.</p>
       ) : (
-        <p>
-          Замын дагуу {fuel.length} шатахуун түгээх станц бүртгэгдсэн.
-        </p>
+        <p>Замын дагуу {count} шатахуун түгээх станц (ШТС) бүртгэгдсэн.</p>
       )}
 
-      {gap && gap.lengthM > 0 && (
-        <div class="fuel__gap">
-          <p class="fuel__gap-num num">{formatDistance(gap.lengthM)}</p>
-          <p>
-            ШТС-гүй хамгийн урт хэсэг, <span class="num">{formatKmRange(gap.fromDistM, gap.toDistM)}</span>.
-          </p>
-          <p class="meta">
-            {gap.from ? `Өмнөх станц: ${describeStation(gap.from)}.` : 'Гарах цэгээс эхэлнэ.'}{' '}
-            {gap.to ? `Дараагийн станц: ${describeStation(gap.to)}.` : 'Хүрэх цэг хүртэл үргэлжилнэ.'}
-          </p>
-          {gap.lengthM >= LONG_GAP_M && <p class="meta">Энэ хэсэгт орохоос өмнө түлшээ дүүргэнэ үү.</p>}
-        </div>
-      )}
+      {gap && gap.lengthM > 0 && <Gap gap={gap} groups={groups} />}
 
-      {clusters.length > 0 && (
+      {groups.length > 0 && (
         <ol class="fuel__list">
-          {clusters.map((c) => {
-            const first = c[0];
-            const place = where(first.item);
-            const names = c.map((f) => stationName(f.item));
-            const brands = brandList(names);
+          {groups.map((g) => {
+            const brands = brandList(g.stations.map((s) => stationName(s.item)));
+            const range = g.toM - g.fromM >= 1000 ? formatKmRange(g.fromM, g.toM) : formatKm(g.fromM);
             return (
-              <li key={first.item.id}>
-                <span class="fuel__km num">
-                  {c.length > 1 ? formatKmRange(first.distM, c[c.length - 1].distM) : formatKm(first.distM)}
-                </span>
+              <li key={g.key}>
+                <span class="fuel__km num">{range}</span>
                 <span class="fuel__what">
                   <span class="fuel__name">
-                    {place ?? (c.length > 1 ? 'ШТС' : names[0])}
-                    {c.length > 1 && <span class="meta"> · {c.length} станц</span>}
+                    {g.label ?? 'Замын дагуу'} <span class="fuel__count">· {fuelCount(g.stations.length)}</span>
                   </span>
-                  {brands && brands !== place && <span class="fuel__brands">{brands}</span>}
+                  {brands && <span class="fuel__brands">{brands}</span>}
                 </span>
               </li>
             );

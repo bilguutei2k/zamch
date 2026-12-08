@@ -1,11 +1,14 @@
 /**
- * GeoJSON for the map's own sources: place labels and the trip.
+ * GeoJSON for the detail map's own sources, and the same facts for the SVG
+ * map: place labels, the route split by surface and condition, darkness,
+ * stops with their times, fuel stations.
  */
 
-import type { AlongItem, FuelStation, HazardSpan, Place, Route, TimelineStop } from '../contracts';
-import { hazardTone } from '../lib/format';
+import type { AlongItem, FuelStation, HazardKind, HazardSpan, Place, Route, Surface, TimelineStop } from '../contracts';
+import { formatTemp, formatTime, formatWind, hazardTone } from '../lib/format';
 import { haversineM } from '../lib/geo';
-import { pointAtDist, sliceByDist, vertices, type LonLat } from './geometry';
+import { sortedCopy } from '../ui/sort';
+import { sliceByDist, type LonLat } from './geometry';
 
 interface Feature<G, P> {
   type: 'Feature';
@@ -51,111 +54,247 @@ export function placeFeatures(
   return collection(out);
 }
 
-/** A place this close to a route end, with the end's name, is that end. */
-const SAME_PLACE_M = 5000;
+/** A place label this close to a trip end gives way to the end's own label. */
+export const NEAR_END_M = 3000;
 
 /**
- * Which places are the trip's two ends, so their ordinary labels give way to
- * the trip's own end labels instead of appearing twice.
+ * Places whose ordinary label would repeat a trip label: anything within
+ * 3 km of either end («Мөрөн» next to «Мөрөн орчим»), and every place the
+ * trip passes as a stop (the stop is labelled with its time instead).
  */
-export function isTripEnd(route: Route, stops: readonly TimelineStop[]): (p: Place) => boolean {
+export function hiddenPlaces(
+  ends: readonly { lat: number; lon: number }[],
+  stops: readonly TimelineStop[] = [],
+): (p: Place) => boolean {
+  const ids = new Set<string>();
+  for (const s of stops) if (s.place) ids.add(s.place.id);
+  return (p) => ids.has(p.id) || ends.some((e) => haversineM(p.lat, p.lon, e.lat, e.lon) <= NEAR_END_M);
+}
+
+export function routeEnds(route: Route): { lat: number; lon: number }[] {
   const n = route.coords.length / 2;
-  if (n === 0) return () => false;
-  const ends = [
-    { label: stops.find((s) => s.kind === 'start')?.label, lon: route.coords[0], lat: route.coords[1] },
-    { label: stops.find((s) => s.kind === 'end')?.label, lon: route.coords[2 * n - 2], lat: route.coords[2 * n - 1] },
+  if (n === 0) return [];
+  return [
+    { lon: route.coords[0], lat: route.coords[1] },
+    { lon: route.coords[2 * n - 2], lat: route.coords[2 * n - 1] },
   ];
-  return (p) => ends.some((e) => e.label === p.name && haversineM(p.lat, p.lon, e.lat, e.lon) <= SAME_PLACE_M);
 }
 
-/** The route as lines, consecutive segments of the same surface merged. */
-export function routeFeatures(route: Route): FeatureCollection<LineString, { surface: string }> {
-  const out: Feature<LineString, { surface: string }>[] = [];
-  const segs = route.segments;
-  if (segs.length === 0) {
-    const n = route.coords.length / 2;
-    if (n >= 2) {
-      out.push({
-        type: 'Feature',
-        geometry: { type: 'LineString', coordinates: vertices(route.coords, 0, n - 1) },
-        properties: { surface: 'unknown' },
-      });
-    }
-    return collection(out);
-  }
-  let start = segs[0].startIdx;
-  let surface = segs[0].surface;
-  let end = segs[0].endIdx;
-  const flush = () => {
-    if (end > start) {
-      out.push({
-        type: 'Feature',
-        geometry: { type: 'LineString', coordinates: vertices(route.coords, start, end) },
-        properties: { surface },
-      });
-    }
-  };
-  for (let i = 1; i < segs.length; i++) {
-    const s = segs[i];
-    if (s.surface === surface) {
-      end = s.endIdx;
-    } else {
-      flush();
-      start = s.startIdx;
-      end = s.endIdx;
-      surface = s.surface;
-    }
-  }
-  flush();
-  return collection(out);
+export interface SurfaceRun {
+  fromM: number;
+  toM: number;
+  surface: Surface;
 }
 
-const TONE_ORDER = { dark: 0, cold: 1, caution: 2, severe: 3 } as const;
+/** The route as runs of one surface, in order. */
+export function surfaceRuns(route: Route): SurfaceRun[] {
+  const total = route.cumDistM[route.cumDistM.length - 1] ?? 0;
+  if (route.segments.length === 0) return total > 0 ? [{ fromM: 0, toM: total, surface: 'unknown' }] : [];
+  const out: SurfaceRun[] = [];
+  for (const s of route.segments) {
+    const fromM = route.cumDistM[s.startIdx];
+    const toM = route.cumDistM[s.endIdx];
+    const last = out[out.length - 1];
+    if (last && last.surface === s.surface) last.toM = toM;
+    else out.push({ fromM, toM, surface: s.surface });
+  }
+  return out;
+}
 
-/** Hazard stretches, drawn under the route in their condition colour. */
-export function hazardFeatures(
+export type Tone = 'none' | 'cold' | 'caution' | 'severe';
+const TONE_RANK: Record<Tone, number> = { none: 0, cold: 1, caution: 2, severe: 3 };
+
+export interface RoutePiece {
+  fromM: number;
+  toM: number;
+  surface: Surface;
+  /** The most serious weather condition on this stretch (darkness is drawn separately). */
+  tone: Tone;
+}
+
+/**
+ * The route cut wherever the surface or the worst weather condition changes,
+ * so each stretch is drawn once: its line style from the surface, its colour
+ * from the condition (ink where there is none).
+ */
+export function routePieces(route: Route, spans: readonly HazardSpan[]): RoutePiece[] {
+  const runs = surfaceRuns(route);
+  if (runs.length === 0) return [];
+  const total = runs[runs.length - 1].toM;
+  const weather = spans.filter((s) => s.kind !== 'dark' && s.toDistM > s.fromDistM);
+  const cuts = new Set<number>([0, total]);
+  for (const r of runs) cuts.add(r.fromM).add(r.toM);
+  for (const s of weather) {
+    cuts.add(Math.max(0, Math.min(total, s.fromDistM)));
+    cuts.add(Math.max(0, Math.min(total, s.toDistM)));
+  }
+  const at = sortedCopy([...cuts], (a, b) => a - b);
+  const out: RoutePiece[] = [];
+  let ri = 0;
+  for (let i = 0; i + 1 < at.length; i++) {
+    const a = at[i];
+    const b = at[i + 1];
+    if (!(b - a > 0.5)) continue;
+    const mid = (a + b) / 2;
+    while (ri + 1 < runs.length && runs[ri].toM <= mid) ri++;
+    const surface = runs[ri].surface;
+    let tone: Tone = 'none';
+    for (const s of weather) {
+      if (s.fromDistM <= mid && mid <= s.toDistM) {
+        const t = hazardTone(s.kind, s.severe) as Tone;
+        if (TONE_RANK[t] > TONE_RANK[tone]) tone = t;
+      }
+    }
+    const last = out[out.length - 1];
+    if (last && last.surface === surface && last.tone === tone && Math.abs(last.toM - a) < 1) last.toM = b;
+    else out.push({ fromM: a, toM: b, surface, tone });
+  }
+  return out;
+}
+
+/** Stretches driven in darkness. */
+export function darkRanges(spans: readonly HazardSpan[]): { fromM: number; toM: number }[] {
+  return spans.filter((s) => s.kind === 'dark' && s.toDistM > s.fromDistM).map((s) => ({ fromM: s.fromDistM, toM: s.toDistM }));
+}
+
+export function routeFeatures(
   route: Route,
   spans: readonly HazardSpan[],
-): FeatureCollection<LineString, { tone: string; order: number }> {
-  const out: Feature<LineString, { tone: string; order: number }>[] = [];
-  for (const s of spans) {
-    if (!(s.toDistM > s.fromDistM)) continue;
-    const tone = hazardTone(s.kind, s.severe);
-    out.push({
-      type: 'Feature',
-      geometry: { type: 'LineString', coordinates: sliceByDist(route, s.fromDistM, s.toDistM) },
-      properties: { tone, order: TONE_ORDER[tone] },
-    });
-  }
-  return collection(out);
+): FeatureCollection<LineString, { surface: Surface; tone: Tone }> {
+  return collection(
+    routePieces(route, spans).map((p) => ({
+      type: 'Feature' as const,
+      geometry: { type: 'LineString' as const, coordinates: sliceByDist(route, p.fromM, p.toM) },
+      properties: { surface: p.surface, tone: p.tone },
+    })),
+  );
 }
 
-/** Start and end as large rings, places and passes on the way as small rings. */
-export function stopFeatures(
-  route: Route,
-  stops: readonly TimelineStop[],
-): FeatureCollection<Point, { kind: string; label?: string }> {
-  const out: Feature<Point, { kind: string; label?: string }>[] = [];
+export function darkFeatures(route: Route, spans: readonly HazardSpan[]): FeatureCollection<LineString, object> {
+  return collection(
+    darkRanges(spans).map((r) => ({
+      type: 'Feature' as const,
+      geometry: { type: 'LineString' as const, coordinates: sliceByDist(route, r.fromM, r.toM) },
+      properties: {},
+    })),
+  );
+}
+
+/** Stops worth naming at any zoom: the capital, aimag centres and passes. */
+export function isMainStop(s: TimelineStop): boolean {
+  if (s.kind === 'pass') return true;
+  return s.kind === 'place' && (s.place?.kind === 'capital' || s.place?.kind === 'aimag');
+}
+
+/** «Булган 11:20»: a stop's name and when the trip passes it (Ulaanbaatar time). */
+export function stopLabel(s: TimelineStop): string {
+  return `${s.label} ${formatTime(s.eta)}`;
+}
+
+export type StopRole = 'end' | 'main' | 'stop';
+
+/**
+ * Where a mark's label should go first: `h`/`v` is the route's direction
+ * there (horizontal or vertical on the map), `e`/`w` the side of the route
+ * it is on. Labels go across the route (above or below a horizontal stretch,
+ * beside a vertical one), towards the middle of the route rather than out of
+ * the map.
+ */
+export type LabelPlace = 'he' | 'hw' | 've' | 'vw';
+
+export interface StopMark {
+  role: StopRole;
+  lon: number;
+  lat: number;
+  label: string;
+  /** Lower is more important (MapLibre symbol-sort-key). */
+  sort: number;
+  place: LabelPlace;
+  /** Index of the stop in the trip's stops; −1 for an end without one. */
+  stop: number;
+}
+
+/** Half the stretch of route, m, whose direction decides whether a label goes above or beside it. */
+const ORIENT_HALF_M = 3000;
+
+export function labelPlace(route: Route, distM: number, pointAt: (d: number) => LonLat): LabelPlace {
+  const total = route.cumDistM[route.cumDistM.length - 1] ?? 0;
+  const [ax, ay] = pointAt(Math.max(0, distM - ORIENT_HALF_M));
+  const [bx, by] = pointAt(Math.min(total, distM + ORIENT_HALF_M));
+  const [x, y] = pointAt(distM);
+  const k = Math.cos((y * Math.PI) / 180);
+  const horizontal = Math.abs((bx - ax) * k) >= Math.abs(by - ay);
+  const mid = (route.bbox[0] + route.bbox[2]) / 2;
+  return `${horizontal ? 'h' : 'v'}${x >= mid ? 'e' : 'w'}` as LabelPlace;
+}
+
+/**
+ * The trip's stops as marks on the route: both ends, then settlements and
+ * passes on the way. The position is the place itself when it is on the
+ * route's line, else the closest point of the route (the ETA's point).
+ */
+export function stopMarks(route: Route, stops: readonly TimelineStop[], pointAt: (d: number) => LonLat): StopMark[] {
   const n = route.coords.length / 2;
-  if (n === 0) return collection(out);
-  for (const s of stops) {
-    if (s.kind === 'place' || s.kind === 'pass') {
-      out.push({ type: 'Feature', geometry: { type: 'Point', coordinates: pointAtDist(route, s.distM) }, properties: { kind: 'stop' } });
-    }
+  if (n === 0) return [];
+  const total = route.cumDistM[route.cumDistM.length - 1] ?? 0;
+  const out: StopMark[] = [];
+  const startAt = stops.findIndex((s) => s.kind === 'start');
+  const endAt = stops.findIndex((s) => s.kind === 'end');
+  out.push({
+    role: 'end',
+    lon: route.coords[0],
+    lat: route.coords[1],
+    label: startAt >= 0 ? stopLabel(stops[startAt]) : '',
+    sort: 0,
+    place: labelPlace(route, 0, pointAt),
+    stop: startAt,
+  });
+  out.push({
+    role: 'end',
+    lon: route.coords[2 * n - 2],
+    lat: route.coords[2 * n - 1],
+    label: endAt >= 0 ? stopLabel(stops[endAt]) : '',
+    sort: 0,
+    place: labelPlace(route, total, pointAt),
+    stop: endAt,
+  });
+  for (const [i, s] of stops.entries()) {
+    if (s.kind !== 'place' && s.kind !== 'pass') continue;
+    const [lon, lat] = pointAt(s.distM);
+    const main = isMainStop(s);
+    out.push({
+      role: main ? 'main' : 'stop',
+      lon,
+      lat,
+      label: stopLabel(s),
+      sort: main ? 10 : 100 - Math.min(90, s.place?.rank ?? 0),
+      place: labelPlace(route, s.distM, pointAt),
+      stop: i,
+    });
   }
-  const startLabel = stops.find((s) => s.kind === 'start')?.label ?? '';
-  const endLabel = stops.find((s) => s.kind === 'end')?.label ?? '';
-  out.push({
-    type: 'Feature',
-    geometry: { type: 'Point', coordinates: [route.coords[0], route.coords[1]] },
-    properties: { kind: 'end', label: startLabel },
-  });
-  out.push({
-    type: 'Feature',
-    geometry: { type: 'Point', coordinates: [route.coords[2 * n - 2], route.coords[2 * n - 1]] },
-    properties: { kind: 'end', label: endLabel },
-  });
-  return collection(out);
+  return out;
+}
+
+export function stopFeatures(marks: readonly StopMark[]): FeatureCollection<Point, Omit<StopMark, 'lon' | 'lat'>> {
+  return collection(
+    marks.map(({ lon, lat, ...props }) => ({
+      type: 'Feature' as const,
+      geometry: { type: 'Point' as const, coordinates: [lon, lat] as LonLat },
+      properties: props,
+    })),
+  );
+}
+
+/**
+ * What a tapped stop says on the map: «Хөтөл 09:39» and, when the forecast
+ * reaches that moment, «−30° · салхи 3 м/с».
+ */
+export function stopSummary(s: TimelineStop): { title: string; weather: string | null } {
+  const c = s.conditions;
+  return {
+    title: stopLabel(s),
+    weather: c ? `${formatTemp(c.temp)} · салхи ${formatWind(c.wind)}` : null,
+  };
 }
 
 export function fuelFeatures(fuel: readonly AlongItem<FuelStation>[]): FeatureCollection<Point, { name: string }> {
@@ -166,4 +305,32 @@ export function fuelFeatures(fuel: readonly AlongItem<FuelStation>[]): FeatureCo
       properties: { name: f.item.name ?? f.item.brand ?? '' },
     })),
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* What the map shows, for its legend                                  */
+/* ------------------------------------------------------------------ */
+
+export interface LegendFacts {
+  surfaces: Surface[];
+  dark: boolean;
+  /** Weather kinds on the trip with whether any of their stretches is severe, in the trip strip's order. */
+  hazards: { kind: HazardKind; severe: boolean }[];
+}
+
+const SURFACE_ORDER: Surface[] = ['paved', 'unpaved', 'unknown'];
+
+export function legendFacts(route: Route, spans: readonly HazardSpan[], order: readonly HazardKind[]): LegendFacts {
+  const present = new Set(surfaceRuns(route).filter((r) => r.toM - r.fromM > 0.5).map((r) => r.surface));
+  const hazards: LegendFacts['hazards'] = [];
+  for (const kind of order) {
+    if (kind === 'dark') continue;
+    const of = spans.filter((s) => s.kind === kind && s.toDistM > s.fromDistM);
+    if (of.length) hazards.push({ kind, severe: of.some((s) => s.severe) });
+  }
+  return {
+    surfaces: SURFACE_ORDER.filter((s) => present.has(s)),
+    dark: spans.some((s) => s.kind === 'dark' && s.toDistM > s.fromDistM),
+    hazards,
+  };
 }

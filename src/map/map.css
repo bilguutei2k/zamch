@@ -1,0 +1,419 @@
+/*
+ * The map panel: the SVG overview, the detail map's container, the legend,
+ * the note and the attribution, and MapLibre's controls restyled to the app's
+ * tokens. Imported by MapView.tsx; MapLibre's own stylesheet loads later with
+ * the engine chunk, so overrides here are written with enough specificity to
+ * win regardless of order. Map colours (--m-*) are set on .map by MapView
+ * from palette.ts; the fallbacks below cover the moment before.
+ */
+
+.map {
+  --m-outside: #f7f6f2;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--m-outside);
+}
+
+/* The picture itself; the credits sit in their own strip under it, never over the map. */
+.map__stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+:root[data-theme='dark'] .map {
+  --m-outside: #111316;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .map {
+    --m-outside: #111316;
+  }
+}
+
+.map__canvas {
+  /* MapLibre makes its container position: relative, so size it in flow. */
+  width: 100%;
+  height: 100%;
+}
+
+/* Kept alive but not shown (and not focusable) while the overview stands in. */
+.map__canvas--hidden {
+  visibility: hidden;
+}
+
+.map__overview {
+  position: absolute;
+  inset: 0;
+}
+
+.map__fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: var(--s5);
+  text-align: center;
+  font: 400 var(--t-s) var(--font);
+  color: var(--ink-2);
+}
+
+/* ------------------------------------------------------------------ */
+/* SVG overview                                                        */
+/* ------------------------------------------------------------------ */
+
+.ov {
+  display: block;
+}
+
+.ov__outside {
+  fill: var(--m-outside);
+}
+
+.ov__land {
+  fill: var(--m-land);
+}
+
+.ov__lakes {
+  fill: var(--m-water);
+}
+
+.ov__aimags,
+.ov__road,
+.ov__border,
+.ov__border-halo,
+.ov__casing,
+.ov__dark,
+.ov__route {
+  fill: none;
+  stroke-linejoin: round;
+}
+
+.ov__aimags {
+  stroke: var(--m-border-aimag);
+  stroke-width: 0.75;
+}
+
+.ov__road {
+  stroke-linecap: round;
+}
+
+.ov__road--trunk {
+  stroke: var(--m-road-major);
+  stroke-width: 1.2;
+}
+
+.ov__road--primary {
+  stroke: var(--m-road-secondary);
+  stroke-width: 0.8;
+}
+
+.ov__border-halo {
+  stroke: var(--m-border-country-halo);
+  stroke-width: 3.5;
+}
+
+.ov__border {
+  stroke: var(--m-border-country);
+  stroke-width: 1.1;
+}
+
+.ov__casing {
+  stroke: var(--m-paper);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+/* Darkness: ticks across the route (the same pattern as the detail map and the legend). */
+.ov__dark {
+  stroke: var(--m-night);
+  stroke-width: 11;
+  stroke-dasharray: 2.4 3.4;
+}
+
+.ov__route {
+  stroke: var(--m-ink);
+  stroke-width: 3;
+}
+
+.ov__route--paved {
+  stroke-linecap: round;
+}
+
+.ov__route--unpaved {
+  stroke-dasharray: 6 4;
+}
+
+.ov__route--unknown {
+  stroke-linecap: round;
+  stroke-dasharray: 0 5.4;
+}
+
+.ov__route--cold {
+  stroke: var(--m-cold);
+}
+
+.ov__route--caution {
+  stroke: var(--m-caution);
+}
+
+.ov__route--severe {
+  stroke: var(--m-severe);
+}
+
+.ov__leader {
+  stroke: var(--m-dot);
+  stroke-width: 0.8;
+}
+
+.ov__dot {
+  fill: var(--m-dot);
+  stroke: var(--m-label-halo);
+  stroke-width: 1;
+}
+
+.ov__ring {
+  fill: var(--m-paper);
+  stroke: var(--m-ink);
+  stroke-width: 1.75;
+}
+
+.ov__ring--end {
+  stroke-width: 2.75;
+}
+
+.ov__label {
+  font-family: var(--font);
+  fill: var(--m-label);
+  paint-order: stroke;
+  stroke: var(--m-label-halo);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.ov__label--end {
+  fill: var(--m-ink);
+}
+
+/* ------------------------------------------------------------------ */
+/* Legend, note, attribution                                           */
+/* ------------------------------------------------------------------ */
+
+.map-key {
+  position: absolute;
+  top: var(--s2);
+  left: var(--s2);
+  z-index: 2;
+  /* Clear of the zoom buttons on the right. */
+  max-width: calc(100% - 16px - 64px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s3);
+  margin: 0;
+  padding: 2px var(--s2);
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 400 var(--t-xs) var(--font);
+  color: var(--ink-2);
+}
+
+.map-key li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  white-space: nowrap;
+}
+
+.map-key__swatch {
+  flex: none;
+}
+
+.map__note {
+  position: absolute;
+  left: var(--s2);
+  bottom: var(--s2);
+  z-index: 2;
+  max-width: calc(100% - 16px);
+  margin: 0;
+  padding: var(--s1) var(--s2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 400 var(--t-xs) var(--font);
+  color: var(--ink-2);
+}
+
+.map__attr {
+  flex: none;
+  margin: 0;
+  padding: 0 var(--s1);
+  text-align: right;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  font: 400 var(--t-xs) var(--font);
+  line-height: 2; /* 24 px at 12 px, grows with enlarged text */
+  color: var(--ink-2);
+}
+
+/* Each link a 24 px tall target (WCAG 2.5.8). */
+.map__attr a {
+  display: inline-block;
+  min-height: 24px;
+  padding: 0 var(--s1);
+  line-height: 2; /* 24 px at 12 px, grows with enlarged text */
+  color: var(--ink-2);
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.map__attr a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* ------------------------------------------------------------------ */
+/* MapLibre                                                            */
+/* ------------------------------------------------------------------ */
+
+.map .maplibregl-map {
+  font: 400 var(--t-xs) var(--font);
+}
+
+.map .maplibregl-canvas:focus {
+  outline: none;
+}
+
+.map .maplibregl-canvas:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.map .maplibregl-ctrl.maplibregl-ctrl-group,
+.map .maplibregl-ctrl.maplibregl-ctrl-group:not(:empty) {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: none;
+}
+
+.map .maplibregl-ctrl.maplibregl-ctrl-group button {
+  width: 36px;
+  height: 36px;
+  color: var(--ink);
+  transition: background-color var(--fast);
+}
+
+.map .maplibregl-ctrl.maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--line);
+}
+
+.map .maplibregl-ctrl.maplibregl-ctrl-group button:focus,
+.map .maplibregl-ctrl.maplibregl-ctrl-group button:focus:focus-visible,
+.map .maplibregl-ctrl.maplibregl-ctrl-group button:focus:not(:focus-visible) {
+  box-shadow: none;
+}
+
+.map .maplibregl-ctrl.maplibregl-ctrl-group button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.map .maplibregl-ctrl.maplibregl-ctrl-group button:not(:disabled):hover,
+.map .maplibregl-ctrl.maplibregl-ctrl-group button:not(:disabled):active {
+  background-color: var(--paper);
+}
+
+.map .map__refit button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.map .maplibregl-ctrl-top-right .maplibregl-ctrl {
+  margin: var(--s2) var(--s2) 0 0;
+}
+
+@media (pointer: coarse) {
+  .map .maplibregl-ctrl.maplibregl-ctrl-group button {
+    width: var(--hit);
+    height: var(--hit);
+  }
+}
+
+:root[data-theme='dark'] .map .maplibregl-ctrl-icon {
+  filter: invert(1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .map .maplibregl-ctrl-icon {
+    filter: invert(1);
+  }
+}
+
+/* A tapped stop's popover: a plain surface with a border, no shadow, no tip. */
+.map .map-pop .maplibregl-popup-content {
+  padding: var(--s2) 36px var(--s2) var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: none;
+  color: var(--ink);
+  font: 400 var(--t-s) var(--font);
+}
+
+.map .map-pop .maplibregl-popup-tip {
+  display: none;
+}
+
+.map .map-pop__title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.map .map-pop__line {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.map .map-pop .maplibregl-popup-close-button {
+  top: 2px;
+  right: 2px;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  font-size: 20px;
+  line-height: 1;
+}
+
+.map .map-pop .maplibregl-popup-close-button:hover {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.map .map-pop .maplibregl-popup-close-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.map .maplibregl-cooperative-gesture-screen {
+  background: rgba(21, 23, 26, 0.72);
+  color: #fff;
+  font: 500 var(--t-m) var(--font);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map .maplibregl-ctrl.maplibregl-ctrl-group button {
+    transition: none;
+  }
+}

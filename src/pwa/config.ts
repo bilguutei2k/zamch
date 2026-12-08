@@ -8,7 +8,11 @@ export const SW_FILE = 'sw.js';
 
 /** Every cache this app creates starts with this prefix. */
 export const CACHE_PREFIX = 'zamch-';
-/** Precache for one build: `zamch-precache-<build hash>`. Replaced on every deploy. */
+/**
+ * Precache for one build: `zamch-precache-<build hash>`. Replaced on every
+ * deploy. Holds the app shell from install on, and the lazy files (road
+ * graph, map chunk, map worker) once the app has used them.
+ */
 export const PRECACHE_PREFIX = `${CACHE_PREFIX}precache-`;
 /** Map tiles, glyphs, sprites and TileJSON from OpenFreeMap. Survives deploys. */
 export const TILE_CACHE = `${CACHE_PREFIX}tiles-v1`;
@@ -18,10 +22,14 @@ export const FORECAST_CACHE = `${CACHE_PREFIX}forecast-v1`;
 export const RUNTIME_CACHES: readonly string[] = [TILE_CACHE, FORECAST_CACHE];
 
 export const MAX_TILE_ENTRIES = 2500;
-export const MAX_FORECAST_ENTRIES = 20;
+export const MAX_FORECAST_ENTRIES = 30;
 
-/** Open-Meteo: wait this long for the network before answering from the cache. */
-export const FORECAST_TIMEOUT_MS = 6000;
+/**
+ * Open-Meteo responses older than this are never served from the cache, and
+ * are deleted when found. Six hours: the model runs every few hours, and an
+ * older forecast is no longer the forecast for the trip.
+ */
+export const FORECAST_MAX_AGE_S = 6 * 3600;
 /** Navigations: wait this long for the network before answering with the precached shell. */
 export const NAVIGATION_TIMEOUT_MS = 4000;
 /** TileJSON and style documents: wait this long before answering from the cache. */
@@ -34,10 +42,35 @@ export const FORECAST_HOST = 'api.open-meteo.com';
 export const SKIP_WAITING = 'SKIP_WAITING';
 
 /**
+ * Message the page posts to the active worker when it is hidden, and once
+ * after the worker first takes over: keep the files the page has used that
+ * are not cached yet (a road graph downloaded before the worker controlled
+ * the page). The worker takes them from the browser's HTTP cache only, so
+ * this never costs network traffic.
+ */
+export const KEEP_USED = 'KEEP_USED';
+
+/**
  * Header added to Open-Meteo responses served from the cache: unix seconds
- * when the response was stored. Absent on fresh network responses.
+ * when the response was stored. Absent on fresh network responses. The page
+ * uses it as the forecast's fetchedAt.
  */
 export const CACHED_AT_HEADER = 'x-zamch-cached-at';
+
+/**
+ * Header added next to CACHED_AT_HEADER saying why the cache answered:
+ * `offline` (the request failed: no connection, DNS, aborted connection),
+ * `rate-limited` (HTTP 429) or `server` (HTTP 5xx). Values match
+ * ForecastErrorKind so the page can word the notice with its own copy.
+ */
+export const FALLBACK_HEADER = 'x-zamch-fallback';
+export type ForecastFallback = 'offline' | 'rate-limited' | 'server';
+
+/**
+ * Added to a lazy file (the road graph) served from an older deploy because
+ * the current one could not be downloaded: value is the revision served.
+ */
+export const STALE_HEADER = 'x-zamch-stale';
 
 /** Query parameter that makes a precache key unique per content revision. */
 export const REVISION_PARAM = '__zrev';
@@ -59,19 +92,25 @@ export interface PrecacheEntry {
   /** Bytes on disk. */
   size: number;
   /**
-   * Best effort on first install: a failure does not fail the install, and
-   * the file is cached the first time the app fetches it. Used for the road
-   * graph so a weak connection cannot keep the app shell from going offline.
+   * Never downloaded on install. Cached (cache first) the first time the app
+   * requests it, so a first visit only costs what the person actually uses:
+   * the road graph, the MapLibre chunk and its CSS, the map worker.
+   * Install still copies a lazy file over from the previous build's cache
+   * when it is already there (the same revision, or, for the same path, an
+   * older one kept as an offline fallback until the new one is downloaded).
    */
-  optional?: boolean;
+  lazy?: boolean;
 }
 
 export interface SwManifest {
   /** Build hash; part of the precache name. */
   version: string;
-  /** App shell: index.html, emitted JS/CSS/fonts/worker chunks, web manifest, icons. */
+  /**
+   * index.html, emitted JS/CSS/fonts/worker chunks, web manifest, icons.
+   * Entries marked `lazy` are cached on first use.
+   */
   shell: PrecacheEntry[];
-  /** data/*: road graph, places, fuel stations, meta. */
+  /** data/*: places, fuel stations, meta, outline; the road graph (lazy). */
   data: PrecacheEntry[];
   /** Shell entry served for navigations when the network is unavailable. */
   navigationFallback: string;
@@ -98,11 +137,31 @@ export function stripSearch(url: string): string {
   return u.origin + u.pathname;
 }
 
+/** The parts of NetworkInformation (Chromium only) this app looks at. */
+export interface ConnectionHint {
+  saveData?: boolean;
+  effectiveType?: string;
+}
+
+/**
+ * True when nothing should be downloaded in the background: the person
+ * turned on the browser's data saver, or the connection is 2G.
+ */
+export function isLowData(connection: ConnectionHint | undefined | null): boolean {
+  if (!connection) return false;
+  return connection.saveData === true || connection.effectiveType === '2g' || connection.effectiveType === 'slow-2g';
+}
+
+function isMessage(data: unknown, type: string): boolean {
+  return data === type || (typeof data === 'object' && data !== null && (data as { type?: unknown }).type === type);
+}
+
 export function isSkipWaitingMessage(data: unknown): boolean {
-  return (
-    data === SKIP_WAITING ||
-    (typeof data === 'object' && data !== null && (data as { type?: unknown }).type === SKIP_WAITING)
-  );
+  return isMessage(data, SKIP_WAITING);
+}
+
+export function isKeepUsedMessage(data: unknown): boolean {
+  return isMessage(data, KEEP_USED);
 }
 
 /** Open-Meteo parameters that only move the time window; dropped from cache keys. */

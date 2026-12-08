@@ -19,6 +19,8 @@ from .roads import classify_way
 PLACE_VALUES = {"city", "town", "village", "hamlet", "suburb", "quarter", "neighbourhood"}
 CAMP_VALUES = {"camp_site", "alpine_hut", "wilderness_hut"}
 ADMIN_LEVELS = {"2", "4", "6", "7", "8"}
+# landuse values that count as built-up for edgeFlags bit 4 (docs/ARCHITECTURE.md).
+BUILT_LANDUSE = {"residential", "commercial", "retail", "industrial"}
 
 
 def is_feature(tags: dict[str, str]) -> bool:
@@ -74,6 +76,7 @@ class OsmData:
     road_stats: dict[str, int]
     features: list[Feature]
     admin: list[Feature]
+    landuse: list[Feature]
     admin_members: dict[int, dict[str, int]]
     member_locations: dict[int, tuple[float, float]]
     osm_timestamp: str
@@ -195,6 +198,7 @@ def read_osm(pbf: Path) -> OsmData:
     roads = _RoadCollector()
     features: list[Feature] = []
     admin: list[Feature] = []
+    landuse: list[Feature] = []
     admin_members: dict[int, dict[str, int]] = {}
     counters: collections.Counter[str] = collections.Counter()
     wkb = osmium.geom.WKBFactory()
@@ -202,10 +206,10 @@ def read_osm(pbf: Path) -> OsmData:
 
     fp = (
         osmium.FileProcessor(str(pbf))
-        .with_areas(osmium.filter.KeyFilter("boundary", "natural", "place"))
+        .with_areas(osmium.filter.KeyFilter("boundary", "natural", "place", "landuse"))
         .with_filter(
             osmium.filter.KeyFilter(
-                "highway", "place", "natural", "amenity", "tourism", "barrier", "mountain_pass", "boundary"
+                "highway", "place", "natural", "amenity", "tourism", "barrier", "mountain_pass", "boundary", "landuse"
             )
         )
     )
@@ -214,9 +218,20 @@ def read_osm(pbf: Path) -> OsmData:
         if ts is not None and (max_ts is None or ts > max_ts):
             max_ts = ts
         if obj.is_area():
+            tags = {t.k: t.v for t in obj.tags}
+            if tags.get("landuse") in BUILT_LANDUSE:
+                # Built-up landuse from closed ways and multipolygons alike.
+                try:
+                    lu = shapely.from_wkb(wkb.create_multipolygon(obj))
+                except Exception:
+                    counters["broken_landuse"] += 1
+                    lu = None
+                if lu is not None and not lu.is_empty:
+                    if not lu.is_valid:
+                        lu = shapely.make_valid(lu)
+                    landuse.append(Feature("w" if obj.from_way() else "r", obj.orig_id(), {"landuse": tags["landuse"]}, lu))
             if obj.from_way():
                 continue  # closed ways are handled from their way object
-            tags = {t.k: t.v for t in obj.tags}
             is_admin = tags.get("boundary") == "administrative" and tags.get("admin_level") in ADMIN_LEVELS
             if not is_admin and not is_feature(tags):
                 continue
@@ -280,6 +295,7 @@ def read_osm(pbf: Path) -> OsmData:
         road_stats=dict(roads.stats),
         features=features,
         admin=admin,
+        landuse=landuse,
         admin_members=admin_members,
         member_locations=member_locations,
         osm_timestamp=stamp,

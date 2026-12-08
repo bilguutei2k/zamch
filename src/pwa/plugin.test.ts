@@ -10,9 +10,11 @@ import {
   bundleServiceWorker,
   collectPrecache,
   gzipAsStoredMiddleware,
+  lazyFiles,
   manifestVersion,
   renderServiceWorker,
   revisionOf,
+  type BundleLike,
 } from './plugin';
 import { FakeCacheStorage, fakeFetch } from './__fixtures__/fake-caches';
 
@@ -26,6 +28,9 @@ beforeAll(async () => {
     'assets/index-abc123.js': 'console.log(1)',
     'assets/index-abc123.js.map': '{}',
     'assets/ibm-plex-sans-cyrillic-ext-wght-normal-x1.woff2': 'font',
+    'assets/engine-def456.js': 'export const map = 1',
+    'assets/engine-def456.css': '.maplibregl-map{}',
+    'assets/maplibre-gl-worker-9a8b.mjs': 'self.onmessage = null',
     'manifest.webmanifest': '{}',
     'icon.svg': '<svg/>',
     '.nojekyll': '',
@@ -50,20 +55,47 @@ describe('collectPrecache', () => {
     const warnings: string[] = [];
     const m = await collectPrecache(dir, { warn: (w) => warnings.push(w) });
     expect(m.shell.map((e) => e.url)).toEqual([
+      'assets/engine-def456.css',
+      'assets/engine-def456.js',
       'assets/ibm-plex-sans-cyrillic-ext-wght-normal-x1.woff2',
       'assets/index-abc123.js',
+      'assets/maplibre-gl-worker-9a8b.mjs',
       'icon.svg',
       'index.html',
       'manifest.webmanifest',
     ]);
     expect(m.data.map((e) => e.url)).toEqual(['data/graph.bin.gz', 'data/meta.json', 'data/places.json']);
     const g = m.data[0];
-    expect(g.optional).toBe(true);
     expect(g.revision).toBe(revisionOf(graph));
     expect(g.alt).toEqual([revisionOf(Buffer.from('ZMCH fixture graph'))]);
     expect(g.size).toBe(graph.byteLength);
-    expect(m.data[1].optional).toBeUndefined();
-    expect(warnings).toEqual([expect.stringContaining('data/fuel.json not found')]);
+    expect(warnings).toEqual([
+      expect.stringContaining('data/fuel.json not found'),
+      expect.stringContaining('data/outline.json not found'),
+    ]);
+  });
+
+  it('marks the road graph, the map worker and the files found in the bundle as lazy', async () => {
+    const m = await collectPrecache(dir, {
+      warn: () => undefined,
+      lazyPaths: new Set(['assets/engine-def456.js', 'assets/engine-def456.css']),
+    });
+    const lazy = [...m.shell, ...m.data].filter((e) => e.lazy).map((e) => e.url);
+    expect(lazy.toSorted()).toEqual(
+      [
+        'assets/engine-def456.css',
+        'assets/engine-def456.js',
+        'assets/maplibre-gl-worker-9a8b.mjs',
+        'data/graph.bin.gz',
+      ].toSorted(),
+    );
+    expect(m.data.find((e) => e.url === 'data/places.json')!.lazy).toBeUndefined();
+  });
+
+  it('refuses a lazy navigation fallback', async () => {
+    await expect(
+      collectPrecache(dir, { warn: () => undefined, lazyPaths: new Set(['index.html']) }),
+    ).rejects.toThrow(/cannot be lazy/);
   });
 
   it('requires the navigation fallback', async () => {
@@ -76,6 +108,41 @@ describe('collectPrecache', () => {
     b.shell[0].revision = '0000000000000000';
     expect(manifestVersion('code', a)).not.toBe(manifestVersion('code', b));
     expect(manifestVersion('code', a)).not.toBe(manifestVersion('code2', a));
+  });
+});
+
+describe('lazyFiles', () => {
+  it('finds the chunk that holds MapLibre, with its CSS and assets', () => {
+    const bundle: BundleLike = {
+      'assets/index-abc123.js': {
+        type: 'chunk',
+        fileName: 'assets/index-abc123.js',
+        moduleIds: ['/app/src/main.tsx', '/app/node_modules/preact/dist/preact.mjs'],
+        viteMetadata: { importedCss: new Set(['assets/index-abc123.css']), importedAssets: new Set() },
+      },
+      'assets/engine-def456.js': {
+        type: 'chunk',
+        fileName: 'assets/engine-def456.js',
+        moduleIds: ['/app/src/map/engine.ts', '/app/node_modules/maplibre-gl/dist/maplibre-gl.js'],
+        viteMetadata: {
+          importedCss: new Set(['assets/engine-def456.css']),
+          importedAssets: new Set(['assets/maplibre-gl-worker-9a8b.mjs']),
+        },
+      },
+      'assets/maplibre-gl-worker-9a8b.mjs': { type: 'asset', fileName: 'assets/maplibre-gl-worker-9a8b.mjs' },
+    };
+    expect([...lazyFiles(bundle)].toSorted()).toEqual([
+      'assets/engine-def456.css',
+      'assets/engine-def456.js',
+      'assets/maplibre-gl-worker-9a8b.mjs',
+    ]);
+  });
+
+  it('reads module ids from `modules` when `moduleIds` is missing', () => {
+    const bundle: BundleLike = {
+      'a.js': { type: 'chunk', fileName: 'a.js', modules: { 'C:\\app\\node_modules\\maplibre-gl\\x.js': {} } },
+    };
+    expect([...lazyFiles(bundle)]).toEqual(['a.js']);
   });
 });
 
@@ -124,9 +191,11 @@ describe('the bundled service worker', () => {
     };
     await lifecycle('install');
     await lifecycle('activate');
-    expect(caches.map.get(precacheName(manifest.version))!.urls()).toHaveLength(
-      manifest.shell.length + manifest.data.length,
-    );
+    const eager = [...manifest.shell, ...manifest.data].filter((e) => !e.lazy);
+    expect(eager.length).toBeLessThan(manifest.shell.length + manifest.data.length);
+    expect(caches.map.get(precacheName(manifest.version))!.urls()).toHaveLength(eager.length);
+    const network = fetch.calls.filter((c) => c.cache !== 'only-if-cached').map((c) => c.url);
+    expect(network).not.toContain(new URL('data/graph.bin.gz', scope).href);
 
     fetch.routes.clear();
     const nav = new Request(scope);

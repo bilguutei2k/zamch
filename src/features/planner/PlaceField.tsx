@@ -1,16 +1,32 @@
 /**
  * Place input following the ARIA 1.2 combobox pattern: an input with a
  * listbox popup, aria-activedescendant for the highlighted option, arrow
- * keys to move, Enter to choose, Escape to close. The first option is
- * always «Миний байршил» (the phone's position).
+ * keys to move, Enter to choose, Escape to close. Until a name is typed the
+ * list offers «Миний байршил» (the device's position).
+ *
+ * Nothing under the field moves while typing: «no match» and «still loading»
+ * are written as rows inside the open list, not as a note below the input.
  */
 
+import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Place } from '../../contracts';
 import { announce } from '../../app/announce';
-import { inMongoliaBBox } from '../../lib/geo';
 import { nearLabel, placeSubtitle } from '../../lib/format';
-import { GEO_ERROR, LOCATING, PLACES_ERROR, UNKNOWN_PLACE, noMatches, type GeoErrorKind } from './copy';
+import { isInsideMongolia } from '../../places/region';
+import {
+  GEO_ERROR,
+  LOCATING,
+  MY_POSITION,
+  OUTSIDE_POINT,
+  PLACES_ERROR,
+  PLACES_LOADING,
+  UNKNOWN_PLACE,
+  matchesFound,
+  noMatchHint,
+  noMatches,
+  type GeoErrorKind,
+} from './copy';
 import type { EndpointState, PlaceIndexLike } from './controller';
 import { pointRef, type EndpointRef } from './url';
 
@@ -22,6 +38,8 @@ interface Props {
   placesStatus: 'loading' | 'ready' | 'error';
   onSelect: (ref: EndpointRef, ownPosition?: { nearby: string }) => void;
   onInteract: () => void;
+  /** A control on the label's line, at its right end (the swap button). */
+  labelAction?: ComponentChildren;
 }
 
 type Geo = { status: 'idle' } | { status: 'locating' } | { status: 'error'; kind: GeoErrorKind };
@@ -29,8 +47,22 @@ type Geo = { status: 'idle' } | { status: 'locating' } | { status: 'error'; kind
 type Option = { kind: 'geo' } | { kind: 'place'; place: Place };
 
 const MAX_RESULTS = 8;
+/** The result count is announced once typing pauses this long. */
+const COUNT_PAUSE_MS = 500;
+/** «No match» is announced once typing pauses this long. */
+const NO_MATCH_PAUSE_MS = 700;
 
-export function PlaceField({ id, label, state, index, placesStatus, onSelect, onInteract }: Props) {
+function searchIndex(index: PlaceIndexLike | null, query: string): Place[] {
+  const q = query.trim();
+  if (!q || !index) return [];
+  try {
+    return index.search(q, MAX_RESULTS);
+  } catch {
+    return [];
+  }
+}
+
+export function PlaceField({ id, label, state, index, placesStatus, onSelect, onInteract, labelAction }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
@@ -39,34 +71,35 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
   const [geo, setGeo] = useState<Geo>({ status: 'idle' });
 
   const selectedLabel = state.status === 'ok' ? state.endpoint.label : '';
-  const results = useMemo<Place[]>(() => {
-    const q = query.trim();
-    if (!q || !index) return [];
-    try {
-      return index.search(q, MAX_RESULTS);
-    } catch {
-      return [];
-    }
-  }, [query, index]);
+  const results = useMemo<Place[]>(() => searchIndex(index, query), [query, index]);
 
   const q = query.trim();
+  const typed = q !== '' && q !== selectedLabel;
   // «Миний байршил» leads the list until the person starts typing a name.
-  const showGeo = q === '' || q === selectedLabel;
-  const firstPlace = showGeo ? 1 : 0;
+  const showGeo = !typed;
   const options: Option[] = useMemo(() => {
     const places = results.map((place) => ({ kind: 'place' as const, place }));
     return showGeo ? [{ kind: 'geo' as const }, ...places] : places;
   }, [results, showGeo]);
-  const expanded = open && editing && options.length > 0;
+  const firstPlace = showGeo ? 1 : 0;
 
-  const noMatch = editing && q !== '' && q !== selectedLabel && placesStatus === 'ready' && results.length === 0;
+  // Written rows inside the list (never selectable).
+  let info: string[] = [];
+  if (typed && placesStatus === 'loading') info = [PLACES_LOADING];
+  else if (typed && placesStatus === 'error') info = [PLACES_ERROR];
+  else if (typed && results.length === 0) info = [noMatches(q), noMatchHint(q)];
+  else if (!typed && results.length === 0) info = ['Эсвэл газрын нэрээ бичнэ үү.'];
+  const noMatch = typed && placesStatus === 'ready' && results.length === 0;
 
-  // Tell screen reader users when nothing matches, after typing pauses.
+  const expanded = open && editing;
+
+  // Screen readers: how many places matched, or that none did, once typing pauses.
   useEffect(() => {
-    if (!noMatch) return;
-    const t = setTimeout(() => announce(noMatches(q)), 700);
+    if (!editing || !typed || placesStatus !== 'ready') return;
+    const n = results.length;
+    const t = setTimeout(() => announce(n > 0 ? matchesFound(n) : `${noMatches(q)} ${noMatchHint(q)}`), n > 0 ? COUNT_PAUSE_MS : NO_MATCH_PAUSE_MS);
     return () => clearTimeout(t);
-  }, [noMatch, q]);
+  }, [editing, typed, placesStatus, results, q]);
 
   const listId = `${id}-list`;
   const noteId = `${id}-note`;
@@ -94,15 +127,16 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const { latitude: lat, longitude: lon } = pos.coords;
-        if (!inMongoliaBBox({ lat, lon })) {
+        if (!isInsideMongolia(lat, lon)) {
           setGeo({ status: 'error', kind: 'outside' });
           announce(GEO_ERROR.outside);
           return;
         }
         setGeo({ status: 'idle' });
-        const near = index?.nearest({ lat, lon }, 30000);
+        const at = index?.locate?.({ lat, lon }, 30000);
+        const nearby = at ? (at.inside ? at.place.name : nearLabel(at.place.name)) : '';
         setEditing(false);
-        onSelect(pointRef(lat, lon), { nearby: near ? nearLabel(near.name) : '' });
+        onSelect(pointRef(lat, lon), { nearby });
       },
       (err) => {
         const kind: GeoErrorKind = err.code === 1 ? 'denied' : err.code === 3 ? 'timeout' : 'unavailable';
@@ -113,17 +147,17 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
     );
   };
 
-  const choose = (i: number) => {
-    const opt = options[i];
-    if (!opt) return;
-    if (opt.kind === 'geo') {
-      chooseGeo();
-      return;
-    }
+  const choosePlace = (place: Place) => {
     setGeo({ status: 'idle' });
-    setQuery(opt.place.name);
+    setQuery(place.name);
     finishEditing();
-    onSelect({ kind: 'place', id: opt.place.id });
+    onSelect({ kind: 'place', id: place.id });
+  };
+
+  const choose = (opt: Option | undefined) => {
+    if (!opt) return;
+    if (opt.kind === 'geo') chooseGeo();
+    else choosePlace(opt.place);
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -131,7 +165,11 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
     switch (e.key) {
       case 'ArrowDown':
         e.preventDefault();
-        if (n === 0) break;
+        setEditing(true);
+        if (n === 0) {
+          setOpen(true);
+          break;
+        }
         if (!open) {
           setOpen(true);
           setActive(results.length ? firstPlace : 0);
@@ -139,21 +177,31 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
         break;
       case 'ArrowUp':
         e.preventDefault();
-        if (n === 0) break;
+        setEditing(true);
+        if (n === 0) {
+          setOpen(true);
+          break;
+        }
         if (!open) {
           setOpen(true);
           setActive(n - 1);
         } else setActive((a) => (a <= 0 ? n - 1 : a - 1));
         break;
-      case 'Enter':
-        if (expanded && active >= 0) {
+      case 'Enter': {
+        if (expanded && active >= 0 && options[active]) {
           e.preventDefault();
-          choose(active);
-        } else if (results.length > 0 && q !== selectedLabel) {
+          choose(options[active]);
+          break;
+        }
+        // Search what is in the field now, not the last render's results (fast typing).
+        const value = (e.currentTarget as HTMLInputElement).value.trim();
+        if (value && value !== selectedLabel) {
           e.preventDefault();
-          choose(firstPlace);
+          const now = searchIndex(index, value);
+          if (now.length > 0) choosePlace(now[0]);
         }
         break;
+      }
       case 'Escape':
         if (open) {
           e.preventDefault();
@@ -179,18 +227,21 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
   let note: { text: string; tone: 'meta' | 'error' } | null = null;
   if (geo.status === 'locating') note = { text: LOCATING, tone: 'meta' };
   else if (geo.status === 'error') note = { text: GEO_ERROR[geo.kind], tone: 'error' };
-  else if (noMatch) note = { text: noMatches(q), tone: 'error' };
-  else if (editing && placesStatus === 'loading' && q) note = { text: 'Газрын нэрсийг ачаалж байна.', tone: 'meta' };
-  else if (placesStatus === 'error' && (editing || state.status === 'pending')) note = { text: PLACES_ERROR, tone: 'error' };
+  else if (!editing && state.status === 'pending') note = { text: PLACES_LOADING, tone: 'meta' };
   else if (!editing && state.status === 'unknown') note = { text: UNKNOWN_PLACE, tone: 'error' };
-  else if (!editing && state.status === 'ok' && state.endpoint.sublabel) note = { text: state.endpoint.sublabel, tone: 'meta' };
-
+  else if (!editing && state.status === 'outside') note = { text: OUTSIDE_POINT, tone: 'error' };
+  else if (!editing && state.status === 'ok' && state.endpoint.sublabel) {
+    note = { text: state.endpoint.sublabel, tone: 'meta' };
+  }
 
   return (
     <div class="field place">
-      <label class="label" for={`${id}-input`}>
-        {label}
-      </label>
+      <div class="field__head">
+        <label class="label" for={`${id}-input`}>
+          {label}
+        </label>
+        {labelAction}
+      </div>
       <div class="combo">
         <input
           ref={input}
@@ -214,12 +265,19 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
             onInteract();
             setEditing(true);
             setQuery(selectedLabel);
+            // Select the chosen name so typing replaces it, unless typing has
+            // already begun (a busy phone can run this frame late).
             const el = e.currentTarget;
-            requestAnimationFrame(() => el.select());
+            const at = selectedLabel;
+            requestAnimationFrame(() => {
+              if (el.value === at && document.activeElement === el) el.select();
+            });
             setOpen(true);
           }}
           onBlur={finishEditing}
           onInput={(e) => {
+            // Typing after a choice (focus stayed in the field) starts a new search.
+            setEditing(true);
             setQuery(e.currentTarget.value);
             setOpen(true);
             setActive(-1);
@@ -242,12 +300,15 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
               aria-selected={i === active}
               class={`combo__opt${i === active ? ' is-active' : ''}${opt.kind === 'geo' ? ' combo__opt--geo' : ''}`}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => choose(i)}
+              onMouseMove={() => {
+                if (active !== i) setActive(i);
+              }}
+              onClick={() => choose(opt)}
             >
               {opt.kind === 'geo' ? (
                 <>
-                  <span class="combo__name">Миний байршил</span>
-                  <span class="combo__sub">Утасны байршлыг ашиглах</span>
+                  <span class="combo__name">{MY_POSITION}</span>
+                  <span class="combo__sub">Одоогийн байршлаа ашиглах</span>
                 </>
               ) : (
                 <>
@@ -257,9 +318,24 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
               )}
             </li>
           ))}
+          {info.length > 0 && (
+            <li
+              role="option"
+              aria-disabled="true"
+              aria-selected="false"
+              class={`combo__info${noMatch ? ' combo__info--none' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              {info.map((line, i) => (
+                <span key={i} class={i === 0 ? 'combo__info-main' : 'combo__info-sub'}>
+                  {line}
+                </span>
+              ))}
+            </li>
+          )}
         </ul>
       </div>
-      <p id={noteId} class={`field__note${note?.tone === 'error' ? ' is-error' : ''}`}>
+      <p id={noteId} class={`field__note${note?.tone === 'error' ? ' is-error' : ''}`} hidden={!note}>
         {note?.text ?? ''}
       </p>
     </div>

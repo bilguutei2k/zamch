@@ -112,6 +112,39 @@ export class SnapIndex {
     }
   }
 
+  /**
+   * Calls visit(e) once for every edge listed in a grid cell that overlaps the
+   * box (coordinate units, inclusive). That is a superset of the edges whose
+   * geometry meets the box: a segment is listed in every cell its bounding box
+   * touches, so the caller tests the exact geometry.
+   */
+  candidates(minLatU: number, minLonU: number, maxLatU: number, maxLonU: number, visit: (e: number) => void): void {
+    const { cellU, cols, rows, cellStart, cellEdges, seen } = this;
+    if (this.net.edgeCount === 0 || !(minLatU <= maxLatU) || !(minLonU <= maxLonU)) return;
+    const x0 = Math.max(0, Math.floor((minLonU - this.minLon) / cellU));
+    const x1 = Math.min(cols - 1, Math.floor((maxLonU - this.minLon) / cellU));
+    const y0 = Math.max(0, Math.floor((minLatU - this.minLat) / cellU));
+    const y1 = Math.min(rows - 1, Math.floor((maxLatU - this.minLat) / cellU));
+    if (x0 > x1 || y0 > y1) return;
+    const stamp = this.nextStamp();
+    for (let y = y0; y <= y1; y++) {
+      for (let k = cellStart[y * cols + x0], end = cellStart[y * cols + x1 + 1]; k < end; k++) {
+        const e = cellEdges[k];
+        if (seen[e] === stamp) continue;
+        seen[e] = stamp;
+        visit(e);
+      }
+    }
+  }
+
+  private nextStamp(): number {
+    if (++this.stamp === 0xffffffff) {
+      this.seen.fill(0);
+      this.stamp = 1;
+    }
+    return this.stamp;
+  }
+
   /** Nearest point on any edge within maxM metres, or null. */
   nearest(lat: number, lon: number, maxM: number): Snap | null {
     const net = this.net;
@@ -127,11 +160,7 @@ export class SnapIndex {
     const cx = Math.floor((lon * scale - this.minLon) / cellU);
     const cy = Math.floor((lat * scale - this.minLat) / cellU);
 
-    if (++this.stamp === 0xffffffff) {
-      this.seen.fill(0);
-      this.stamp = 1;
-    }
-    const stamp = this.stamp;
+    const stamp = this.nextStamp();
     const seen = this.seen;
     let bestD2 = Infinity;
     let bestEdge = -1;

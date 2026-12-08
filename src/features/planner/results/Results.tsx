@@ -1,22 +1,26 @@
 /**
- * The plan, top to bottom as in docs/DESIGN.md: summary, trip strip, when to
- * leave, timeline, profile, fuel, share, and the notes on how it is computed.
+ * The plan below the map, top to bottom as in docs/DESIGN.md: trip strip,
+ * when to leave, timeline, profile, fuel, share, and the notes on how it is
+ * computed. The summary (Summary.tsx) is placed by the planner page above the
+ * map, so phones see the answer first.
+ * The forecast coverage, the trip's stops and the fuel groups are worked out
+ * once here, so every section tells the same story with the same numbers.
  */
 
 import type { AlongItem, FuelStation, Place, Route, TripPlan } from '../../../contracts';
 import { ABOUT_HASH } from '../../../app/router';
-import { formatWhen } from '../../../lib/format';
 import { nowS } from '../../../lib/time';
 import type { PlannerController, PlannerState } from '../controller';
 import { planHash } from '../url';
 import { Departures } from './Departures';
 import { Fuel } from './Fuel';
-import { shareText } from './logic';
+import { coverage, fuelGroups, shareText, timelineRows, tripStops } from './logic';
 import { Profile } from './Profile';
 import { Share } from './Share';
-import { Summary } from './Summary';
 import { Timeline } from './Timeline';
 import { TripStrip } from './TripStrip';
+import { lowerFirst, whenText } from './when';
+import './results.css';
 
 interface Props {
   state: PlannerState;
@@ -27,7 +31,7 @@ interface Props {
 }
 
 export const TIMES_HONESTY =
-  'Замд явах хугацааг замын ангилал, хучилтаас хамааруулан ойролцоогоор тооцсон. Цас, мөстөлт, замын эвдрэл хугацааг уртасгана.';
+  'Замд явах хугацааг замын ангилал, хучилтаас хамааруулан ойролцоогоор тооцоолсон. Энэ нь зогсолтгүй явах хугацаа. Цас, мөстөлт, замын эвдрэл хугацааг уртасгана.';
 export const FORECAST_HONESTY =
   'Урьдчилсан мэдээ нь загварын тооцоо. Цаг уур, орчны шинжилгээний газрын албан ёсны сэрэмжлүүлгийг орлохгүй.';
 
@@ -41,30 +45,29 @@ export function Results({ state, route, plan, c, onDeparture }: Props) {
   const from = state.from.status === 'ok' ? state.from.endpoint : null;
   const to = state.to.status === 'ok' ? state.to.endpoint : null;
   const forecastOk = state.forecast.status === 'ok';
+  const forecast = state.forecast.status === 'ok' ? state.forecast.forecast : null;
   const url = shareUrl(state);
   const title = `${from?.label ?? ''} — ${to?.label ?? ''}`;
 
+  const cov = coverage(plan, route.route, forecast);
+  const stops = tripStops(plan);
+  const groups = fuelGroups(route.fuel, stops, route.route, c.places()?.all ?? null);
+  const rows = timelineRows({ plan, stops, groups, fuel: route.fuel, route: route.route, coverage: cov });
+
   return (
     <div class="results">
-      <Summary
-        plan={plan}
-        route={route.route}
-        forecast={state.forecast}
-        destinationAimag={to?.aimag}
-        now={now}
-        onRetryForecast={() => c.retryForecast()}
-      />
-      <TripStrip plan={plan} route={route.route} forecastOk={forecastOk} />
+      <TripStrip plan={plan} route={route.route} forecastOk={forecastOk} now={now} />
       <Departures
         ranking={state.ranking}
         forecast={state.forecast}
         departure={state.departure}
+        durationS={plan.durationS}
         now={now}
         onPick={onDeparture}
       />
-      <Timeline plan={plan} forecastOk={forecastOk} now={now} />
-      <Profile forecast={state.forecast} route={route.route} plan={plan} />
-      <Fuel plan={plan} fuel={route.fuel} index={c.places()} />
+      <Timeline rows={rows} forecast={state.forecast.status} coverage={cov} now={now} />
+      <Profile forecast={state.forecast} route={route.route} plan={plan} now={now} />
+      <Fuel plan={plan} groups={groups} />
       <Share
         url={url}
         title={`${title} · Замч`}
@@ -74,6 +77,7 @@ export function Results({ state, route, plan, c, onDeparture }: Props) {
           plan,
           distanceM: route.route.distanceM,
           forecastLoaded: forecastOk,
+          coverage: cov,
           // The share sheet carries the link separately.
           url: '',
         })}
@@ -82,9 +86,10 @@ export function Results({ state, route, plan, c, onDeparture }: Props) {
         <h2 id="notes-h">Тооцооны тухай</h2>
         <p>{TIMES_HONESTY}</p>
         <p>{FORECAST_HONESTY}</p>
-        {state.forecast.status === 'ok' && (
+        {forecast && (
           <p class="meta">
-            Урьдчилсан мэдээ: Open-Meteo. Татсан: {formatWhen(state.forecast.forecast.fetchedAt, now)}.
+            Урьдчилсан мэдээ: Open-Meteo. Татсан: {lowerFirst(whenText(forecast.fetchedAt, now))}. Хамрах хугацаа:{' '}
+            {lowerFirst(whenText(cov.until ?? forecast.horizon, now))} хүртэл.
           </p>
         )}
         <p>

@@ -36,7 +36,31 @@ export interface PlanTripInput {
   endLabel: string;
 }
 
-export function planTrip(input: PlanTripInput): TripPlan {
+/** Where and when an extreme value of the trip occurs. */
+export interface TripExtreme {
+  value: number;
+  distM: number;
+  /** Unix seconds. */
+  time: number;
+}
+
+/**
+ * The plan with the place and time of its extremes. coldest.value is
+ * minTemp and windiest.value is maxGust: one source for «the coldest on the
+ * trip» wherever it is shown (summary, profile, share text).
+ */
+export interface PlannedTrip extends TripPlan {
+  coldest: TripExtreme | null;
+  windiest: TripExtreme | null;
+}
+
+/**
+ * Same-place, same-moment values from the samples and from a stop differ
+ * only by floating-point noise; a stop counts as more extreme beyond this.
+ */
+const EPS = 1e-9;
+
+export function planTrip(input: PlanTripInput): PlannedTrip {
   const { route, departure, speedFactor, forecast } = input;
   const ctx = createTripContext(route, speedFactor, forecast);
   const sun = sunTableFor(ctx, departure, departure);
@@ -60,16 +84,45 @@ export function planTrip(input: PlanTripInput): TripPlan {
     return stop;
   });
 
+  const inv = 1 / speedFactor;
+  const at = (k: number, value: number): TripExtreme => ({
+    value,
+    distM: ctx.samples.dist[k],
+    time: departure + ctx.samples.nomT[k] * inv,
+  });
+  let coldest = totals.minTemp === null ? null : at(totals.minTempK, totals.minTemp);
+  let windiest = totals.maxGust === null ? null : at(totals.maxGustK, totals.maxGust);
+  const spans = buildSpans(ctx, detail, departure);
+
+  // The samples are a few minutes apart; a stop between two of them can fall
+  // on an hour of the forecast and be a fraction of a degree colder (or
+  // windier) than both. Count the stops too, so the plan's extremes and the
+  // span peaks are never milder than a value the timeline shows.
+  for (const s of stops) {
+    const c = s.conditions;
+    if (!c) continue;
+    if (coldest === null || c.temp < coldest.value - EPS) coldest = { value: c.temp, distM: s.distM, time: s.eta };
+    if (windiest === null || c.gust > windiest.value + EPS) windiest = { value: c.gust, distM: s.distM, time: s.eta };
+    for (const sp of spans) {
+      if (sp.peak === undefined || s.distM < sp.fromDistM || s.distM > sp.toDistM) continue;
+      if (!c.hazards.some((h) => h.kind === sp.kind)) continue;
+      if (sp.kind === 'cold' && c.temp < sp.peak) sp.peak = c.temp;
+      else if ((sp.kind === 'wind' || sp.kind === 'blizzard') && c.gust > sp.peak) sp.peak = c.gust;
+    }
+  }
+
   return {
     departure,
     arrival: departure + ctx.durationS,
     durationS: ctx.durationS,
     speedFactor,
     stops,
-    spans: buildSpans(ctx, detail, departure),
+    spans,
     darkS: totals.darkS,
-    minTemp: totals.minTemp,
-    maxGust: totals.maxGust,
+    minTemp: coldest ? coldest.value : null,
+    maxGust: windiest ? windiest.value : null,
+    coldest,
+    windiest,
     coveredByForecast: forecast !== null && totals.covered,
     fuelGap: longestFuelGap(input.fuel, totalM),
   };

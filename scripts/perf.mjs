@@ -5,11 +5,13 @@
  *   npm run build && npx vite preview --port 5190 --strictPort &
  *   node scripts/perf.mjs [--url http://localhost:5190/] [--cpu 6] [--down 1.6] [--up 0.75]
  *                         [--rtt 150] [--map-chunk 'maplibre|engine'] [--runs 1] [--json out.json]
+ *                         [--scenarios planner,first-visit,first-visit-2g]
  *
- * Builds nothing; expects the app at --url. A fresh browser context (empty
- * cache, service worker blocked so it cannot compete for bandwidth) with CPU
- * throttling and a slow network (Chrome DevTools Protocol) loads the planner
- * and reports:
+ * Builds nothing; expects the app at --url. Scenarios:
+ *
+ * planner — a fresh browser context (empty cache, service worker blocked so
+ * it cannot compete for bandwidth) with CPU throttling and a slow network
+ * (Chrome DevTools Protocol) loads the planner and reports:
  *
  *   - first contentful paint;
  *   - when the «Хаанаас» combobox is on screen and enabled, and how long
@@ -25,8 +27,25 @@
  * worker timings are measured at host speed; the table also shows them
  * multiplied by the CPU factor as an estimate for the phone.
  *
- * Exits 1 when FCP > --budget-fcp ms (3000) or the initial JS is over
- * --budget-js KB gzip (80).
+ * first-visit — what a first visit costs someone who opens the planner and
+ * touches nothing: a fresh context with the service worker allowed, until
+ * the worker controls the page and the network has been quiet for 3 s.
+ * Counts every byte received from our origin and from third parties (map
+ * tiles, the forecast API), by the page, its workers and the service worker
+ * (its install included); a page request the service worker answered is
+ * counted once, at the service worker's own request if it made one. The
+ * slow network applies to the page; Chrome does not throttle the service
+ * worker's own requests, so its timing is not meaningful, only its bytes.
+ *
+ * first-visit-2g — the same with a 1500 ms round trip, which Chrome reports
+ * to the page and the service worker as navigator.connection.effectiveType
+ * '2g': the service worker then installs from the HTTP cache only and
+ * downloads nothing for offline use (data saver does the same; Chrome has
+ * no way to emulate data saver).
+ *
+ * Exits 1 when FCP > --budget-fcp ms (3000), the initial JS is over
+ * --budget-js KB gzip (80), or a first visit transfers more than
+ * --budget-first-visit KB (700).
  */
 import { gzipSync } from 'node:zlib';
 import { writeFile } from 'node:fs/promises';
@@ -44,6 +63,8 @@ const { values: args } = parseArgs({
     runs: { type: 'string', default: '1' },
     'budget-fcp': { type: 'string', default: '3000' },
     'budget-js': { type: 'string', default: '80' },
+    'budget-first-visit': { type: 'string', default: '700' },
+    scenarios: { type: 'string', default: 'planner,first-visit,first-visit-2g' },
     json: { type: 'string' },
     headed: { type: 'boolean', default: false },
   },
@@ -60,6 +81,16 @@ const NET = {
 const MAP_CHUNK = new RegExp(args['map-chunk'], 'i');
 const BUDGET_FCP = Number(args['budget-fcp']);
 const BUDGET_JS_KB = Number(args['budget-js']);
+const BUDGET_FIRST_VISIT_KB = Number(args['budget-first-visit']);
+const SCENARIOS = new Set(args.scenarios.split(',').map((x) => x.trim()));
+const PHONE = {
+  viewport: { width: 360, height: 780 },
+  deviceScaleFactor: 2,
+  isMobile: true,
+  hasTouch: true,
+  locale: 'mn-MN',
+  timezoneId: 'Asia/Ulaanbaatar',
+};
 
 /** Fallbacks if data/places.json cannot be read (OSM nodes of the aimag centres). */
 const UB = { lat: 47.9186, lon: 106.9176 };
@@ -207,15 +238,7 @@ async function gzipSizeOf(url) {
 }
 
 async function run(browser, places, runIndex) {
-  const context = await browser.newContext({
-    viewport: { width: 360, height: 780 },
-    deviceScaleFactor: 2,
-    isMobile: true,
-    hasTouch: true,
-    serviceWorkers: 'block',
-    locale: 'mn-MN',
-    timezoneId: 'Asia/Ulaanbaatar',
-  });
+  const context = await browser.newContext({ ...PHONE, serviceWorkers: 'block' });
   await context.addInitScript(instrument);
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
@@ -329,6 +352,121 @@ async function run(browser, places, runIndex) {
   return result;
 }
 
+/**
+ * A first visit with the service worker allowed and no interaction. Returns
+ * bytes by origin and kind, and whether the worker took control.
+ */
+async function firstVisit(browser, conditions = NET) {
+  const context = await browser.newContext({ ...PHONE, serviceWorkers: 'allow' });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.emulateNetworkConditions', conditions);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU });
+
+  const net = { inflight: 0, lastActivity: Date.now() };
+  const pending = [];
+  const items = [];
+  const pageAsked = new Set();
+  context.on('request', (r) => {
+    net.inflight++;
+    net.lastActivity = Date.now();
+    if (!r.serviceWorker()) pageAsked.add(r.url().split('#')[0]);
+  });
+  const settle = (r, failed) => {
+    net.inflight = Math.max(0, net.inflight - 1);
+    net.lastActivity = Date.now();
+    pending.push(
+      (async () => {
+        const res = failed ? null : await r.response().catch(() => null);
+        // Answered by the service worker: its own request (if any) is what crossed the network.
+        if (res?.fromServiceWorker()) return;
+        const sizes = failed ? null : await r.sizes().catch(() => null);
+        const bytes = sizes ? Math.max(0, sizes.responseBodySize) + sizes.responseHeadersSize : 0;
+        items.push({ url: r.url(), type: r.resourceType(), bytes, sw: Boolean(r.serviceWorker()), failed });
+      })(),
+    );
+  };
+  context.on('requestfinished', (r) => settle(r, false));
+  context.on('requestfailed', (r) => settle(r, true));
+  const quiet = async (capMs) => {
+    const deadline = Date.now() + capMs;
+    while (Date.now() < deadline) {
+      if (net.inflight === 0 && Date.now() - net.lastActivity > 3000) return true;
+      await sleep(250);
+    }
+    return false;
+  };
+
+  const result = {};
+  try {
+    await page.goto(`${BASE}#/`, { waitUntil: 'load', timeout: 120_000 });
+    result.controlled = await page
+      .waitForFunction(() => navigator.serviceWorker?.controller?.state === 'activated', null, { timeout: 120_000 })
+      .then(() => true)
+      .catch(() => false);
+    result.quiet = await quiet(60_000);
+    await Promise.all(pending);
+    const origin = new URL(BASE).origin;
+    result.ours = 0;
+    result.thirdParty = 0;
+    result.byKind = {};
+    result.byServiceWorker = 0;
+    for (const r of items) {
+      const own = new URL(r.url).origin === origin;
+      if (own) result.ours += r.bytes;
+      else result.thirdParty += r.bytes;
+      if (r.sw) result.byServiceWorker += r.bytes;
+      const k = `${own ? '' : 'third party: '}${kindOf(r)}`;
+      result.byKind[k] = (result.byKind[k] ?? 0) + r.bytes;
+    }
+    result.total = result.ours + result.thirdParty;
+    // What the service worker fetched that the page never asked for: the
+    // shell files it keeps for offline use.
+    const ahead = items.filter((r) => r.sw && r.bytes > 0 && !pageAsked.has(r.url.split('#')[0]));
+    result.aheadOfUse = ahead.reduce((n, r) => n + r.bytes, 0);
+    result.aheadOfUseFiles = ahead.map((r) => r.url.replace(origin, ''));
+    result.effectiveType = await page.evaluate(() => navigator.connection?.effectiveType ?? null).catch(() => null);
+    result.requests = items.length;
+    result.largest = items
+      .toSorted((a, b) => b.bytes - a.bytes)
+      .slice(0, 8)
+      .map((r) => ({ url: r.url.replace(origin, ''), bytes: r.bytes, sw: r.sw }));
+  } catch (err) {
+    result.error = err.message.split('\n')[0];
+  } finally {
+    await context.close();
+  }
+  return result;
+}
+
+function printFirstVisit(label, r) {
+  console.log(`\n${label}: opens #/ and touches nothing (service worker allowed)\n`);
+  if (r.error) {
+    console.log(`error: ${r.error}`);
+    return;
+  }
+  const rows = [
+    ['Total transferred', kb(r.total), `budget ${BUDGET_FIRST_VISIT_KB} KB, ${r.requests} requests`],
+    ['  from our origin', kb(r.ours), ''],
+    ['  from third parties', kb(r.thirdParty), 'map tiles, forecast API'],
+    ['  by the service worker itself', kb(r.byServiceWorker), 'install and first-use caching'],
+    ['  for offline use, never asked for', kb(r.aheadOfUse), `${r.aheadOfUseFiles.length} files`],
+  ];
+  const w0 = Math.max(...rows.map((x) => x[0].length));
+  for (const [a, b, c] of rows) console.log(`${a.padEnd(w0)}  ${b.padStart(10)}  ${c}`);
+  if (r.effectiveType) console.log(`navigator.connection.effectiveType: ${r.effectiveType}`);
+  if (r.aheadOfUseFiles.length) console.log(`kept for offline use: ${r.aheadOfUseFiles.join(', ')}`);
+  if (!r.controlled) console.log('the service worker did not take control within 120 s');
+  if (!r.quiet) console.log('the network did not go quiet within 60 s; the total may be incomplete');
+  console.log('\nBy kind:');
+  for (const [k, v] of Object.entries(r.byKind).toSorted((a, b) => b[1] - a[1])) {
+    console.log(`  ${k.padEnd(40)} ${kb(v).padStart(10)}`);
+  }
+  console.log('\nLargest:');
+  for (const x of r.largest) console.log(`  ${kb(x.bytes).padStart(10)}  ${x.url}${x.sw ? '  (service worker)' : ''}`);
+}
+
 function printTable(results) {
   const pick = (k) => median(results.map((r) => r[k]));
   const r0 = results[0];
@@ -384,23 +522,40 @@ async function main() {
     process.exit(2);
   }
   const places = await findPlaces();
-  const browser = await launchChromium({ headless: !args.headed });
   const results = [];
+  const visits = {};
+  const browser = await launchChromium({ headless: !args.headed });
   try {
-    for (let i = 0; i < Math.max(1, Number(args.runs)); i++) results.push(await run(browser, places, i));
+    if (SCENARIOS.has('planner')) {
+      for (let i = 0; i < Math.max(1, Number(args.runs)); i++) results.push(await run(browser, places, i));
+    }
+    if (SCENARIOS.has('first-visit')) visits['first-visit'] = await firstVisit(browser);
+    if (SCENARIOS.has('first-visit-2g')) visits['first-visit-2g'] = await firstVisit(browser, { ...NET, latency: 1500 });
   } finally {
     await browser.close();
   }
-  printTable(results);
-  if (args.json) await writeFile(args.json, `${JSON.stringify(results, null, 2)}\n`);
+  if (results.length) printTable(results);
+  if (visits['first-visit']) printFirstVisit('First visit', visits['first-visit']);
+  if (visits['first-visit-2g']) {
+    printFirstVisit('First visit on 2G (1500 ms round trip; install from the HTTP cache only)', visits['first-visit-2g']);
+  }
+  if (args.json) await writeFile(args.json, `${JSON.stringify({ planner: results, ...visits }, null, 2)}\n`);
 
   const failures = [];
-  const fcp = median(results.map((r) => r.fcp));
-  const js = median(results.map((r) => r.initialJsGzip));
-  if (fcp === null) failures.push('no first contentful paint recorded');
-  else if (fcp > BUDGET_FCP) failures.push(`FCP ${Math.round(fcp)} ms > ${BUDGET_FCP} ms`);
-  if (js === null) failures.push('initial JS size unknown');
-  else if (js / 1024 > BUDGET_JS_KB) failures.push(`initial JS ${kb(js)} gzip > ${BUDGET_JS_KB} KB`);
+  if (results.length) {
+    const fcp = median(results.map((r) => r.fcp));
+    const js = median(results.map((r) => r.initialJsGzip));
+    if (fcp === null) failures.push('no first contentful paint recorded');
+    else if (fcp > BUDGET_FCP) failures.push(`FCP ${Math.round(fcp)} ms > ${BUDGET_FCP} ms`);
+    if (js === null) failures.push('initial JS size unknown');
+    else if (js / 1024 > BUDGET_JS_KB) failures.push(`initial JS ${kb(js)} gzip > ${BUDGET_JS_KB} KB`);
+  }
+  for (const [name, v] of Object.entries(visits)) {
+    if (v.error || typeof v.total !== 'number') failures.push(`${name}: ${v.error ?? 'no result'}`);
+    else if (v.total / 1024 > BUDGET_FIRST_VISIT_KB) {
+      failures.push(`${name}: ${kb(v.total)} transferred > ${BUDGET_FIRST_VISIT_KB} KB`);
+    }
+  }
   if (failures.length) {
     console.log(`\nOVER BUDGET: ${failures.join('; ')}`);
     process.exit(1);

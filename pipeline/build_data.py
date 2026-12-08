@@ -6,6 +6,7 @@ Outputs (docs/ARCHITECTURE.md, "Data files"):
   public/data/places.json    PlacesFile
   public/data/fuel.json      FuelFile
   public/data/meta.json      DataMeta
+  public/data/outline.json   OutlineFile (country, aimags, large lakes, trunk/primary roads)
 
 Also writes pipeline/.cache/build_stats.json and pipeline/.cache/graph_check.npz
 (full-resolution geometry per written edge) for pipeline/validate.py.
@@ -32,6 +33,7 @@ sys.path.insert(0, str(HERE))
 
 from zamch_data import graphbin  # noqa: E402
 from zamch_data.admin import AdminIndex  # noqa: E402
+from zamch_data.builtup import FLAG_BUILTUP, FLAG_UB, build_builtup  # noqa: E402
 from zamch_data.download import GEOFABRIK_URL, ensure_pbf  # noqa: E402
 from zamch_data.fuel import build_stations  # noqa: E402
 from zamch_data.geom import GridIndex, RasterMask  # noqa: E402
@@ -39,16 +41,22 @@ from zamch_data.graph import (  # noqa: E402
     build_final_graph,
     connected_components,
     describe_components,
+    edge_midpoints,
     gather_ranges,
     split_at_junctions,
     subset_ways,
 )
 from zamch_data.osm_read import read_osm  # noqa: E402
+from zamch_data.outline import BUDGET_BYTES as OUTLINE_BUDGET  # noqa: E402
+from zamch_data.outline import LOOSEN_FACTOR as OUTLINE_LOOSEN  # noqa: E402
+from zamch_data.outline import build_outline, lake_features  # noqa: E402
 from zamch_data.places import (  # noqa: E402
+    area_km2,
     assign_admin,
     collect_candidates,
     dedupe,
     finish_capital,
+    lake_name,
     refine_kinds,
     snap,
     sort_key,
@@ -66,7 +74,7 @@ CACHE = HERE / ".cache"
 ROAD_BUFFER_DEG = 0.005
 # Settlement radii for the tight simplification tolerance (metres).
 SETTLEMENT_RADIUS_M = {"aimag": 5000.0, "town": 3000.0, "village": 1500.0, "district": 1500.0}
-BUDGET = {"graph": 3_000_000, "places": 400_000, "fuel": 120_000}
+BUDGET = {"graph": 3_000_000, "places": 400_000, "fuel": 120_000, "outline": OUTLINE_BUDGET}
 # Leave room under the 3.0 MB budget; when OSM grows past this the rural tolerances loosen.
 TARGET_GRAPH_BYTES = 2_950_000
 MAX_LOOSEN_STEPS = 4
@@ -153,11 +161,13 @@ def main(argv: list[str] | None = None) -> int:
     admin = AdminIndex(osm.admin, osm.admin_members, osm.member_locations)
     stats["admin_levels"] = admin.level_report
     log(f"  admin: {len(admin.aimags)} level-4 units, {len(admin.soums)} level-6 units")
+    builtup = build_builtup(osm.features, osm.landuse, admin)
+    log(f"  built-up: {len(builtup.areas)} areas ({len(osm.landuse)} landuse polygons)")
 
     # ---------- places (before the graph: settlements steer simplification) ----------
     drops: collections.Counter = collections.Counter()
     place_report: dict = {}
-    cands = collect_candidates(osm.features, admin.country, drops)
+    cands = collect_candidates(osm.features, admin.country, drops, place_report)
     assign_admin(cands, admin)
     districts = ub_districts(admin, [c for c in cands if c.family == "settlement"])
     assign_admin(districts, admin)
@@ -180,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     raw = split_at_junctions(ways)
     labels = connected_components(raw.n_nodes, raw.edge_a, raw.edge_b)
     comps, comp_summary = describe_components(raw, labels)
+    mid_lon, mid_lat = edge_midpoints(raw)
+    area_flags = builtup.flags(mid_lon, mid_lat)
     t = lap("split_components", t)
     log(f"  raw graph: {raw.n_nodes} nodes, {raw.n_edges} edges, {comp_summary['components']} components; main {comp_summary['main_nodes']} nodes, {comp_summary['main_km']:.0f} of {comp_summary['total_km']:.0f} km")
 
@@ -192,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
             rural = _maj if road_class <= MAJOR_CLASS_MAX else _min
             return np.where(mask.lookup(lon, lat), args.tol_town, rural)
 
-        g = build_final_graph(raw, labels == 0, tolerance, merge=not args.no_merge, progress=lambda m: log("  " + m))
+        g = build_final_graph(raw, labels == 0, tolerance, merge=not args.no_merge, progress=lambda m: log("  " + m), area_flags=area_flags)
         data = graphbin.encode(g)
         gz = graphbin.gzip_bytes(data)
         attempts.append({"tol_town_m": args.tol_town, "tol_major_m": tol_major, "tol_minor_m": tol_minor, "gz_bytes": len(gz)})
@@ -272,12 +284,25 @@ def main(argv: list[str] | None = None) -> int:
     stats["fuel"] = fuel_report
     t = lap("places_fuel_output", t)
 
+    # ---------- outline ----------
+    lakes = lake_features(osm.features, admin, lake_name, area_km2)
+    for step in range(MAX_LOOSEN_STEPS + 1):
+        outline, outline_report = build_outline(admin, lakes, g, scale=OUTLINE_LOOSEN**step)
+        outline_bytes = dump_json(outline)
+        if len(outline_bytes) <= OUTLINE_BUDGET or step == MAX_LOOSEN_STEPS:
+            break
+        log(f"  outline.json {len(outline_bytes):,} bytes is over budget: loosening tolerances x{OUTLINE_LOOSEN}")
+    stats["outline"] = outline_report
+    t = lap("outline", t)
+    log(f"  outline: {len(outline['aimags'])} aimags, {len(outline['lakes'])} lakes, {len(outline['roads'])} road strokes, {len(outline_bytes):,} bytes")
+
     # ---------- write ----------
     out = args.out
     files = {
         "graph": ("graph.bin.gz", gz),
         "places": ("places.json", places_bytes),
         "fuel": ("fuel.json", fuel_bytes),
+        "outline": ("outline.json", outline_bytes),
     }
     for _, (fname, payload) in files.items():
         write_atomic(out / fname, payload)
@@ -326,9 +351,17 @@ def main(argv: list[str] | None = None) -> int:
             "unpaved_km": round(float(g.edge_len[(g.edge_flags & 3) == 2].sum()) / 1000, 1),
             "unknown_km": round(float(g.edge_len[(g.edge_flags & 3) == 0].sum()) / 1000, 1),
             "oneway_edges": int(((g.edge_flags & 12) != 0).sum()),
+            "builtup_km": round(float(g.edge_len[(g.edge_flags & FLAG_BUILTUP) != 0].sum()) / 1000, 1),
+            "ub_km": round(float(g.edge_len[(g.edge_flags & FLAG_UB) != 0].sum()) / 1000, 1),
+            "builtup_edges": int(((g.edge_flags & FLAG_BUILTUP) != 0).sum()),
+            "ub_edges": int(((g.edge_flags & FLAG_UB) != 0).sum()),
+        },
+        "builtup_km_by_class": {
+            str(k): round(float(g.edge_len[(g.edge_class == k) & ((g.edge_flags & FLAG_BUILTUP) != 0)].sum()) / 1000, 1) for k in range(11)
         },
         "class_km": {str(k): round(float(g.edge_len[g.edge_class == k].sum()) / 1000, 1) for k in range(11)},
     }
+    stats["builtup"] = builtup.report
     stats["sizes"] = {key: {"bytes": len(payload), "budget": BUDGET[key]} for key, (_, payload) in files.items()}
     timings["total"] = round(time.time() - t_start, 2)
     stats["timings_s"] = timings

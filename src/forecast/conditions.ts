@@ -2,9 +2,10 @@
  * Weather at a point of the route and a moment, from the forecast.
  *
  * - Place: the forecast sample point nearest in distance along the route.
- *   Sample points are ~30 km apart and each one is a model grid cell with its
- *   own elevation, so blending two cells would mix a valley and a pass; the
- *   nearest one is the honest answer.
+ *   Sample points are about 50 km apart (further on very long routes, see
+ *   samplePoints) and each is the model's forecast for that place and its
+ *   own elevation, so blending two of them would mix a valley and a pass and
+ *   show numbers no forecast gave; the nearest one is the honest answer.
  * - Time: linear between hourly values for instantaneous fields (temperature,
  *   wind, gusts, visibility, snow depth); the short way round for wind
  *   direction; hourly sums (snowfall, precipitation) and the weather code

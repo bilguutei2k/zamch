@@ -4,11 +4,14 @@ import {
   describeSpan,
   formatCoord,
   formatDate,
+  formatDateLong,
   formatDay,
+  formatDayOption,
   formatDistance,
   formatDuration,
   formatElevation,
   formatInt,
+  formatIsoDate,
   formatKm,
   formatKmRange,
   formatMB,
@@ -17,6 +20,7 @@ import {
   formatTime,
   formatVisibility,
   formatWhen,
+  formatWhenInline,
   formatWind,
   hazardName,
   hazardNameLower,
@@ -97,6 +101,22 @@ describe('time', () => {
     expect(formatWhen(fromLocal(2026, 12, 7, 7, 40), now)).toBe('Маргааш 07:40');
   });
 
+  it('labels departure days: today and tomorrow by name, then the date', () => {
+    const now = fromLocal(2026, 12, 7, 14, 10);
+    expect(formatDayOption(fromLocal(2026, 12, 7, 0, 0), now)).toBe('Өнөөдөр, 12-р сарын 7, Даваа');
+    expect(formatDayOption(fromLocal(2026, 12, 8, 0, 0), now)).toBe('Маргааш, 12-р сарын 8, Мягмар');
+    expect(formatDayOption(fromLocal(2026, 12, 9, 0, 0), now)).toBe('12-р сарын 9, Лхагва');
+    expect(formatWhenInline(fromLocal(2026, 12, 7, 5, 48), now)).toBe('өнөөдөр 05:48');
+    expect(formatWhenInline(fromLocal(2026, 12, 10, 5, 48), now)).toBe('12-р сарын 10, Пүрэв 05:48');
+  });
+
+  it('writes data dates with the year, in Ulaanbaatar time', () => {
+    expect(formatDateLong(fromLocal(2026, 12, 5, 12))).toBe('2026 оны 12-р сарын 5');
+    // 21:22 UTC on the 5th is 05:22 on the 6th in Ulaanbaatar.
+    expect(formatIsoDate('2026-12-05T21:22:02Z')).toBe('2026 оны 12-р сарын 6');
+    expect(formatIsoDate('not a date')).toBeNull();
+  });
+
   it('notes the western time zone only for Баян-Өлгий, Ховд, Увс', () => {
     const arr = fromLocal(2026, 12, 7, 17, 40);
     expect(westernTimeNote(arr, 'Ховд')).toBe('Ховдын цагаар 16:40');
@@ -163,7 +183,7 @@ describe('hazards', () => {
   it('uses the glossary words', () => {
     expect(hazardName('blizzard')).toBe('Цасан шуурга');
     expect(hazardName('wind')).toBe('Хүчтэй салхи');
-    expect(hazardName('snow')).toBe('Цас орно');
+    expect(hazardName('snow')).toBe('Цас');
     expect(hazardName('cold')).toBe('Хэт хүйтэн');
     expect(hazardName('dark')).toBe('Харанхуй');
     expect(hazardName('visibility')).toBe('Үзэгдэх орчин муу');
@@ -211,8 +231,11 @@ describe('place subtitles', () => {
     );
     expect(placeSubtitle(place({ name: 'Улаанбаатар', kind: 'capital', aimag: 'Улаанбаатар' }))).toBe('Нийслэл');
     expect(placeSubtitle(place({ name: 'Хөвсгөл', kind: 'lake', aimag: 'Хөвсгөл' }))).toBe('Нуур, Хөвсгөл аймаг');
+    expect(placeSubtitle(place({ name: 'Тахилтын даваа', kind: 'pass', soum: 'Борнуур', aimag: 'Төв' }))).toBe(
+      'Борнуур сум, Төв аймаг',
+    );
     expect(placeSubtitle(place({ name: 'Солонгот', kind: 'pass', soum: 'Тариат', aimag: 'Архангай' }))).toBe(
-      'Даваа, Тариат сум, Архангай аймаг',
+      'Уулын даваа, Тариат сум, Архангай аймаг',
     );
     expect(placeSubtitle(place({ name: 'Х', kind: 'town' }))).toBe('');
   });

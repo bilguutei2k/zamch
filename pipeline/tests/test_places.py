@@ -45,6 +45,19 @@ class PlacesTest(unittest.TestCase):
         town = next(c for c in out if c.kind == "town")
         self.assertIn("Галуутын төв", town.alt)
 
+    def test_dedupe_area_centre_in_same_soum(self):
+        # Түнэл, Хөвсгөл: the place polygon's centre is 6.4 km from the village node.
+        node = cand("Түнэл", "town", 49.86156, 100.62668, source=0)
+        area = cand("Түнэл", "town", 49.82878, 100.69958, source=2)
+        other_soum = cand("Түнэл", "town", 49.80, 100.70, source=2)
+        for c in (node, area):
+            c.aimag, c.soum = "Хөвсгөл", "Түнэл"
+        other_soum.aimag, other_soum.soum = "Хөвсгөл", "Тариалан"
+        report = {}
+        out = dedupe([area, node, other_soum], report)
+        self.assertEqual(report["deduplicated"], 1)
+        self.assertEqual({(c.source, c.soum) for c in out}, {(0, "Түнэл"), (2, "Тариалан")})
+
     def test_collect_filters_country_and_names(self):
         country = Polygon([(100, 40), (110, 40), (110, 50), (100, 50)])
         lake_poly = Polygon([(101, 45), (101.03, 45), (101.03, 45.03), (101, 45.03)])  # ~7 km²

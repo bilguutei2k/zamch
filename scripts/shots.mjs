@@ -6,12 +6,15 @@
  *   npx vite preview --port 5190 --strictPort     # in another terminal
  *   node scripts/shots.mjs [--url http://localhost:5190/] [--out shots/]
  *                          [--only home,plan-ub-moron] [--device phone|desktop]
- *                          [--theme light|dark] [--jobs 1]
+ *                          [--theme light|dark] [--jobs 1] [--list]
  *
  * Builds nothing and starts no server: it expects the app at --url (default
- * http://localhost:5190/). Each state is reached through the URL hash; network
- * conditions (failures, offline, a slow download) are simulated with
- * context.route() / setOffline(), never by faking app data.
+ * http://localhost:5190/). Each state is reached through the URL hash or the
+ * way a person gets there (typing, the theme menu); network conditions
+ * (failures, offline, a slow or stalled download, a rate limit) are
+ * simulated with context.route() / setOffline(), and the passing of time
+ * with the page clock, never by faking app data. Elements are found by role
+ * and accessible name, so the layout can change without breaking the script.
  *
  * Devices: phone 360×780 @2x (touch, mobile) and desktop 1440×900, each in
  * light and dark (prefers-color-scheme). Phone shots come as viewport and
@@ -35,6 +38,7 @@ const { values: args } = parseArgs({
     // software at once slow each other down and make captures flaky.
     jobs: { type: 'string', default: '1' },
     headed: { type: 'boolean', default: false },
+    list: { type: 'boolean', default: false },
   },
 });
 
@@ -43,8 +47,18 @@ const OUT = path.resolve(args.out);
 
 /** Улаанбаатар (Сүхбаатарын талбай), as given in the brief. */
 const UB = { lat: 47.9186, lon: 106.9176 };
-/** Мөрөн (aimag centre, OSM node 1984004255), used only if data/places.json cannot be read. */
-const MORON_FALLBACK = { lat: 49.62848, lon: 100.17456 };
+/**
+ * Places the plans go to, looked up by name (and kind) in the app's own
+ * data/places.json so a plan uses the place the app knows. The coordinates
+ * (their OSM nodes) are used only if that file cannot be read.
+ */
+const PLACES = {
+  moron: { name: 'Мөрөн', kind: 'aimag', fallback: { lat: 49.62848, lon: 100.17456 } },
+  olgii: { name: 'Өлгий', kind: 'aimag', fallback: { lat: 48.96816, lon: 89.9621 } },
+  // Two quarters of Улаанбаатар, about 8 km apart across the city centre.
+  khoroolol1: { name: '1-р хороолол', kind: 'district', fallback: { lat: 47.91444, lon: 106.84248 } },
+  zaisan: { name: 'Зайсан', kind: 'district', fallback: { lat: 47.88302, lon: 106.91262 } },
+};
 
 const DEVICES = {
   phone: { viewport: { width: 360, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
@@ -62,7 +76,8 @@ const MAX_CAPTURE_PX = 10_000;
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-const coord = (p) => `${p.lat},${p.lon}`;
+const coord = (p) => (p.id ? p.id : `${p.lat},${p.lon}`);
+const planOf = (a, b) => `#/?a=${coord(a)}&b=${coord(b)}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const TRANSLIT = {
@@ -90,20 +105,32 @@ async function serverReachable() {
   }
 }
 
-/** Мөрөн from the app's own places file, so the plan uses the same point the app knows. */
-async function findMoron(log) {
+/**
+ * Every place in PLACES from the app's own places file. Aimag centres are
+ * used by coordinates (as the original plans were); quarters of the city by
+ * their id, the way a person picks them from the suggestions.
+ */
+async function findPlaces(log) {
+  let list = null;
   try {
     const res = await fetch(new URL('data/places.json', BASE));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const file = await res.json();
-    const hit =
-      file.places.find((p) => p.name === 'Мөрөн' && p.kind === 'aimag') ?? file.places.find((p) => p.name === 'Мөрөн');
-    if (hit) return { lat: hit.lat, lon: hit.lon };
-    log('Мөрөн not found in data/places.json; using its known coordinates');
+    list = (await res.json()).places;
   } catch (err) {
-    log(`data/places.json unavailable (${err.message}); using Мөрөн's known coordinates`);
+    log(`data/places.json unavailable (${err.message}); using known coordinates`);
   }
-  return MORON_FALLBACK;
+  const out = {};
+  for (const [key, want] of Object.entries(PLACES)) {
+    const hit =
+      list?.find((p) => p.name === want.name && p.kind === want.kind) ?? list?.find((p) => p.name === want.name);
+    if (!hit) {
+      if (list) log(`${want.name} not found in data/places.json; using its known coordinates`);
+      out[key] = want.fallback;
+    } else {
+      out[key] = want.kind === 'district' ? { id: hit.id } : { lat: hit.lat, lon: hit.lon };
+    }
+  }
+  return out;
 }
 
 /** Waits until no request has been in flight for `quietMs`, at most `capMs`. */
@@ -254,7 +281,67 @@ async function showPlan({ page, notes, shoot }, hash) {
   await shoot();
 }
 
-function defineStates({ planHash, slowGraph }) {
+/** The «Хаанаас» place field (a combobox; the departure selects are comboboxes too, with other names). */
+const fromField = (page) => page.getByRole('combobox', { name: 'Хаанаас' }).first();
+
+/** Types into «Хаанаас» and waits for suggestions. */
+async function typeFrom({ page, notes }, text) {
+  const from = fromField(page);
+  try {
+    await from.waitFor({ state: 'visible', timeout: 10_000 });
+  } catch {
+    notes.push('combobox «Хаанаас» not found');
+    return;
+  }
+  await from.click();
+  // A person looks at the field before typing; typing within the same frame
+  // as the tap is a separate check (the value is compared below).
+  await sleep(300);
+  await from.pressSequentially(text, { delay: 60 });
+  const typed = await from.inputValue().catch(() => text);
+  if (typed !== text) notes.push(`typed «${text}», the field shows «${typed}»`);
+  try {
+    await page.getByRole('option').first().waitFor({ state: 'visible', timeout: 10_000 });
+  } catch {
+    notes.push(`no suggestions (role=option) appeared after typing «${text}»`);
+  }
+}
+
+/**
+ * Opens the full trip form where it is collapsed (phones, after a plan):
+ * the button that controls it is «Засах». Returns whether the form is open.
+ */
+async function openTripForm({ page, notes }) {
+  const form = page.getByRole('form', { name: 'Аяллын мэдээлэл' });
+  if (await form.isVisible().catch(() => false)) return true;
+  const edit = page.getByRole('button', { name: 'Засах', exact: true }).first();
+  if (!(await edit.isVisible().catch(() => false))) {
+    notes.push('trip form hidden and no «Засах» button to open it');
+    return false;
+  }
+  await edit.click();
+  const open = await form
+    .waitFor({ state: 'visible', timeout: 5000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!open) notes.push('«Засах» did not show the trip form');
+  return open;
+}
+
+/** Chooses a theme in the «Харагдац» menu, as a person would. */
+async function chooseTheme({ page, notes }, label) {
+  const button = page.getByRole('button', { name: /^Харагдац/ }).first();
+  try {
+    await button.click({ timeout: 10_000 });
+    await page.getByRole('radio', { name: label }).click({ timeout: 5000 });
+    return true;
+  } catch (err) {
+    notes.push(`could not choose «${label}» in the «Харагдац» menu: ${err.message.split('\n')[0]}`);
+    return false;
+  }
+}
+
+function defineStates({ planHash, places, slowGraph }) {
   return [
     {
       name: 'home',
@@ -266,31 +353,60 @@ function defineStates({ planHash, slowGraph }) {
     },
     {
       name: 'search-open',
-      async run({ page, notes, shoot }) {
-        await page.goto(`${BASE}#/`);
-        await waitForShell(page, notes);
-        const from = page.getByRole('combobox', { name: 'Хаанаас' }).first();
-        try {
-          await from.waitFor({ state: 'visible', timeout: 10_000 });
-        } catch {
-          notes.push('combobox «Хаанаас» not found');
-          await shoot();
-          return;
-        }
-        await from.click();
-        await from.pressSequentially('мөр', { delay: 60 });
-        try {
-          await page.getByRole('option').first().waitFor({ state: 'visible', timeout: 10_000 });
-        } catch {
-          notes.push('no suggestions (role=option) appeared after typing «мөр»');
-        }
-        await shoot();
+      async run(ctx) {
+        await ctx.page.goto(`${BASE}#/`);
+        await waitForShell(ctx.page, ctx.notes);
+        await typeFrom(ctx, 'мөр');
+        await ctx.shoot();
+      },
+    },
+    {
+      // Typed on a Latin keyboard: the place search knows Latin spellings.
+      name: 'search-latin',
+      async run(ctx) {
+        await ctx.page.goto(`${BASE}#/`);
+        await waitForShell(ctx.page, ctx.notes);
+        await typeFrom(ctx, 'murun');
+        const first = (await ctx.page.getByRole('option').first().textContent().catch(() => '')) ?? '';
+        if (first && !first.includes('Мөрөн')) ctx.notes.push(`first suggestion for «murun» is «${first.trim()}»`);
+        await ctx.shoot();
       },
     },
     {
       name: 'plan-ub-moron',
       async run(ctx) {
         await showPlan(ctx, planHash);
+      },
+    },
+    {
+      // Phones collapse the form to one line after a plan; open it again.
+      name: 'plan-form-open',
+      variants: 'viewport',
+      async run(ctx) {
+        await ctx.page.goto(BASE + planHash);
+        await waitForShell(ctx.page, ctx.notes);
+        await waitForPlan(ctx.page, ctx.notes);
+        if (await openTripForm(ctx)) {
+          await ctx.page
+            .getByRole('form', { name: 'Аяллын мэдээлэл' })
+            .evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' }))
+            .catch(() => undefined);
+        }
+        await ctx.shoot();
+      },
+    },
+    {
+      // About 1 700 km and a day of driving: overnight stops, many passes.
+      name: 'plan-ub-olgii',
+      async run(ctx) {
+        await showPlan(ctx, planOf(UB, places.olgii));
+      },
+    },
+    {
+      // Both ends inside Улаанбаатар: city speeds, start and end in one place.
+      name: 'plan-in-city',
+      async run(ctx) {
+        await showPlan(ctx, planOf(places.khoroolol1, places.zaisan));
       },
     },
     {
@@ -331,6 +447,36 @@ function defineStates({ planHash, slowGraph }) {
       async run(ctx) {
         await ctx.context.route('https://api.open-meteo.com/**', (route) => route.abort('failed'));
         await showPlan(ctx, planHash);
+      },
+    },
+    {
+      // What Open-Meteo answers when the free hourly quota of this IP is used up.
+      name: 'forecast-rate-limited',
+      async run(ctx) {
+        await ctx.context.route('https://api.open-meteo.com/**', (route) =>
+          route.fulfill({
+            status: 429,
+            headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' },
+            body: JSON.stringify({ error: true, reason: 'Hourly API request limit exceeded. Please try again in the next hour.' }),
+          }),
+        );
+        await showPlan(ctx, planHash);
+      },
+    },
+    {
+      // The same plan two hours later with the forecast server unreachable:
+      // the forecast fetched the first time is shown, saying when it was fetched.
+      name: 'forecast-from-cache',
+      async run({ page, context, notes, shoot }) {
+        await page.goto(BASE + planHash);
+        await waitForShell(page, notes);
+        await waitForPlan(page, notes);
+        await context.route('https://api.open-meteo.com/**', (route) => route.abort('failed'));
+        await page.clock.setFixedTime(Date.now() + 2 * 3600 * 1000);
+        await page.reload();
+        await waitForShell(page, notes);
+        await waitForPlan(page, notes);
+        await shoot();
       },
     },
     {
@@ -392,6 +538,45 @@ function defineStates({ planHash, slowGraph }) {
           notes.push('no progress bar (role=progressbar or <progress>) while the road network downloads');
         }
         await shoot();
+      },
+    },
+    {
+      // The road graph request gets no answer at all: the stalled notice,
+      // then the error with its retry button.
+      name: 'graph-stalled',
+      variants: 'viewport',
+      async run({ page, context, notes, shootAs }) {
+        await context.route('**/data/graph.bin.gz', () => {
+          // Never answered; the context closing ends it.
+        });
+        const started = Date.now();
+        await page.goto(BASE + planHash);
+        await waitForShell(page, notes);
+        await sleep(Math.max(0, started + 11_000 - Date.now()));
+        await shootAs('graph-stalled', 'no data for 11 s');
+        await sleep(Math.max(0, started + 24_000 - Date.now()));
+        await shootAs('graph-stalled-error', 'no data for 24 s');
+      },
+    },
+    {
+      // The person chose «Бараан» in the menu on a device set to light: the
+      // choice wins over the system and survives a reload.
+      name: 'theme-dark-explicit',
+      themes: ['light'],
+      async run(ctx) {
+        const { page, notes } = ctx;
+        await page.goto(BASE + planHash);
+        await waitForShell(page, notes);
+        await waitForPlan(page, notes);
+        notes.push('system colour scheme light; «Бараан» chosen in the «Харагдац» menu');
+        if (await chooseTheme(ctx, 'Бараан')) {
+          await page.reload();
+          await waitForShell(page, notes);
+          await waitForPlan(page, notes);
+          const theme = await page.evaluate(() => document.documentElement.dataset.theme ?? null);
+          if (theme !== 'dark') notes.push(`after a reload <html data-theme> is ${theme ?? 'not set'}`);
+        }
+        await ctx.shoot();
       },
     },
     {
@@ -466,6 +651,11 @@ async function runStateIn(browser, state, device, theme, index) {
       .catch(() => true);
   const shootAs = async (name, what = '') => {
     await networkQuiet(tracker);
+    // The detail map replaces the overview once it has drawn the trip (map idle,
+    // at most 6 s after its style loads); capture after that, not during the swap.
+    await page
+      .waitForFunction(() => !document.querySelector('.map[data-detail="loading"]'), null, { timeout: 10_000 })
+      .catch(() => notes.push('detail map still loading at capture'));
     await sleep(300);
     for (const variant of variants) {
       const file = `${name}--${device}-${theme}${variant === 'full' ? '--full' : ''}.png`;
@@ -531,6 +721,13 @@ async function runStateIn(browser, state, device, theme, index) {
 }
 
 async function main() {
+  if (args.list) {
+    const placeholder = Object.fromEntries(Object.entries(PLACES).map(([k, v]) => [k, v.fallback]));
+    for (const s of defineStates({ planHash: '', places: placeholder, slowGraph: null })) {
+      console.log(`${s.name}${s.themes ? ` (${s.themes.join(', ')} only)` : ''}`);
+    }
+    return;
+  }
   if (!(await serverReachable())) {
     console.error(`No app at ${BASE}.`);
     console.error('This script starts nothing. Build and serve first:');
@@ -540,13 +737,13 @@ async function main() {
   await mkdir(OUT, { recursive: true });
 
   const runLog = [];
-  const moron = await findMoron((m) => runLog.push(m));
-  const planHash = `#/?a=${coord(UB)}&b=${coord(moron)}`;
+  const places = await findPlaces((m) => runLog.push(m));
+  const planHash = planOf(UB, places.moron);
   const slowGraph = await startSlowGraphServer();
   if (!slowGraph) runLog.push('data/graph.bin.gz not on the server: graph-loading will show no download');
 
   const only = args.only?.split(',').map((s) => s.trim()).filter(Boolean);
-  const states = defineStates({ planHash, slowGraph }).filter((s) => !only || only.includes(s.name));
+  const states = defineStates({ planHash, places, slowGraph }).filter((s) => !only || only.includes(s.name));
   if (only) {
     const unknown = only.filter((n) => !states.some((s) => s.name === n));
     if (unknown.length) console.warn(`unknown state(s): ${unknown.join(', ')}`);
@@ -565,7 +762,11 @@ async function main() {
   for (const m of runLog) console.log(`note: ${m}`);
 
   const jobs = [];
-  for (const state of states) for (const device of devices) for (const theme of themes) jobs.push([state, device, theme]);
+  for (const state of states) {
+    for (const device of devices) {
+      for (const theme of themes) if (!state.themes || state.themes.includes(theme)) jobs.push([state, device, theme]);
+    }
+  }
   let next = 0;
   const worker = async () => {
     while (next < jobs.length) {

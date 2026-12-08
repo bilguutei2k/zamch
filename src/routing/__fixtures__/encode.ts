@@ -19,6 +19,8 @@ export interface FxEdge {
   surface?: Surface;
   /** 'ab': may only be driven A→B; 'ba': only B→A. */
   oneway?: 'ab' | 'ba';
+  /** edgeFlags bit 4 (builtUp) or bits 4 and 5 (capital). */
+  area?: 'builtUp' | 'capital';
   name?: string;
   /** Intermediate points A→B as [lat, lon], excluding A and B. */
   shape?: Array<[number, number]>;
@@ -138,7 +140,10 @@ export function encodeGraph(nodes: FxNode[], edges: FxEdge[], opts: EncodeOption
     }
     dv.setUint8(offsets[9] + i, e.cls ?? ROAD_CLASS.track);
     const flags =
-      SURFACE_CODE[e.surface ?? 'unknown'] | (e.oneway === 'ab' ? 0b100 : 0) | (e.oneway === 'ba' ? 0b1000 : 0);
+      SURFACE_CODE[e.surface ?? 'unknown'] |
+      (e.oneway === 'ab' ? 0b100 : 0) |
+      (e.oneway === 'ba' ? 0b1000 : 0) |
+      (e.area === 'builtUp' ? 0b1_0000 : e.area === 'capital' ? 0b11_0000 : 0);
     dv.setUint8(offsets[10] + i, flags);
   });
   dv.setUint32(offsets[6] + 4 * E, G, true);

@@ -1,10 +1,11 @@
-import type { AlongItem, FuelStation, LatLon, Place, Profile, RouteResult } from '../contracts';
+import type { AlongItem, FuelStation, LatLon, Place, Profile, RoadClassId, RouteResult } from '../contracts';
 import { haversineM } from '../lib/geo';
 import { assembleRoute } from './assemble';
 import { PathFinder, type PathResult } from './astar';
 import { itemsAlong, type RouteLine } from './corridor';
 import type { Graph } from './format';
 import { RoadNetwork } from './network';
+import { roadsInBox, type RoadLinesResult } from './roads';
 import { SnapIndex, type Snap } from './snap';
 
 /** A requested point farther than this from any road cannot be routed. */
@@ -62,5 +63,10 @@ export class RoutingEngine {
 
   fuelAlong(line: RouteLine, maxOffsetM: number): AlongItem<FuelStation>[] {
     return itemsAlong(line, this.fuel, maxOffsetM);
+  }
+
+  /** Roads of the given classes meeting bbox [w, s, e, n], for the map (see roads.ts). */
+  roads(bbox: readonly [number, number, number, number], classes: readonly RoadClassId[], maxVertices?: number): RoadLinesResult {
+    return roadsInBox(this.network, this.snapIndex, bbox, classes, maxVertices);
   }
 }

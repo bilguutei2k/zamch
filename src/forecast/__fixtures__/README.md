@@ -38,7 +38,13 @@ What the response showed (default `best_match` model):
 - Temperatures −36.1 … −11.8 °C, gusts up to 8.6 m/s, no snowfall, visibility
   down to 640 m in fog (weather code 45) around Лүн.
 - The coordinates in the response are the model grid cell (e.g. 47.90861,
-  106.86567 for Улаанбаатар), not the requested point.
+  106.86567 for Улаанбаатар), not the requested point. The `elevation`,
+  though, is for the requested point: Open-Meteo takes it from a 90 m
+  digital elevation model and adjusts the temperature to it (an independent
+  SRTM lookup agrees within about 10 m). The app keeps the requested point.
+- Recorded with `forecast_days=4`; the app now asks for 5 days (see
+  `DEFAULT_FORECAST_DAYS`), so tests that need the full look-ahead use a
+  synthetic response of the same shape (`openMeteo.test.ts`).
 - Errors are HTTP 400 with `{"error":true,"reason":"…"}`.
 
 Tests build a synthetic `Route` through these 12 points

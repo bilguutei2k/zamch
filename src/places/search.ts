@@ -24,6 +24,41 @@ const MIN_FUZZY = 5;
 const SETTLEMENT_KINDS: ReadonlySet<PlaceKind> = new Set<PlaceKind>(['capital', 'aimag', 'town', 'village', 'district']);
 
 /**
+ * A point within this distance of a settlement's point is in that settlement
+ * (the label needs no «орчим»). Rough half-widths of the built-up areas:
+ * Улаанбаатар's core spans about 30 km east to west, aimag centres 5–8 km,
+ * soum centres 2–4 km, villages and city quarters a kilometre or two.
+ */
+export const INSIDE_RADIUS_M: Readonly<Record<'capital' | 'aimag' | 'town' | 'village' | 'district', number>> = {
+  capital: 15_000,
+  aimag: 4_000,
+  town: 2_000,
+  village: 1_000,
+  district: 1_000,
+};
+
+/**
+ * A city quarter («Зайсан», «Март», «3-р микрорайон») names the city it is part
+ * of when that city's point is this close: 25 km for Улаанбаатар, 10 km for an
+ * aimag centre (Чойбалсан's quarters reach 6 km from its centre).
+ */
+const CITY_REACH_M = { capital: 25_000, aimag: 10_000 } as const;
+
+/** Where a position is, for labelling it. */
+export interface Located {
+  /** A settlement: capital, aimag centre, town, village, or (outside any city) a named quarter. */
+  place: Place;
+  /** Straight-line distance from the position to the place's point, metres. */
+  distM: number;
+  /**
+   * The position lies within the settlement (see INSIDE_RADIUS_M): label it
+   * with the name alone («Улаанбаатар», «Хужирт»). Otherwise it is only near
+   * it: «Хужирт орчим».
+   */
+  inside: boolean;
+}
+
+/**
  * Common names for the capital that OSM does not always carry. They only add
  * search keys; nothing new is displayed.
  */
@@ -85,10 +120,21 @@ export class PlaceIndex implements PlaceSearch {
   readonly all: readonly Place[];
   private readonly entries: Entry[];
   private readonly ids: Map<string, Place>;
+  private readonly settlements: readonly Place[];
+  /** Aimag name (or «Улаанбаатар») → its centre (the capital), the highest-ranked if several. */
+  private readonly cities = new Map<string, Place>();
 
   constructor(places: readonly Place[]) {
     this.all = places;
     this.ids = new Map(places.map((p) => [p.id, p]));
+    this.settlements = places.filter((p) => SETTLEMENT_KINDS.has(p.kind));
+    for (const p of places) {
+      if (p.kind !== 'capital' && p.kind !== 'aimag') continue;
+      const key = p.kind === 'capital' ? (p.aimag ?? p.name) : p.aimag;
+      if (!key) continue;
+      const had = this.cities.get(key);
+      if (!had || (had.kind !== 'capital' && (p.kind === 'capital' || p.rank > had.rank))) this.cities.set(key, p);
+    }
     this.entries = places.map((place) => {
       const keys: Key[] = [];
       const add = (text: string | undefined, cap: number) => {
@@ -143,21 +189,69 @@ export class PlaceIndex implements PlaceSearch {
     return this.ids.get(id);
   }
 
-  /** The nearest settlement (capital, aimag centre, town, village or city district) within maxM. */
+  /** The settlement that labels a position (see locate()), within maxM unless the position is inside it. */
   nearest(p: LatLon, maxM = 30_000): Place | undefined {
-    const maxDLat = maxM / 111_000 + 0.01;
-    let best: Place | undefined;
-    let bestD = maxM;
-    for (const place of this.all) {
-      if (!SETTLEMENT_KINDS.has(place.kind)) continue;
+    return this.locate(p, maxM)?.place;
+  }
+
+  /**
+   * The settlement a position belongs to, or the nearest one within maxM:
+   *
+   * 1. Settlements the position is inside (INSIDE_RADIUS_M, city quarters
+   *    excluded), the one it is relatively closest to: a point in a summer-
+   *    house village at the edge of Улаанбаатар is that village, a point in
+   *    the city is Улаанбаатар.
+   * 2. Otherwise the nearest settlement within maxM (inside: false), unless
+   *    that is a city quarter:
+   * 3. A city quarter stands for its city (Улаанбаатар for a quarter in the
+   *    capital, the aimag centre for one in Чойбалсан or Эрдэнэт) when the
+   *    city is within CITY_REACH_M; the position then counts as inside it.
+   *    A quarter beyond that (an outlying suburb) is kept.
+   *
+   * Returns undefined when nothing is within maxM (or p is not a valid point).
+   */
+  locate(p: LatLon, maxM = 30_000): Located | undefined {
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return undefined;
+    const reach = Math.max(maxM, INSIDE_RADIUS_M.capital, CITY_REACH_M.capital);
+    const maxDLat = reach / 111_000 + 0.01;
+    let inside: Place | undefined;
+    let insideD = 0;
+    let insideRel = Infinity;
+    let near: Place | undefined;
+    let nearD = Infinity;
+    for (const place of this.settlements) {
       if (Math.abs(place.lat - p.lat) > maxDLat) continue;
       const d = haversineM(p.lat, p.lon, place.lat, place.lon);
-      if (d <= bestD) {
-        bestD = d;
-        best = place;
+      const kind = place.kind as keyof typeof INSIDE_RADIUS_M;
+      if (kind !== 'district' && d <= INSIDE_RADIUS_M[kind]) {
+        const rel = d / INSIDE_RADIUS_M[kind];
+        if (rel < insideRel) {
+          insideRel = rel;
+          inside = place;
+          insideD = d;
+        }
+      }
+      if (d <= maxM && d < nearD) {
+        nearD = d;
+        near = place;
       }
     }
-    return best;
+    if (inside) return { place: inside, distM: insideD, inside: true };
+    if (!near) return undefined;
+    if (near.kind === 'district') {
+      const city = this.cityOf(near);
+      if (city) {
+        const d = haversineM(p.lat, p.lon, city.lat, city.lon);
+        if (d <= CITY_REACH_M[city.kind as keyof typeof CITY_REACH_M]) return { place: city, distM: d, inside: true };
+      }
+    }
+    return { place: near, distM: nearD, inside: nearD <= INSIDE_RADIUS_M[near.kind as keyof typeof INSIDE_RADIUS_M] };
+  }
+
+  /** The capital for a quarter of Улаанбаатар, else the centre of the quarter's aimag. */
+  private cityOf(quarter: Place): Place | undefined {
+    if (!quarter.aimag) return undefined;
+    return this.cities.get(quarter.aimag);
   }
 }
 

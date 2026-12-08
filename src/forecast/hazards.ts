@@ -94,16 +94,49 @@ export const HAZARD_BIT: Readonly<Record<HazardKind, number>> = {
 const T = HAZARD_THRESHOLDS;
 
 /**
- * Weather hazards as bit flags. Missing values are NaN (every comparison
- * with NaN is false, so a missing field never raises a hazard).
+ * Hazards are judged on the values as the app shows them
+ * (src/lib/format.ts), so a chip never disagrees with the number beside it:
+ * −29.6 °C is shown as «−30°» and is cold; a 14.5 m/s gust is shown as
+ * «15 м/с» and is wind. Steps: temperature 1 °C, gusts 1 m/s, snowfall
+ * 0.1 cm, visibility 50 m (below 1 km, where it can be a hazard). Rounding
+ * is Math.round, as in format.ts. Lying snow is not shown and is compared
+ * as given.
+ */
+export const HAZARD_ROUNDING = { tempC: 1, gustMs: 1, snowCm: 0.1, visibilityM: 50 } as const;
+
+/** Temperature as shown: whole °C. */
+export function shownTemp(c: number): number {
+  return Math.round(c);
+}
+/** Gust as shown: whole m/s. */
+export function shownGust(ms: number): number {
+  return Math.round(ms);
+}
+/** Snowfall as shown: 0.1 cm. */
+export function shownSnowfall(cm: number): number {
+  return Math.round(cm * 10) / 10;
+}
+/** Visibility below 1 km as shown: 50 m steps. */
+export function shownVisibility(m: number): number {
+  return Math.round(m / 50) * 50;
+}
+
+/**
+ * Weather hazards as bit flags, from model values (rounded here as shown).
+ * Missing values are NaN (every comparison with NaN is false, so a missing
+ * field never raises a hazard).
  */
 export function weatherMask(
-  temp: number,
-  gust: number,
-  snowfall: number,
+  rawTemp: number,
+  rawGust: number,
+  rawSnowfall: number,
   snowDepthM: number,
-  visibilityM: number,
+  rawVisibilityM: number,
 ): number {
+  const temp = Math.round(rawTemp);
+  const gust = Math.round(rawGust);
+  const snowfall = Math.round(rawSnowfall * 10) / 10;
+  const visibilityM = Math.round(rawVisibilityM / 50) * 50;
   let m = 0;
   if (temp <= T.cold.tempC) m |= temp <= T.cold.severeTempC ? H_COLD | H_COLD_SEVERE : H_COLD;
   if (gust >= T.wind.gustMs) m |= gust >= T.wind.severeGustMs ? H_WIND | H_WIND_SEVERE : H_WIND;

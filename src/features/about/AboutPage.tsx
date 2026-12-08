@@ -1,16 +1,24 @@
 /**
- * #/tuhai — what Замч does and how, rendered from the real constants
- * (speed table, hazard thresholds) and the data build's meta.json.
+ * #/tuhai — what Замч does and how, rendered from the real constants (speed
+ * table and settlement caps, hazard thresholds, forecast sampling, departure
+ * scoring) and the data build's meta.json.
  */
 
 import { useEffect, useState } from 'preact/hooks';
 import type { DataMeta, RoadClassName } from '../../contracts';
 import { getMeta } from '../../app/services';
 import { lastPlannerHash } from '../../app/router';
-import { HAZARD_THRESHOLDS } from '../../forecast';
-import { PAVED_PROFILE_PENALTY, SPEED_TABLE } from '../../routing/speeds';
+import {
+  DEPARTURE_SCORE,
+  HAZARD_THRESHOLDS,
+  LONG_TRIP_S,
+  SAMPLE_MAX_POINTS,
+  SAMPLE_SPACING_M,
+} from '../../forecast';
+import { PAVED_PROFILE_PENALTY, SPEED_TABLE, URBAN_CAP_KMH } from '../../routing/speeds';
 import {
   formatInt,
+  formatIsoDate,
   formatMB,
   formatSnow,
   formatTemp,
@@ -21,6 +29,7 @@ import {
 import { FUEL_HONESTY } from '../planner/results/Fuel';
 import { FORECAST_HONESTY, TIMES_HONESTY } from '../planner/results/Results';
 import { COVERAGE_LINE } from '../planner/results/Summary';
+import './about.css';
 
 const ROAD_NAMES: Record<RoadClassName, string> = {
   motorway: 'Хурдны зам',
@@ -36,8 +45,12 @@ const ROAD_NAMES: Record<RoadClassName, string> = {
   road: 'Ангилал тодорхойгүй зам',
 };
 
+/** The official forecaster. https://www.tsag-agaar.gov.mn fails TLS; the bare domain is valid. */
+const NAMEM_URL = 'https://tsag-agaar.gov.mn/';
+
 const T = HAZARD_THRESHOLDS;
 const num = (n: number) => String(n);
+const pad2 = (n: number) => (n < 10 ? `0${n}` : String(n));
 
 export function AboutPage() {
   const [meta, setMeta] = useState<DataMeta | null>(null);
@@ -48,25 +61,29 @@ export function AboutPage() {
       .catch(() => setMetaFailed(true));
   }, []);
 
+  const osmDate = meta ? formatIsoDate(meta.osmTimestamp) : null;
+  const builtDate = meta ? formatIsoDate(meta.builtAt) : null;
+
   return (
     <article class="page about">
-      <h1>Тухай</h1>
+      <h1>Замчийн тухай</h1>
       <p class="about__lead">
-        Замч Монгол орны аль ч хоёр газрын хооронд машинаар явах замыг олж, аяллыг цаг хугацаанд нь буулгадаг: хэдэн
-        цагт хаана явж байх, тэр үед тэр газар ямар цаг агаартай байх, хэзээ харанхуй болох, шатахуун түгээх станц
-        хаана байгаа, аль цагт гарвал дээр болохыг харуулна.
+        Замч Монголын аль ч хоёр газрын хооронд машинаар явах замыг олоод, хэдэн цагт хаана явж байхыг тооцоолно.
+        Тэр үед тэнд ямар цаг агаартай байх, хэзээ харанхуй болох, шатахуун түгээх станц хаана байгаа, хэдэн цагт
+        гарвал дээрийг харуулна.
       </p>
 
       <section aria-labelledby="ab-route">
-        <h2 id="ab-route">Зам тооцох арга</h2>
+        <h2 id="ab-route">Зам тооцоолох арга</h2>
         <p>
-          Замыг OpenStreetMap-ийн замын сүлжээн дээр таны утсан дотор тооцно. Замын сүлжээг
-          {meta ? ` (${formatMB(meta.files.graph.bytes)})` : ''} нэг удаа татаж авсны дараа интернэтгүй үед ч зам олно.
+          Замыг OpenStreetMap-ийн замын сүлжээгээр таны төхөөрөмж дээр тооцоолно. Замын сүлжээг
+          {meta ? ` (${formatMB(meta.files.graph.bytes)})` : ''} татсаны дараа интернэтгүй үед ч зам олно. Замын
+          мэдээлэл долоо хоног бүр шинэчлэгддэг тул тэр үед дахин татна.
         </p>
         <p>
-          Явах хугацааг замын ангилал, хучилт бүрийн дундаж хурдаар тооцно. Энэ нь хурдны хязгаар биш, тухайн төрлийн
-          замаар энгийн суудлын машин бүхэл бүтэн хэсгийг дунджаар ямар хурдтай туулдгийг илэрхийлнэ. Зогсолт,
-          түгжрэлийг тооцохгүй.
+          Явах хугацааг замын ангилал, хучилт бүрийн дундаж хурдаар тооцоолно. Эдгээр нь хэмжилтээс гаргасан тоо биш,
+          Замчийн тогтоосон ойролцоо дундаж хурд: тухайн төрлийн замаар суудлын энгийн машин урт зайг дунджаар ийм
+          хурдтай туулна гэж үзсэн. Хурдны хязгаар ч биш. Замд зогсох хугацааг тооцохгүй.
         </p>
         <div class="table-wrap">
           <table class="table">
@@ -88,10 +105,7 @@ export function AboutPage() {
             <tbody>
               {(Object.keys(SPEED_TABLE) as RoadClassName[]).map((k) => (
                 <tr key={k}>
-                  <th scope="row">
-                    {ROAD_NAMES[k]}
-                    <span class="table__osm">highway={k}</span>
-                  </th>
+                  <th scope="row">{ROAD_NAMES[k]}</th>
                   <td class="num">{SPEED_TABLE[k].paved}</td>
                   <td class="num">{SPEED_TABLE[k].unpaved}</td>
                   <td class="num">{SPEED_TABLE[k].unknown}</td>
@@ -101,19 +115,35 @@ export function AboutPage() {
           </table>
         </div>
         <p>
+          Суурин газрын барилгажсан хэсэгт аль ч замын дундаж хурдыг{' '}
+          <span class="num">
+            {URBAN_CAP_KMH.builtUp}
+            {NBSP}км/ц
+          </span>
+          -аас, Улаанбаатар хотод{' '}
+          <span class="num">
+            {URBAN_CAP_KMH.capital}
+            {NBSP}км/ц
+          </span>
+          -аас илүүгээр тооцоолохгүй: хотын гол замын түгжрэл, гэрлэн дохио, суурин дундуур өнгөрөх замд явган хүн,
+          мал, уулзвар, хурд сааруулагч байдгийг харгалзсан. Замын ангилал, хучилт, барилгажсан хэсгийн хил
+          хязгаарыг OpenStreetMap-ээс авсан.
+        </p>
+        <p>
           «Хатуу хучилттай замаар» сонголт шороон замаар явах нэг цагийг хатуу хучилттай замын{' '}
           {num(PAVED_PROFILE_PENALTY.unpaved)} цагтай, хучилт нь тодорхойгүй замын нэг цагийг{' '}
           {num(PAVED_PROFILE_PENALTY.unknown)} цагтай адилтган үнэлдэг. Ингэснээр арай урт ч гэсэн хатуу хучилттай
-          замыг сонгоно. Харуулах хугацаа нь энэ үнэлгээ биш, бодит явах хугацаа хэвээр.
+          замыг сонгоно. Харин дэлгэцэнд харуулах хугацаа нь энэ үнэлгээ биш, дээрх хурдаар тооцоолсон явах хугацаа.
         </p>
       </section>
 
       <section aria-labelledby="ab-wx">
         <h2 id="ab-wx">Цаг агаар</h2>
         <p>
-          Замын дагуу ойролцоогоор 30{NBSP}км тутамд цэг сонгож, Open-Meteo-оос цаг тутмын урьдчилсан мэдээг нэг
-          хүсэлтээр авна. Цэг бүрт хэдэн цагт хүрэхийг тооцоод, тэр цагийн температур, салхи, цас, үзэгдэх орчныг
-          харуулна. Аюулыг доорх босгоор тодорхойлно.
+          Замын дагуу ойролцоогоор {formatInt(SAMPLE_SPACING_M / 1000)}
+          {NBSP}км тутамд, хамгийн ихдээ {SAMPLE_MAX_POINTS} цэг сонгож, Open-Meteo-гоос цаг тутмын урьдчилсан
+          мэдээг нэг хүсэлтээр авна. Цэг бүрт хэдэн цагт хүрэхийг тооцоолоод, тэр цагийн температур, салхи, цас,
+          үзэгдэх орчныг харуулна. Анхаарах болон аюултай нөхцөлийг доорх босгоор тодорхойлно.
         </p>
         <div class="table-wrap">
           <table class="table table--wide">
@@ -121,15 +151,15 @@ export function AboutPage() {
             <thead>
               <tr>
                 <th scope="col">Үзэгдэл</th>
-                <th scope="col">Анхааруулна</th>
+                <th scope="col">Анхаарах</th>
                 <th scope="col">Аюултай</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <th scope="row">{hazardName('cold')}</th>
-                <td>агаарын температур {formatTemp(T.cold.tempC)} ба түүнээс хүйтэн</td>
-                <td>{formatTemp(T.cold.severeTempC)} ба түүнээс хүйтэн</td>
+                <td>агаарын температур {formatTemp(T.cold.tempC)} буюу түүнээс хүйтэн</td>
+                <td>{formatTemp(T.cold.severeTempC)} буюу түүнээс хүйтэн</td>
               </tr>
               <tr>
                 <th scope="row">{hazardName('wind')}</th>
@@ -155,13 +185,19 @@ export function AboutPage() {
               </tr>
               <tr>
                 <th scope="row">{hazardName('visibility')}</th>
-                <td>үзэгдэх орчин {formatInt(T.visibility.m)}{NBSP}м хүрэхгүй</td>
-                <td>{formatInt(T.visibility.severeM)}{NBSP}м хүрэхгүй</td>
+                <td>
+                  үзэгдэх орчин {formatInt(T.visibility.m)}
+                  {NBSP}м хүрэхгүй
+                </td>
+                <td>
+                  {formatInt(T.visibility.severeM)}
+                  {NBSP}м хүрэхгүй
+                </td>
               </tr>
               <tr>
                 <th scope="row">{hazardName('dark')}</th>
                 <td colSpan={2}>
-                  нар тэнгэрийн хаяанаас доош {num(-T.dark.sunAltitudeDeg)}° ба түүнээс илүү орсон үе: иргэний
+                  нар тэнгэрийн хаяанаас доош {num(-T.dark.sunAltitudeDeg)}° буюу түүнээс илүү орсон үе: иргэний
                   бүрэнхий дууссанаас үүр цайх хүртэл
                 </td>
               </tr>
@@ -170,17 +206,26 @@ export function AboutPage() {
         </div>
         <p>
           Эдгээр нь Замчийн өөрийн, жолоочид зориулсан босго. Цаг агаарын загвар салхины ширүүсэлт, хөндийн хүйтнийг
-          зөөлрүүлж тооцдог тул зарим босгыг албан ёсны сэрэмжлүүлгийнхээс доогуур тогтоосон.
+          зөөлрүүлж тооцоолдог тул зарим босгыг албан ёсны сэрэмжлүүлгийнхээс доогуур тогтоосон.
         </p>
         <h3>Харанхуй</h3>
         <p>
-          Нарны байрлалыг утсан дээрээ одон орны томьёогоор (NOAA) тооцдог тул интернэтгүй үед ч хэзээ харанхуй
-          болохыг харуулна.
+          Нарны байрлалыг таны төхөөрөмж дээр одон орны томьёогоор (NOAA) тооцоолдог тул интернэтгүй үед ч хэзээ
+          харанхуй болохыг харуулна.
         </p>
         <h3>Хэзээ гарвал дээр вэ</h3>
         <p>
-          Урьдчилсан мэдээний хугацаанд цаг тутамд гарвал замд юутай таарахыг тооцож, аюултай нөхцөлд, аюулын бусад
-          нөхцөлд, харанхуйд явах хугацаагаар нь эрэмбэлнэ. Шөнө дунд гарах нь бага зэрэг сул үнэлгээ авна.
+          Урьдчилсан мэдээ хамрах хугацааны цаг бүрээр гарвал замд юу тохиолдохыг тооцоолоод, эхлээд аюултай
+          нөхцөлд, дараа нь анхаарах нөхцөлд, эцэст нь харанхуйд явах хугацаагаар эрэмбэлнэ. Шөнийн{' '}
+          <span class="num">
+            {pad2(DEPARTURE_SCORE.nightFromHour)}:00–{pad2(DEPARTURE_SCORE.nightToHour)}:00
+          </span>{' '}
+          цагийн хооронд гарах цагийг арай доогуур үнэлнэ.
+        </p>
+        <p>
+          Зогсолтгүй {num(LONG_TRIP_S / 3600)} цагаас удаан явах замд харанхуйг эрэмбэд тооцохгүй: ийм замд
+          хаа нэгтээ амарч хоноглох тул аль хэсгийг харанхуйд явахыг урьдчилж хэлэх боломжгүй. Харин цаг агаар,
+          шөнө гарах эсэхийг тооцно.
         </p>
       </section>
 
@@ -192,14 +237,23 @@ export function AboutPage() {
             OpenStreetMap
             {meta ? (
               <>
-                . Мэдээллийн огноо: <span class="num">{meta.osmTimestamp.slice(0, 10)}</span>.{' '}
-                <span class="num">{formatInt(meta.counts.roadKm)}</span>
+                {osmDate && (
+                  <>
+                    . Мэдээллийн огноо: <span class="num">{osmDate}</span>
+                  </>
+                )}
+                . <span class="num">{formatInt(meta.counts.roadKm)}</span>
                 {NBSP}км зам, <span class="num">{formatInt(meta.counts.places)}</span> газрын нэр,{' '}
-                <span class="num">{formatInt(meta.counts.fuel)}</span> шатахуун түгээх станц. Боловсруулсан:{' '}
-                <span class="num">{meta.builtAt.slice(0, 10)}</span>.
+                <span class="num">{formatInt(meta.counts.fuel)}</span> шатахуун түгээх станц.
+                {builtDate && (
+                  <>
+                    {' '}
+                    Боловсруулсан: <span class="num">{builtDate}</span>.
+                  </>
+                )}
               </>
             ) : metaFailed ? (
-              '. Мэдээллийн огноог одоогоор ачаалж чадсангүй.'
+              '. Мэдээллийн огноог одоогоор татаж чадсангүй.'
             ) : (
               '.'
             )}
@@ -209,16 +263,16 @@ export function AboutPage() {
             <a href="https://open-meteo.com/" target="_blank" rel="noopener">
               Open-Meteo
             </a>
-            , олон улсын цаг агаарын загваруудын тооцоо, цаг тутмаар, 4 хоногийн хугацаатай.
+            , олон улсын цаг агаарын загваруудын тооцоо, цаг тутмаар, ойрын 4 хоногийн.
           </dd>
           <dt>Нар мандах, жаргах, бүрэнхий</dt>
-          <dd>Утсан дээр тооцно.</dd>
+          <dd>Төхөөрөмж дээр тооцоолно.</dd>
           <dt>Газрын зураг</dt>
           <dd>
             <a href="https://openfreemap.org" target="_blank" rel="noopener">
               OpenFreeMap
             </a>{' '}
-            (OpenMapTiles), Замчийн өөрийн загвараар. Газрын нэрсийг манай газрын нэрсийн жагсаалтаас бичдэг.
+            (OpenMapTiles), Замчийн өөрийн загвараар. Газрын нэрийг Замчийн өөрийн жагсаалтаас авч бичдэг.
           </dd>
         </dl>
       </section>
@@ -237,7 +291,7 @@ export function AboutPage() {
         </ul>
         <p class="about__official">
           Аялахын өмнө Цаг уур, орчны шинжилгээний газрын албан ёсны урьдчилсан мэдээ, сэрэмжлүүлгийг{' '}
-          <a href="https://www.tsag-agaar.gov.mn/" target="_blank" rel="noopener">
+          <a href={NAMEM_URL} target="_blank" rel="noopener">
             tsag-agaar.gov.mn
           </a>{' '}
           сайтаас шалгана уу.
@@ -247,16 +301,16 @@ export function AboutPage() {
       <section aria-labelledby="ab-priv">
         <h2 id="ab-priv">Нууцлал</h2>
         <ul class="about__list">
-          <li>Бүртгэл, нэвтрэлт байхгүй. Хэрэглээний статистик, зар сурталчилгааны мөрдөгч ашигладаггүй.</li>
           <li>
-            Зам тооцоолол бүхэлдээ таны утсан дээр явагдана. Таны байршил утаснаас гарахгүй. Ганц үл хамаарах зүйл:
-            урьдчилсан мэдээ авахын тулд замын дагуух цэгүүдийн координатыг, эхлэх цэгийг оролцуулан, Open-Meteo руу
-            илгээнэ.
+            Бүртгэл, нэвтрэлт байхгүй. Хэрэглээний статистик цуглуулдаггүй, зар сурталчилгааны зорилгоор хянадаггүй.
           </li>
           <li>
-            Газрын зургийн хэсгүүдийг OpenFreeMap-аас татдаг тул тэд таны харж буй газрын хэсгийг мэдэх боломжтой.
+            Зам тооцоолол бүхэлдээ таны төхөөрөмж дээр явагдана. Таны байршил хоёр тохиолдолд төхөөрөмжөөс гардаг:
+            урьдчилсан мэдээ авахын тулд замын дагуух цэгүүдийн, тэр дундаа эхлэх цэгийн координатыг Open-Meteo руу
+            илгээнэ; газрын зургийн хэсгүүдийг OpenFreeMap-ээс татдаг тул OpenFreeMap таны газрын зураг дээр харж буй
+            хэсгийг мэдэх боломжтой.
           </li>
-          <li>Сүүлд хайсан аяллуудыг зөвхөн энэ хөтөчид хадгална.</li>
+          <li>Сүүлд хайсан аяллыг зөвхөн энэ хөтөч дээр хадгална.</li>
           <li>
             Хуваалцах холбоос эхлэх, хүрэх цэгийг агуулна. «Миний байршил»-аас эхэлсэн бол холбоост таны байршил
             ойролцоогоор 10{NBSP}м нарийвчлалтай орно.

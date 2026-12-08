@@ -3,7 +3,14 @@
  * plugin (src/pwa/plugin.ts), which prepends the precache manifest as
  * `self.__ZAMCH_SW__`. Not part of the app bundle.
  */
-import { MANIFEST_GLOBAL, isSkipWaitingMessage, type SwManifest } from './config';
+import {
+  MANIFEST_GLOBAL,
+  isKeepUsedMessage,
+  isLowData,
+  isSkipWaitingMessage,
+  type ConnectionHint,
+  type SwManifest,
+} from './config';
 import { createWorker } from './sw-runtime';
 
 declare const self: ServiceWorkerGlobalScope & { [MANIFEST_GLOBAL]?: SwManifest };
@@ -17,6 +24,7 @@ if (manifest) {
     caches: self.caches,
     fetch: (input) => self.fetch(input),
     subtle: self.crypto.subtle,
+    lowData: () => isLowData((self.navigator as (WorkerNavigator & { connection?: ConnectionHint }) | undefined)?.connection),
   });
 
   // No skipWaiting here: a new version waits until the page asks for it.
@@ -51,5 +59,6 @@ if (manifest) {
 
   self.addEventListener('message', (event) => {
     if (isSkipWaitingMessage(event.data)) void self.skipWaiting();
+    else if (isKeepUsedMessage(event.data)) event.waitUntil(worker.keepUsed().catch(() => 0));
   });
 }

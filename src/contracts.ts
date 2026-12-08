@@ -120,6 +120,12 @@ export interface OutlineFile {
   roads: { cls: 1 | 2; coords: number[][] }[];
 }
 
+export interface DataFileInfo {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
 export interface DataMeta {
   version: 1;
   /** OSM data timestamp (ISO 8601) from the PBF header. */
@@ -134,7 +140,8 @@ export interface DataMeta {
     fuel: number;
     roadKm: number;
   };
-  files: Record<'graph' | 'places' | 'fuel', { path: string; bytes: number; sha256: string }>;
+  /** One entry per file in public/data; outline.json is listed since the overview map needs it offline. */
+  files: Record<'graph' | 'places' | 'fuel', DataFileInfo> & { outline?: DataFileInfo };
 }
 
 /* ------------------------------------------------------------------ */
@@ -192,6 +199,12 @@ export interface LoadProgress {
   loadedBytes: number;
   /** null when the server did not send a length. */
   totalBytes: number | null;
+  /**
+   * download: bytes are arriving; stalled: nothing has arrived for a while (the load fails
+   * with a 'stalled' network error if it stays that way); build: downloaded, being decoded.
+   * Always set by src/routing.
+   */
+  phase?: 'download' | 'stalled' | 'build';
 }
 
 /**
@@ -205,6 +218,8 @@ export interface RoadLines {
   surface: Uint8Array;
   offsets: Uint32Array;
   coords: Float32Array;
+  /** True when lower-priority classes were left out to stay under the vertex cap. */
+  truncated?: boolean;
 }
 
 /** Implemented by src/routing (runs the graph in a Web Worker). */
@@ -259,7 +274,7 @@ export interface HourlySeries {
 export interface ForecastPoint {
   lat: number;
   lon: number;
-  /** Elevation of the forecast cell, m (from the API). */
+  /** Terrain elevation at lat/lon, m: Open-Meteo's 90 m digital elevation model at the requested point. */
   elevation: number;
   /** Distance along the route of this sample point. */
   distM: number;
@@ -273,6 +288,12 @@ export interface Forecast {
   /** Last hour covered by every point, unix seconds. */
   horizon: number;
   points: ForecastPoint[];
+  /**
+   * True when (part of) the data is a stored copy used because the request
+   * failed (service worker or device cache); fetchedAt is then that copy's
+   * time, the oldest one when several are combined.
+   */
+  fromCache?: boolean;
 }
 
 export type HazardKind = 'blizzard' | 'wind' | 'snow' | 'cold' | 'dark' | 'visibility';

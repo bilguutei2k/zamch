@@ -62,7 +62,9 @@ const ICONS = [
 ];
 
 const OG_TITLE = 'Замч';
-const OG_LINE = 'Монгол орны аль ч хоёр газрын хоорондох зам, замд таарах цаг агаар, харанхуй, шатахуун түгээх станц.';
+/** The same sentence as index.html's description, og:description and the manifest. */
+const OG_LINE =
+  'Монголын аль ч хоёр газрын хооронд машинаар явах замыг олж, хэдэн цагт хаана явах, ямар цаг агаартай таарах, хэзээ харанхуй болох, шатахуун хаана байгааг харуулна.';
 
 const browser = await launchChromium();
 try {

@@ -7,7 +7,8 @@ The graph is read back with a decoder written from docs/ARCHITECTURE.md
 Checks: header and section layout, value ranges, connectivity, shape
 reconstruction (every delta, the step to node B, deviation from the
 full-resolution OSM geometry kept in pipeline/.cache/graph_check.npz),
-places/fuel/meta consistency. Then shortest road distances from Улаанбаатар
+places/fuel/meta/outline consistency, built-up flags (edgeFlags bits 4-5)
+against spot checks. Then shortest road distances from Улаанбаатар
 to the 21 aimag centres against published figures, snapping coverage, sizes
 and run time.
 
@@ -22,6 +23,7 @@ import hashlib
 import heapq
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -44,12 +46,36 @@ DEVIATION_NOTES = """### Notes on the deviations (written for the extract of 202
 - **The far west is 6–15% shorter than published for the same reason.** For Өлгий, Ховд, Улаангом, Алтай and Улиастай, 40–77% of the shortest route is unpaved or untagged track. The *main roads* route, which stays on paved highway, comes out 2–3% longer than list A and 1–4% shorter than list B for all five: Өлгий 1682 km (A 1636, B 1709), Ховд 1460 (1425, 1487), Улаангом 1367 (1336, 1417), Алтай 1024 (1001, 1037), Улиастай 1011 (984, 1023). So the paved network in OSM matches the published road lengths well.
 - **Чойбалсан: shortest 646 km matches both lists (−1% / −2%); the main-roads proxy (755 km) does not.** Part of the direct road east of Чингис хот has no paved surface tag in OSM, so the proxy's surface penalty sends it on a 100 km longer all-paved detour. This shows how much `surface` tags drive the result. It says nothing about the graph's lengths.
 - **Мөрөн: the two lists disagree (671 vs 779 km).** Our shortest is 619 km, of which 44% is unpaved tertiary road through Архангай («Khairkhan – Elziit», «Erdenemandal – Khairkhan»). The main-roads route is 712 km. The 671 km figure in list A is probably the older direct route and 779 km the paved route through Эрдэнэт and Булган.
+- **Эрдэнэт, Булган, Мөрөн by the app's speed model (review finding truth-15).** The paved-preferring route avoids «Баянгол - Хөтөл», about 53 km of highway=tertiary in two ways, w819818764 (45.5 km) and w224934844 (7.7 km), both `surface=ground`, `source=bing`, and goes round by the Дархан junction, about 46 km longer. The pipeline keeps the tag as it is. If that road is paved now, the fix belongs in OSM (`surface=asphalt` on both ways); the next weekly build picks it up.
 - **Unknown surface on major roads.** 268 km of trunk, 225 km of primary and 480 km of secondary road have no `surface` tag, including about half of the УБ – Дархан highway (hence «Дархан: 60% not paved» in the shortest column). Treating `unknown` on trunk and primary like `unpaved` would push routes off the main highways."""
 
 EARTH_RADIUS_M = 6371008.8
 RAD = math.pi / 180
 MONGOLIA_BBOX = (87.6, 41.5, 120.0, 52.2)  # src/lib/geo.ts
-BUDGET = {"graph": 3_000_000, "places": 400_000, "fuel": 120_000}
+BUDGET = {"graph": 3_000_000, "places": 400_000, "fuel": 120_000, "outline": 150_000}
+FLAG_BUILTUP = 1 << 4
+FLAG_UB = 1 << 5
+# Ulaanbaatar's six urban districts lie inside this box (lon/lat; their admin_level 6 boundaries
+# span 106.36-107.41 E, 47.71-48.27 N); bit 5 outside it is a bug.
+UB_BOX = (106.3, 47.65, 107.5, 48.33)
+# Spot checks for the built-up bits: (label, lat, lon, expected bits on the nearest
+# motorway..tertiary edge within 400 m). Report only: OSM landuse changes weekly.
+BUILTUP_SPOTS = [
+    ("Энхтайваны өргөн чөлөө, Сүхбаатарын талбайн өмнө", 47.9161, 106.9175, FLAG_BUILTUP | FLAG_UB),
+    ("Зайсан", 47.8850, 106.9150, FLAG_BUILTUP | FLAG_UB),
+    ("Улаанбаатар, Амгалан", 47.9050, 107.0000, FLAG_BUILTUP | FLAG_UB),
+    ("Налайхын төв", 47.7700, 107.2550, FLAG_BUILTUP),
+    ("Дарханы төв", 49.4870, 105.9500, FLAG_BUILTUP),
+    ("Эрдэнэтийн төв", 49.0300, 104.0600, FLAG_BUILTUP),
+    ("Мөрөнгийн төв", 49.6350, 100.1600, FLAG_BUILTUP),
+    ("Хархорин", 47.1970, 102.8200, FLAG_BUILTUP),
+    ("Замын-Үүд", 43.7200, 111.9000, FLAG_BUILTUP),
+    ("Шинэ нисэх буудлын зам, Хөшигийн хөндий", 47.7400, 106.8400, 0),
+    ("Улаанбаатар – Дархан зам, Сонгинохайрханы хойд хэсэг (хөдөө)", 48.1840, 106.3780, 0),
+    ("Улаанбаатар – Лүн зам (A0301)", 47.9053, 105.5595, 0),
+    ("Дархан – Эрдэнэт зам (A1001)", 49.1343, 105.3293, 0),
+    ("Мандалговь – Даланзадгад зам", 45.5589, 105.8612, 0),
+]
 CLASS_NAMES = ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "track", "residential", "service", "living_street", "road"]
 SURFACES = ["unknown", "paved", "unpaved"]
 KIND_RANK = {"capital": 100, "aimag": 90, "town": 70, "border": 55, "lake": 50, "village": 45, "district": 40, "camp": 30, "pass": 25}
@@ -209,6 +235,10 @@ def has_cyrillic(s: str) -> bool:
     return any("Ѐ" <= ch <= "ԯ" for ch in s)
 
 
+def has_latin(s: str) -> bool:
+    return any(ch.isalpha() and (ch.isascii() or "À" <= ch <= "ɏ") for ch in s)
+
+
 def absolute_shapes(g: Graph) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Absolute shape coordinates (1/scale degrees) and the owning edge of every shape point."""
     counts = np.diff(g.edge_geom.astype(np.int64))
@@ -238,8 +268,18 @@ def structural_checks(g: Graph, checks: Checks) -> tuple[np.ndarray, np.ndarray,
     surf = g.edge_flags & 3
     both = (g.edge_flags & 12) == 12
     checks.add(
-        "edgeFlags: surface 0..2, bits 4-7 clear, not both one-way bits",
-        bool(np.all(surf <= 2) and np.all((g.edge_flags & 0xF0) == 0) and not np.any(both)),
+        "edgeFlags: surface 0..2, bits 6-7 clear, not both one-way bits",
+        bool(np.all(surf <= 2) and np.all((g.edge_flags & 0xC0) == 0) and not np.any(both)),
+    )
+    ub_only = (g.edge_flags & FLAG_UB) != 0
+    checks.add("edgeFlags: bit 5 (Улаанбаатар) implies bit 4 (built-up)", bool(np.all((g.edge_flags[ub_only] & FLAG_BUILTUP) != 0)), f"{int(ub_only.sum())} edges with bit 5")
+    w0, s0, e0, n0 = UB_BOX
+    ua, ub_ = g.edge_a[ub_only], g.edge_b[ub_only]
+    lat_ub = np.concatenate((g.node_lat[ua], g.node_lat[ub_])) / g.scale
+    lon_ub = np.concatenate((g.node_lon[ua], g.node_lon[ub_])) / g.scale
+    checks.add(
+        "edgeFlags: every bit-5 edge inside the Улаанбаатар box",
+        bool(np.all((lat_ub >= s0) & (lat_ub <= n0) & (lon_ub >= w0) & (lon_ub <= e0))),
     )
     checks.add("names non-empty, unique", all(g.names) and len(set(g.names)) == len(g.names))
     checks.add("no traditional script in road names", not any(has_traditional(n) for n in g.names))
@@ -471,6 +511,118 @@ class Router:
         return out[::-1]
 
 
+def builtup_checks(g: Graph, slat: np.ndarray, slon: np.ndarray, owner: np.ndarray, checks: Checks) -> dict:
+    """Built-up bits: totals by class, share inside Ulaanbaatar, and spot checks (report only)."""
+    km = g.edge_len.astype(np.float64) / 1000
+    built = (g.edge_flags & FLAG_BUILTUP) != 0
+    ub = (g.edge_flags & FLAG_UB) != 0
+    by_class = []
+    for k in range(11):
+        sel = g.edge_class == k
+        if km[sel].sum() > 0:
+            by_class.append([CLASS_NAMES[k], fmt_int(km[sel].sum()), fmt_int(km[sel & built].sum()), f"{km[sel & built].sum() / km[sel].sum() * 100:.0f}%", fmt_int(km[sel & ub].sum())])
+    res = g.edge_class == 7
+    share_res = float(km[res & built].sum() / max(1e-9, km[res].sum()))
+    checks.add("built-up: most residential streets are flagged (> 50% of km)", share_res > 0.5, f"{share_res * 100:.0f}%")
+    major = g.edge_class <= 2
+    share_major = float(km[major & built].sum() / max(1e-9, km[major].sum()))
+    checks.add("built-up: most motorway/trunk/primary km are not (< 25%)", share_major < 0.25, f"{share_major * 100:.0f}%")
+
+    # Spot checks: nearest motorway..tertiary edge (any decoded vertex) to each point.
+    vlat = np.concatenate((g.node_lat[g.edge_a].astype(np.int64), g.node_lat[g.edge_b].astype(np.int64), slat)) / g.scale
+    vlon = np.concatenate((g.node_lon[g.edge_a].astype(np.int64), g.node_lon[g.edge_b].astype(np.int64), slon)) / g.scale
+    vown = np.concatenate((np.arange(g.E), np.arange(g.E), owner))
+    keep = g.edge_class[vown] <= 4
+    vlat, vlon, vown = vlat[keep], vlon[keep], vown[keep]
+    spots = []
+    agree = 0
+    for label, lat, lon, want in BUILTUP_SPOTS:
+        box = (np.abs(vlat - lat) < 0.01) & (np.abs(vlon - lon) < 0.015)
+        idx = np.flatnonzero(box)
+        if len(idx) == 0:
+            spots.append([label, f"{lat:.4f}, {lon:.4f}", bits_label(want), "no road within 1 km", ""])
+            continue
+        d = haversine(lat, lon, vlat[idx], vlon[idx])
+        j = idx[int(np.argmin(d))]
+        e = int(vown[j])
+        got = int(g.edge_flags[e]) & (FLAG_BUILTUP | FLAG_UB)
+        ok = got == want
+        agree += ok
+        spots.append([label, f"{lat:.4f}, {lon:.4f}", bits_label(want), f"{bits_label(got)} ({CLASS_NAMES[g.edge_class[e]]}, {float(d.min()):.0f} m)", "ok" if ok else "**differs**"])
+    return {
+        "by_class": by_class,
+        "builtup_km": float(km[built].sum()),
+        "ub_km": float(km[ub].sum()),
+        "builtup_edges": int(built.sum()),
+        "ub_edges": int(ub.sum()),
+        "residential_share": share_res,
+        "major_share": share_major,
+        "spots": spots,
+        "spots_agree": agree,
+    }
+
+
+def bits_label(bits: int) -> str:
+    if bits & FLAG_UB:
+        return "built-up, УБ"
+    if bits & FLAG_BUILTUP:
+        return "built-up"
+    return "rural"
+
+
+def _decimals_ok(v: float) -> bool:
+    return abs(round(v, 4) - v) < 1e-9
+
+
+def outline_checks(o: dict, checks: Checks) -> dict:
+    w, s, e, n = MONGOLIA_BBOX
+    checks.add("outline.json version 1", o.get("version") == 1)
+    pts_bad = 0
+    pts_total = 0
+    rings_bad = 0
+
+    def check_ring(r, closed: bool) -> None:
+        nonlocal pts_bad, pts_total, rings_bad
+        if closed and (len(r) < 4 or r[0] != r[-1]):
+            rings_bad += 1
+        if not closed and len(r) < 2:
+            rings_bad += 1
+        for p in r:
+            pts_total += 1
+            if len(p) != 2 or not (w - 0.1 <= p[0] <= e + 0.1 and s - 0.1 <= p[1] <= n + 0.1) or not (_decimals_ok(p[0]) and _decimals_ok(p[1])):
+                pts_bad += 1
+
+    for r in o.get("country", []):
+        check_ring(r, True)
+    for a in o.get("aimags", []):
+        for r in a["rings"]:
+            check_ring(r, True)
+    for lake in o.get("lakes", []):
+        for r in lake["rings"]:
+            check_ring(r, True)
+    for road in o.get("roads", []):
+        check_ring(road["coords"], False)
+    names = [a["name"] for a in o.get("aimags", [])]
+    lake_names = [x["name"] for x in o.get("lakes", [])]
+
+    def cyr(name: str) -> bool:
+        return bool(name) and has_cyrillic(name) and not any(ch.isascii() and ch.isalpha() for ch in name) and not has_traditional(name)
+
+    checks.add("outline: a country outline", len(o.get("country", [])) >= 1)
+    checks.add("outline: 22 aimags incl. Улаанбаатар, unique Cyrillic names", len(names) == 22 and "Улаанбаатар" in names and len(set(names)) == 22 and all(cyr(x) for x in names), f"{len(names)}")
+    checks.add("outline: lakes have Cyrillic names", bool(lake_names) and all(cyr(x) for x in lake_names), f"{len(lake_names)} lakes")
+    checks.add("outline: roads are class 1 or 2", all(r.get("cls") in (1, 2) for r in o.get("roads", [])) and bool(o.get("roads")))
+    checks.add("outline: rings closed (>= 4 points), lines >= 2 points", rings_bad == 0, f"{rings_bad} bad")
+    checks.add("outline: coordinates [lon, lat], 4 decimals, inside the Mongolia bbox", pts_bad == 0, f"{pts_bad} of {pts_total} bad")
+    roads_by_cls = {c: sum(1 for r in o.get("roads", []) if r["cls"] == c) for c in (1, 2)}
+    return {
+        "summary": f"{len(names)} aimags, {len(lake_names)} lakes, {len(o.get('roads', []))} road lines, {fmt_int(pts_total)} points",
+        "points": pts_total,
+        "roads_by_cls": roads_by_cls,
+        "lakes": lake_names,
+    }
+
+
 def nearest_node(g: Graph, lat: float, lon: float) -> tuple[int, float]:
     d = haversine(lat, lon, g.node_lat / g.scale, g.node_lon / g.scale)
     i = int(np.argmin(d))
@@ -495,7 +647,13 @@ def table(header: list[str], rows: list[list[str]]) -> str:
 def main() -> int:
     t0 = time.time()
     checks = Checks()
-    files = {"graph": DATA / "graph.bin.gz", "places": DATA / "places.json", "fuel": DATA / "fuel.json", "meta": DATA / "meta.json"}
+    files = {
+        "graph": DATA / "graph.bin.gz",
+        "places": DATA / "places.json",
+        "fuel": DATA / "fuel.json",
+        "outline": DATA / "outline.json",
+        "meta": DATA / "meta.json",
+    }
     missing = [str(p) for p in files.values() if not p.exists()]
     if missing:
         print("missing: " + ", ".join(missing), file=sys.stderr)
@@ -511,6 +669,7 @@ def main() -> int:
         return 1
     slat, slon, owner = structural_checks(g, checks)
     geo_info = geometry_checks(g, slat, slon, owner, checks)
+    builtup_info = builtup_checks(g, slat, slon, owner, checks)
 
     places = json.loads(files["places"].read_text(encoding="utf-8"))
     fuel = json.loads(files["fuel"].read_text(encoding="utf-8"))
@@ -553,8 +712,21 @@ def main() -> int:
     w, s, e, n = MONGOLIA_BBOX
     checks.add("fuel stations inside the Mongolia bbox", all(s <= x["lat"] <= n and w <= x["lon"] <= e for x in fuel["stations"]))
     checks.add("no traditional script in fuel names/brands", not any(has_traditional(x.get("name", "") + x.get("brand", "")) for x in fuel["stations"]))
+    bad_fuel = [
+        v
+        for x in fuel["stations"]
+        for v in (x.get("name"), x.get("brand"))
+        if v is not None and (not has_cyrillic(v) or has_latin(v) or any(q in v for q in "\"'«»“”") or re.search(r"(?i)\bштс\b|шатахуун түгээх|\bххк\b", v))
+    ]
+    checks.add("fuel names/brands: Cyrillic, no Latin letters, quotes, «ШТС» or «ХХК»", not bad_fuel, ", ".join(sorted(set(bad_fuel))[:6]))
+    latin_places = [p["name"] for p in P if has_latin(p["name"])]
+    checks.add("place names: no Latin letters", not latin_places, ", ".join(latin_places[:6]))
+    lower_places = [p["name"] for p in P if p["name"][:1].islower()]
+    checks.add("place names start with a capital or a digit", not lower_places, ", ".join(lower_places[:6]))
+    outline = json.loads(files["outline"].read_text(encoding="utf-8"))
+    outline_info = outline_checks(outline, checks)
     meta_ok = True
-    for key in ("graph", "places", "fuel"):
+    for key in ("graph", "places", "fuel", "outline"):
         body = files[key].read_bytes()
         entry = meta["files"][key]
         meta_ok &= entry["bytes"] == len(body) and entry["sha256"] == hashlib.sha256(body).hexdigest() and entry["path"] == f"data/{files[key].name}"
@@ -565,7 +737,7 @@ def main() -> int:
         counts["nodes"] == g.N and counts["edges"] == g.E and counts["shapePoints"] == g.G and counts["places"] == len(P) and counts["fuel"] == len(fuel["stations"]),
     )
     checks.add("meta.json roadKm = sum of edge lengths", abs(counts["roadKm"] - g.edge_len.astype(np.float64).sum() / 1000) < 0.2)
-    sizes = {k: files[k].stat().st_size for k in ("graph", "places", "fuel")}
+    sizes = {k: files[k].stat().st_size for k in ("graph", "places", "fuel", "outline")}
     for k, b in sizes.items():
         checks.add(f"{files[k].name} within budget ({fmt_int(BUDGET[k])} bytes)", b <= BUDGET[k], f"{fmt_int(b)} bytes")
 
@@ -627,6 +799,8 @@ def main() -> int:
             "stats": stats,
             "sizes": sizes,
             "geo": geo_info,
+            "builtup": builtup_info,
+            "outline": outline_info,
             "places": P,
             "fuel": fuel["stations"],
             "dist_rows": dist_rows,
@@ -677,6 +851,7 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
         ["graph.bin.gz", fmt_int(sizes["graph"]), fmt_int(BUDGET["graph"]), f"{sizes['graph'] / BUDGET['graph'] * 100:.0f}%", f"{fmt_int(ctx['raw'])} bytes uncompressed"],
         ["places.json", fmt_int(sizes["places"]), fmt_int(BUDGET["places"]), f"{sizes['places'] / BUDGET['places'] * 100:.0f}%", f"{len(ctx['places'])} places"],
         ["fuel.json", fmt_int(sizes["fuel"]), fmt_int(BUDGET["fuel"]), f"{sizes['fuel'] / BUDGET['fuel'] * 100:.0f}%", f"{len(ctx['fuel'])} stations"],
+        ["outline.json", fmt_int(sizes["outline"]), fmt_int(BUDGET["outline"]), f"{sizes['outline'] / BUDGET['outline'] * 100:.0f}%", ctx["outline"].get("summary", "")],
     ]
     L.append(table(["File", "Bytes", "Budget", "Used", "Notes"], rows))
     L.append("")
@@ -710,7 +885,7 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
         L.append(
             f"- Split at junctions: {fmt_int(gstats.get('raw_nodes', 0))} nodes, {fmt_int(gstats.get('raw_edges', 0))} edges "
             f"({gstats.get('loops_split', 0)} closed loops split in two). Main component kept: {fmt_int(gstats.get('nodes_before_merge', 0))} nodes; "
-            f"merging degree-2 nodes with identical class, surface, name and direction removed "
+            f"merging degree-2 nodes with identical class, surface, name, direction and built-up bits removed "
             f"{fmt_int(gstats.get('nodes_before_merge', 0) - gstats.get('nodes', 0))} nodes "
             f"({fmt_int(gstats.get('edges_before_merge', 0))} -> {fmt_int(gstats.get('edges', 0))} edges)."
         )
@@ -775,6 +950,47 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
         )
         L.append("")
 
+    bu = ctx.get("builtup") or {}
+    bst = stats.get("builtup", {})
+    if bu:
+        L.append("### Built-up flags (edgeFlags bits 4–5)")
+        L.append("")
+        L.append(
+            f"{fmt_int(bu['builtup_km'])} km of road ({fmt_int(bu['builtup_edges'])} edges) carry bit 4 (built-up); "
+            f"{fmt_int(bu['ub_km'])} km ({fmt_int(bu['ub_edges'])} edges) also carry bit 5 (Улаанбаатар's six urban districts). "
+            "An edge is built-up when the point halfway along its OSM geometry lies inside landuse=residential/commercial/retail/industrial "
+            "or inside a settlement's extent: its place polygon where OSM has one, else a disc around the place node. "
+            "Each junction-to-junction piece is classified on its own and degree-2 merging never joins pieces with different bits, "
+            "so a highway entering a town changes flag at the first junction inside it."
+        )
+        L.append("")
+        if bst:
+            radius = bst.get("node_radius_m", {})
+            eq = bst.get("place_polygon_eq_radius_m", {})
+            L.append(
+                "- Disc radius for settlements mapped only as a node: "
+                + ", ".join(f"{k} {v / 1000:g} km" for k, v in radius.items())
+                + ". Chosen as the 75th percentile of the equivalent radius √(area/π) of the settlements that do have a place polygon; "
+                + "in this extract: "
+                + ", ".join(f"{k} p50 {v['p50']} m / p75 {v['p75']} m / p90 {v['p90']} m (n = {v['n']})" for k, v in eq.items())
+                + "."
+            )
+            c = bst.get("counts", {})
+            L.append("- Sources: " + ", ".join(f"{k} {v}" for k, v in c.items()) + ".")
+            L.append(
+                "- Landuse area: " + ", ".join(f"{k} {fmt_int(v)} km²" for k, v in bst.get("landuse_km2", {}).items())
+                + f". Urban districts for bit 5: {', '.join(bst.get('ub_urban_districts', []))} ({fmt_int(bst.get('ub_urban_km2', 0))} km², most of it countryside; "
+                "only the built-up part gets the bit). Налайх, Багануур and Багахангай get bit 4 only."
+            )
+        L.append(f"- Residential streets flagged: {bu['residential_share'] * 100:.0f}%; motorway/trunk/primary km flagged: {bu['major_share'] * 100:.0f}%.")
+        L.append("")
+        L.append(table(["Class", "km", "built-up km", "share", "УБ km"], bu["by_class"]))
+        L.append("")
+        L.append(f"Spot checks, nearest motorway–tertiary edge ({bu['spots_agree']} of {len(bu['spots'])} as expected):")
+        L.append("")
+        L.append(table(["Place", "lat, lon", "expected", "found", ""], bu["spots"]))
+        L.append("")
+
     L.append("## Round-trip and consistency checks")
     L.append("")
     for name, ok, detail in checks.rows:
@@ -817,7 +1033,7 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
     if pst:
         miss = pst.get("aimag_centres_missing", [])
         L.append(f"- Aimag centres matched by name and aimag polygon: {21 - len(miss)} of 21" + (f"; missing: {', '.join(miss)}" if miss else "") + ".")
-        L.append(f"- Same name within 5 km in the same family (settlement / lake / pass / border / camp) merged: {pst.get('deduplicated', 0)}; e.g. " + "; ".join(pst.get("dedupe_examples", [])[:6]) + ".")
+        L.append(f"- Same name within 5 km in the same family (settlement / lake / pass / border / camp), or a settlement area and a settlement of the same kind in the same soum within 10 km (the area's centre can lie off the village: Түнэл), merged: {pst.get('deduplicated', 0)}; e.g. " + "; ".join(pst.get("dedupe_examples", [])[:6]) + ".")
         L.append(f"- Suburbs/neighbourhoods more than 6 km from any city or town, kept as villages: {pst.get('suburbs_outside_towns_as_village', 0)}.")
         if pst.get("ub_districts_from_boundaries"):
             L.append(f"- UB districts added from admin_level 6 boundaries (no place node of that name): {', '.join(pst['ub_districts_from_boundaries'])}.")
@@ -858,6 +1074,45 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
     L.append("")
     L.append(table(["Place", "Kind", "Aimag / soum", "Snap"], [[p["name"], p["kind"], f"{p.get('aimag', '')} / {p.get('soum', '')}", f"{p['snapM'] / 1000:.1f} km"] for p in ctx["worst"]]))
     L.append("")
+    ost = stats.get("outline", {})
+    oi = ctx.get("outline") or {}
+    if ost:
+        L.append("## Overview outline (outline.json)")
+        L.append("")
+        tol = ost.get("tolerance_m", {})
+        pts = ost.get("points", {})
+        L.append(
+            f"Douglas–Peucker in metres: country {tol.get('country')} m, aimags {tol.get('aimags')} m, lakes {tol.get('lakes')} m, roads {tol.get('roads')} m; "
+            f"coordinates rounded to 4 decimals. Points: country {fmt_int(pts.get('country', 0))}, aimags {fmt_int(pts.get('aimags', 0))}, "
+            f"lakes {fmt_int(pts.get('lakes', 0))}, roads {fmt_int(pts.get('roads', 0))}."
+        )
+        L.append("")
+        rd = ost.get("roads", {})
+        for k, label in (("1", "Trunk"), ("2", "Primary")):
+            r = rd.get(k)
+            if r:
+                L.append(
+                    f"- {label}: {r['strokes']} lines, {fmt_int(r['km'])} km (joined through junctions where the road runs on within 50°); "
+                    f"{r['dropped_short']} pieces under 500 m left out ({r['dropped_km']} km: slip roads, roundabouts)."
+                )
+        L.append(f"- Lakes of 50 km² or more with a Cyrillic name ({ost.get('lake_count', 0)}): " + ", ".join(ost.get("lakes", [])) + ".")
+        L.append("")
+    pn = stats.get("places", {})
+    if pn.get("changed") or pn.get("dropped_examples"):
+        L.append("## Place names")
+        L.append("")
+        ch = pn.get("changed", [])
+        L.append(
+            f"{len(ch)} names were tidied (look-alike Latin letters, generic terms, Soviet-map «-Даба» and «-Нур», a known typo, case, notes in brackets): "
+            + "; ".join(ch[:40])
+            + ("; …" if len(ch) > 40 else "")
+            + ". The original spelling stays searchable in `alt`."
+        )
+        L.append("")
+        dx = pn.get("dropped_examples", [])
+        if dx:
+            L.append("Names not shown (the place is left out, nothing is guessed): " + "; ".join(dx) + ".")
+            L.append("")
     fst = stats.get("fuel", {})
     if fst:
         L.append("## Fuel")
@@ -865,9 +1120,24 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
         L.append(
             f"{fst.get('osm_objects', 0)} amenity=fuel objects; {fst.get('outside_mongolia', 0)} outside Mongolia dropped; "
             f"{fst.get('merged_node_and_area', 0)} forecourt polygons merged with a node inside them; "
+            f"{fst.get('autogas_only_dropped', 0)} autogas-only stations left out ({', '.join(fst.get('autogas_only_examples', []))}: a petrol or diesel car cannot fill up there); "
+            f"{fst.get('closed_dropped', 0)} marked closed left out; "
             f"{fst.get('stations', 0)} stations, {fst.get('with_name', 0)} with a name, {fst.get('with_brand', 0)} with a brand."
         )
         L.append("")
+        if fst.get("brands"):
+            L.append(
+                f"Names and brands are normalised by `zamch_data/fuel_names.py` (alias table and evidence there): {fst.get('osm_names_distinct', 0)} distinct OSM names "
+                f"become {fst.get('shown_names_distinct', 0)} distinct shown names; {fst.get('osm_names_dropped', 0)} named objects show no name "
+                "(generic words such as «ШТС», «шатахуун түгээх газар», «Petrol»; notes such as «Open - 2026»; Latin names with no Cyrillic form in use), "
+                "and the app falls back to the brand or «ШТС»."
+            )
+            L.append("")
+            L.append("- Brands: " + ", ".join(f"{k} {v}" for k, v in fst["brands"].items()) + ".")
+            other = {k: v for k, v in fst.get("names", {}).items() if k not in fst["brands"]}
+            if other:
+                L.append("- Other names shown: " + ", ".join(f"{k} {v}" for k, v in other.items()) + ".")
+            L.append("")
     REPORT.write_text("\n".join(L) + "\n", encoding="utf-8")
 
 

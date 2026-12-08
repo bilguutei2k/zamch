@@ -1,31 +1,120 @@
-import { RoutingError } from './errors';
+import { RoutingError, type RoutingErrorDetail } from './errors';
+
+/** Nothing has arrived for this long: the download is reported as stalled (it keeps waiting). */
+export const STALL_WARN_MS = 8_000;
+/**
+ * Nothing has arrived for this long: the download fails with
+ * RoutingError('network', detail 'stalled'). A dead mobile link often leaves
+ * the request hanging instead of failing; this turns it into an error the
+ * person can retry.
+ */
+export const STALL_TIMEOUT_MS = 20_000;
+/**
+ * Longest any one file may take in total, even while bytes trickle in. Ten
+ * minutes still lets the 2.8 MB graph through at about 5 KB/s (a GPRS-class
+ * link); slower than that, a retry later is the better advice.
+ */
+export const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+
+export interface FetchOptions {
+  /** Aborting it cancels the download (rejects with a 'network' RoutingError). */
+  signal?: AbortSignal;
+  /** Called on every chunk; `total` as described on fetchBytes. */
+  onProgress?: (loaded: number, total: number | null) => void;
+  /** true once nothing has arrived for stallWarnMs, false when bytes flow again. */
+  onStall?: (stalled: boolean) => void;
+  stallWarnMs?: number;
+  stallTimeoutMs?: number;
+  timeoutMs?: number;
+}
+
+type Timer = ReturnType<typeof setTimeout>;
 
 /**
  * Downloads a file as bytes, reporting progress per chunk. `total` is the
  * Content-Length when the server sent one for the bytes we actually receive
  * (null when the response is content-encoded, since the browser then hands
  * us more bytes than the header says).
+ *
+ * Never hangs: the request fails with RoutingError('network') and detail
+ * 'stalled' when no byte (or no response) arrives for stallTimeoutMs, and
+ * with detail 'timeout' after timeoutMs in total. Both clocks also cover
+ * waiting for the response headers.
  */
-export async function fetchBytes(
-  url: string,
-  onProgress?: (loaded: number, total: number | null) => void,
-  signal?: AbortSignal,
-): Promise<Uint8Array> {
-  let res: Response;
-  try {
-    res = await fetch(url, { signal });
-  } catch (cause) {
-    throw new RoutingError('network', `Could not download ${url}`, { cause });
-  }
-  if (!res.ok) throw new RoutingError('network', `${url}: HTTP ${res.status}`);
-  const encoding = res.headers.get('content-encoding');
-  const lengthHeader = res.headers.get('content-length');
-  const parsed = lengthHeader === null ? NaN : Number(lengthHeader);
-  const total = (encoding && encoding !== 'identity') || !(parsed >= 0) ? null : parsed;
+export async function fetchBytes(url: string, opts: FetchOptions = {}): Promise<Uint8Array> {
+  const { signal, onProgress, onStall } = opts;
+  const stallWarnMs = opts.stallWarnMs ?? STALL_WARN_MS;
+  const stallTimeoutMs = opts.stallTimeoutMs ?? STALL_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+
+  const ctrl = new AbortController();
+  let stopped = false;
+  let rejectStop!: (e: RoutingError) => void;
+  // Settles only when the download is stopped; raced against every await so a
+  // fetch implementation that ignores the abort signal cannot hang us either.
+  const stop = new Promise<never>((_, reject) => (rejectStop = reject));
+  stop.catch(() => {});
+  const halt = (detail: RoutingErrorDetail | null) => {
+    if (stopped) return;
+    stopped = true;
+    const message =
+      detail === 'stalled'
+        ? `${url}: no data for ${Math.round(stallTimeoutMs / 1000)} s`
+        : detail === 'timeout'
+          ? `${url}: not finished after ${Math.round(timeoutMs / 1000)} s`
+          : `Download of ${url} was cancelled`;
+    rejectStop(new RoutingError('network', message, detail ? { detail } : undefined));
+    ctrl.abort();
+  };
+
+  let warnTimer: Timer | undefined;
+  let stallTimer: Timer | undefined;
+  let stalled = false;
+  const arm = () => {
+    clearTimeout(warnTimer);
+    clearTimeout(stallTimer);
+    if (stalled) {
+      stalled = false;
+      onStall?.(false);
+    }
+    warnTimer = setTimeout(() => {
+      if (stopped) return;
+      stalled = true;
+      onStall?.(true);
+    }, stallWarnMs);
+    stallTimer = setTimeout(() => halt('stalled'), stallTimeoutMs);
+  };
+  const overallTimer = setTimeout(() => halt('timeout'), timeoutMs);
+  const onOuterAbort = () => halt(null);
+  if (signal?.aborted) halt(null);
+  else signal?.addEventListener('abort', onOuterAbort, { once: true });
 
   try {
+    arm();
+    let res: Response;
+    try {
+      res = await Promise.race([fetch(url, { signal: ctrl.signal }), stop]);
+    } catch (cause) {
+      if (cause instanceof RoutingError) throw cause;
+      throw new RoutingError('network', `Could not download ${url}`, { cause });
+    }
+    if (!res.ok) {
+      res.body?.cancel().catch(() => {});
+      throw new RoutingError('network', `${url}: HTTP ${res.status}`);
+    }
+    const encoding = res.headers.get('content-encoding');
+    const lengthHeader = res.headers.get('content-length');
+    const parsed = lengthHeader === null ? NaN : Number(lengthHeader);
+    const total = (encoding && encoding !== 'identity') || !(parsed >= 0) ? null : parsed;
+
     if (!res.body) {
-      const bytes = new Uint8Array(await res.arrayBuffer());
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(await Promise.race([res.arrayBuffer(), stop]));
+      } catch (cause) {
+        if (cause instanceof RoutingError) throw cause;
+        throw new RoutingError('network', `Download of ${url} was interrupted`, { cause });
+      }
       onProgress?.(bytes.length, total);
       return bytes;
     }
@@ -33,12 +122,20 @@ export async function fetchBytes(
     const chunks: Uint8Array[] = [];
     let loaded = 0;
     onProgress?.(0, total);
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.length;
-      onProgress?.(loaded, total);
+    try {
+      for (;;) {
+        const { done, value } = await Promise.race([reader.read(), stop]);
+        if (done) break;
+        if (value.length === 0) continue;
+        arm();
+        chunks.push(value);
+        loaded += value.length;
+        onProgress?.(loaded, total);
+      }
+    } catch (cause) {
+      reader.cancel().catch(() => {});
+      if (cause instanceof RoutingError) throw cause;
+      throw new RoutingError('network', `Download of ${url} was interrupted`, { cause });
     }
     if (chunks.length === 1) return chunks[0];
     const out = new Uint8Array(loaded);
@@ -48,13 +145,17 @@ export async function fetchBytes(
       off += c.length;
     }
     return out;
-  } catch (cause) {
-    throw new RoutingError('network', `Download of ${url} was interrupted`, { cause });
+  } finally {
+    stopped = true;
+    clearTimeout(warnTimer);
+    clearTimeout(stallTimer);
+    clearTimeout(overallTimer);
+    signal?.removeEventListener('abort', onOuterAbort);
   }
 }
 
-export async function fetchJson(url: string, signal?: AbortSignal): Promise<unknown> {
-  const bytes = await fetchBytes(url, undefined, signal);
+export async function fetchJson(url: string, opts?: FetchOptions): Promise<unknown> {
+  const bytes = await fetchBytes(url, opts);
   try {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch (cause) {

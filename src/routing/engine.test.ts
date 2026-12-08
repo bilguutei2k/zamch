@@ -17,7 +17,7 @@ const bwd = (e: FxEdge) => e.oneway !== 'ab';
 
 function edgeCost(e: FxEdge, profile: Profile): number {
   const surface = e.surface ?? 'unknown';
-  const t = Math.fround(e.len!) / (speedKmh(e.cls ?? ROAD_CLASS.track, surface) / 3.6);
+  const t = Math.fround(e.len!) / (speedKmh(e.cls ?? ROAD_CLASS.track, surface, e.area ?? 'open') / 3.6);
   if (profile === 'fastest' || surface === 'paved') return t;
   return t * PAVED_PROFILE_PENALTY[surface];
 }

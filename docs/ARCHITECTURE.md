@@ -47,7 +47,11 @@ All produced by `npm run data` (= `python3 pipeline/build_data.py`).
 - `meta.json` — `DataMeta`.
 - `outline.json` — `OutlineFile`: country, aimag and large-lake outlines and the trunk/primary roads, simplified, for the SVG overview map (≤ 150 KB raw).
 
-Size budget: `graph.bin.gz` ≤ 3.0 MB, `places.json` ≤ 400 KB, `fuel.json` ≤ 120 KB.
+Size budget: `graph.bin.gz` ≤ 3.0 MB, `places.json` ≤ 400 KB, `fuel.json` ≤ 120 KB,
+`outline.json` ≤ 150 KB. `meta.json` lists all four under `files`; its dates
+are UTC and the UI shows them as Ulaanbaatar dates. Station names and brands go
+through the alias table in `pipeline/zamch_data/fuel_names.py`; place names are
+checked by the validator (no Latin letters, capitalised, duplicates merged).
 
 ### `graph.bin` format v1
 
@@ -106,6 +110,18 @@ node is reachable (oneway restrictions aside). Node ids in `places.json`
   person actually is. `too-far-from-road` beyond 25 km.
 - `placesAlong` / `fuelAlong`: corridor search against the route polyline;
   returns items sorted by `distM`.
+- Urban speed caps from edgeFlags bits 4–5 (`URBAN_CAP_KMH` in `speeds.ts`):
+  speed = min(class/surface speed, cap); 25 km/h in Улаанбаатар's built-up
+  area, 40 km/h in other built-up areas.
+- `roads(bbox, classes)` returns road geometry for the map from the same
+  graph (spatial grid query, capped at 400k vertices, classes in priority
+  order).
+- Downloads fail after 20 s without bytes (`detail: 'stalled'`) or 10 min in
+  total (`detail: 'timeout'`); progress reports `phase: download | stalled |
+  build`. A failed load can be retried by calling `load()` again.
+- `src/places/region.ts`: `isInsideMongolia(lat, lon)` (country polygon from
+  outline.json with a 2 km margin; bbox before it loads). `PlaceIndex.locate()`
+  names a position by the settlement it is in or near.
 
 ## Places search (`src/places`)
 
@@ -115,7 +131,9 @@ node is reachable (oneway restrictions aside). Node ids in `places.json`
   «arvaiheer», «murun», «khovsgol», «hovsgol», «ulgii») via a
   Latin→Cyrillic folding plus the OSM `latin` field, prefix and in-word
   matches, ranked by match quality then `rank`.
-- `nearest()` labels a GPS position («Хужирт орчим»).
+- `locate(p)` names a position by the settlement it lies in (the name alone)
+  or is near («Хужирт орчим»); `nearest()` is `locate()?.place`. A named city
+  quarter returns its city.
 
 ## Forecast (`src/forecast`)
 
@@ -123,23 +141,34 @@ node is reachable (oneway restrictions aside). Node ids in `places.json`
   including both ends, deduplicated by 0.1° model cell. Open-Meteo charges one
   call per location against a per-IP quota that CGNAT users share, so this
   is kept small, and responses are cached on the device per cell for an hour.
-- `fetchForecast(points, {signal})` — one Open-Meteo request for all points;
-  `timeformat=unixtime`, `wind_speed_unit=ms`, 4 forecast days, hourly:
+- `fetchForecast(points, {signal})` — one Open-Meteo request for the points
+  not already in the on-device cache (per 0.1° cell, reused for 1 h, kept as
+  a fallback for 6 h); passes get their own sample point (`include`);
+  `timeformat=unixtime`, `wind_speed_unit=ms`, hourly:
   temperature_2m, apparent_temperature, wind_speed_10m, wind_gusts_10m,
   wind_direction_10m, snowfall, precipitation, weather_code, visibility,
-  snow_depth. Typed errors: `offline`, `timeout`, `rate-limited` (with
-  Retry-After), `server`, `bad-response`.
+  snow_depth, 5 forecast days from the last UTC midnight (≥ 96 h ahead).
+  Typed errors: `offline` (navigator.onLine false), `timeout` (no answer in
+  25 s or a failed connection while online), `rate-limited` (with
+  Retry-After when the server sends it), `server`, `bad-response`. A response
+  served by the service worker's fallback cache sets `fromCache` and its real
+  `fetchedAt`.
 - `sun.ts` — NOAA solar position; altitude at (lat, lon, time); civil dawn and
   dusk. "Dark" means the sun is below −6°.
 - `hazards.ts` — thresholds as exported constants (shown on the About page):
   cold, wind, snow, blizzard (wind + falling or lying snow), visibility, dark.
-- `planTrip(...)` → `TripPlan`: ETA at every vertex (nominal time ÷
+- Hazards compare values as they are shown (whole °C, whole m/s, 0.1 cm,
+  50 m), so a chip never disagrees with the number beside it.
+- `planTrip(...)` → `PlannedTrip` (a `TripPlan` with `coldest` and
+  `windiest` as `{value, distM, time}`): ETA at every vertex (nominal time ÷
   speedFactor), conditions at each stop and along the route (nearest sample in
-  distance, linear in time), merged `HazardSpan`s, darkness, min temperature,
-  max gust, the longest fuel gap.
+  distance, linear in time; every number is a real forecast for a real
+  place), merged `HazardSpan`s, darkness, the longest fuel gap.
 - `rankDepartures(...)` → `DepartureOption[]` for hourly departures across the
   forecast window, scored by severe-hazard time, hazard time, darkness, and a
-  small penalty for leaving in the middle of the night.
+  small penalty for leaving between 23:00 and 05:00. For trips over
+  `LONG_TRIP_S` (14 h of nonstop driving) darkness is left out of the score,
+  since such a trip will stop overnight anyway; the UI says so.
 
 All of `src/forecast` is pure functions plus one fetch; it is unit-tested
 without the network using a recorded response fixture.
@@ -149,19 +178,36 @@ without the network using a recorded response fixture.
 Preact. Hash routes: `#/` (planner), `#/tuhai` (about: method, sources,
 thresholds, speeds, limitations, attributions). Plan state lives in the URL
 (`#/?a=<placeId|lat,lon>&b=<placeId|lat,lon>&t=<unix>&p=fastest|paved`) so a
-plan can be shared as a link. MapLibre is loaded lazily after first paint. See
+plan can be shared as a link. The map is an SVG overview from
+`outline.json` until a route exists; MapLibre is then loaded lazily, tiles
+start at zoom 6, Mongolian roads come from `router.roads()`, and labels are
+drawn on the device from the page's own font (no glyph files). See
 `docs/DESIGN.md` and `docs/COPY.md`.
 
 ## Platform (`src/pwa`, CI)
 
-- Service worker generated at build: precache only the app shell (incl.
-  `places.json`, `fuel.json`, `meta.json`, `outline.json`). The graph, the
-  MapLibre chunk and glyphs are cached the first time they are actually used
-  (never downloaded speculatively). Bounded runtime cache for tiles. Forecast
-  responses: network first; the cache is used only when the network fails or
-  answers 429/5xx, never for entries older than 6 h, and is marked with the
-  `x-zamch-cached-at` header so the page can say how old it is.
+- Service worker generated at build. Install precaches only the app shell
+  (index.html, JS/CSS, web fonts, icons, manifest, the About chunk, and
+  `places.json`, `fuel.json`, `meta.json`, `outline.json`). The road graph,
+  the MapLibre chunk with its CSS and worker are cached the first time the app
+  asks for them, never ahead of time. With Save-Data or on 2G, install
+  downloads nothing (it keeps what the browser already has) and the hourly
+  update check is skipped.
+- Each graph version is cached under its content hash. After a deploy the new
+  graph is not downloaded on install; offline, the previous one is served
+  (marked `x-zamch-stale`) until the new one has been loaded once.
+- Bounded runtime cache for tiles. Forecast responses: always network first;
+  the cache is used only when the request fails or the server answers
+  429/5xx, never for entries 6 h old or older (deleted, also on activate).
+  A cached answer carries `x-zamch-cached-at` (unix seconds) and
+  `x-zamch-fallback` (`offline`, `rate-limited`, `server`); the page shows how
+  old it is. The header names are duplicated in `src/forecast/openMeteo.ts`
+  and must match `src/pwa/config.ts` (a test checks).
 - GitHub Actions: on push to `main` and weekly, download the Geofabrik extract,
-  run the pipeline, build, deploy to GitHub Pages.
+  run the pipeline, test, build, then against `vite preview`: the offline
+  check (`scripts/check-offline.mjs`), the first-visit byte budget (≤ 700 KB,
+  `scripts/perf.mjs --scenarios first-visit,first-visit-2g`), the theme
+  control (`scripts/check-theme.mjs`) and the external links
+  (`scripts/check-links.mjs`, a warning only), and deploy to GitHub Pages.
 - `scripts/shots.mjs`: Playwright screenshots of every screen and state, phone
   (360×780) and desktop (1440×900), light and dark.

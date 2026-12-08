@@ -1,0 +1,82 @@
+/*
+ * The About page: its headings, lists, sources and the speed and hazard
+ * tables. The .page frame and its h1 are in src/styles/app.css, shared with
+ * the not-found page. Imported by AboutPage.tsx (its own chunk).
+ */
+
+.page h2 {
+  margin: var(--s6) 0 var(--s3);
+}
+
+.page h3 {
+  margin: var(--s5) 0 var(--s2);
+}
+
+.about__lead {
+  font: 400 var(--t-m) var(--font);
+}
+
+.about__list {
+  display: grid;
+  gap: var(--s2);
+  padding-left: var(--s4);
+  list-style: disc;
+}
+
+.about__sources dt {
+  margin-top: var(--s3);
+  font-weight: 600;
+}
+
+.about__sources dd {
+  margin: var(--s1) 0 0;
+}
+
+.about__official {
+  margin-top: var(--s4);
+  padding-left: var(--s3);
+  border-left: 2px solid var(--ink);
+}
+
+.about__back {
+  margin-top: var(--s6);
+}
+
+.table-wrap {
+  margin: var(--s4) 0;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  font: 400 var(--t-s) var(--font);
+}
+
+.table caption {
+  padding-bottom: var(--s2);
+  text-align: left;
+  font: 600 var(--t-s) var(--font);
+}
+
+.table th,
+.table td {
+  padding: var(--s2) var(--s2) var(--s2) 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table thead th {
+  font: 500 var(--t-xs) var(--font);
+  color: var(--ink-2);
+  white-space: normal;
+  vertical-align: bottom;
+}
+
+.table tbody th {
+  font-weight: 500;
+}
+
+.table .num {
+  text-align: right;
+}

@@ -1,23 +1,31 @@
 /**
- * Theme control: a disclosure button showing the current choice, opening a
- * small radio group (Систем / Цайвар / Бараан). Arrow keys move between the
- * radios and apply at once; Escape or a click outside closes it.
+ * Theme control: a disclosure button that says what it is and what is chosen
+ * («Харагдац: Автомат»), opening a small radio group (Автомат / Цайвар /
+ * Бараан). Arrow keys move between the radios and apply at once; a click or
+ * tap chooses and closes; Escape or a press outside closes.
  */
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { ThemePref } from './theme';
 
-const LABELS: Record<ThemePref, string> = { system: 'Систем', light: 'Цайвар', dark: 'Бараан' };
+export const THEME_LABELS: Record<ThemePref, string> = { system: 'Автомат', light: 'Цайвар', dark: 'Бараан' };
+const HINTS: Partial<Record<ThemePref, string>> = { system: 'Төхөөрөмжийн тохиргоогоор' };
 const ORDER: ThemePref[] = ['system', 'light', 'dark'];
+export const THEME_TITLE = 'Харагдац';
 
 export function ThemeMenu({ pref, setPref }: { pref: ThemePref; setPref: (p: ThemePref) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
 
+  // Focus the chosen radio as soon as the menu is drawn (a layout effect, not after the
+  // next frame), so an arrow key pressed right after Enter already moves the choice.
+  useLayoutEffect(() => {
+    if (open) root.current?.querySelector<HTMLInputElement>('input:checked')?.focus();
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
-    root.current?.querySelector<HTMLInputElement>('input:checked')?.focus();
     const onDown = (e: PointerEvent) => {
       if (!root.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -41,7 +49,10 @@ export function ThemeMenu({ pref, setPref }: { pref: ThemePref; setPref: (p: The
         }
       }}
       onFocusOut={(e) => {
-        if (open && !root.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+        // Keyboard focus leaving the control closes it. (Pointer presses inside
+        // never move focus: see onMouseDown on the popover.)
+        const next = e.relatedTarget as Node | null;
+        if (open && next && !root.current?.contains(next)) setOpen(false);
       }}
     >
       <button
@@ -52,16 +63,33 @@ export function ThemeMenu({ pref, setPref }: { pref: ThemePref; setPref: (p: The
         aria-controls="theme-pop"
         onClick={() => setOpen(!open)}
       >
-        <span class="vh">Өнгө: </span>
-        {LABELS[pref]}
+        {THEME_TITLE}
+        <span class="theme__value">: {THEME_LABELS[pref]}</span>
         <svg class="theme__caret" width="10" height="6" viewBox="0 0 10 6" aria-hidden="true">
           <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" />
         </svg>
       </button>
-      <fieldset id="theme-pop" class="theme__pop" hidden={!open}>
-        <legend class="theme__legend">Өнгө</legend>
+      <fieldset
+        id="theme-pop"
+        class="theme__pop"
+        hidden={!open}
+        // A press on a label must not take focus away from the radio: losing
+        // focus to nothing used to close the menu before the click landed.
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        <legend class="theme__legend">{THEME_TITLE}</legend>
         {ORDER.map((p) => (
-          <label key={p} class="theme__opt">
+          <label
+            key={p}
+            class="theme__opt"
+            onClick={(e) => {
+              // A pointer click (detail > 0) chooses and closes; keys only choose.
+              if (e.detail > 0) {
+                setPref(p);
+                close(true);
+              }
+            }}
+          >
             <input
               type="radio"
               name="theme"
@@ -74,12 +102,11 @@ export function ThemeMenu({ pref, setPref }: { pref: ThemePref; setPref: (p: The
                   close(true);
                 }
               }}
-              onClick={(e) => {
-                // A pointer click chooses and closes; arrow keys only choose.
-                if ((e as MouseEvent).detail > 0) close(true);
-              }}
             />
-            <span>{LABELS[p]}</span>
+            <span class="theme__text">
+              {THEME_LABELS[p]}
+              {HINTS[p] && <span class="theme__hint">{HINTS[p]}</span>}
+            </span>
           </label>
         ))}
       </fieldset>

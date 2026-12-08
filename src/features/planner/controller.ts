@@ -7,6 +7,10 @@
  * fetch the forecast for the sample points and fill in conditions, hazards and
  * the departure ranking. A newer input always wins: stale results are dropped
  * and the stale forecast request is aborted.
+ *
+ * Connectivity: what failed because the device is offline is tried again by
+ * itself on the 'online' event (places, road network, forecast); a forecast
+ * rate limit with a known wait is tried again when the wait is over.
  */
 
 import type {
@@ -15,26 +19,36 @@ import type {
   DepartureOption,
   Forecast,
   FuelStation,
+  LatLon,
+  LoadProgress,
   Place,
   PlaceSearch,
   Profile,
   Route,
   RouteFailure,
   Router,
-  TripPlan,
 } from '../../contracts';
 import { distanceM } from '../../lib/geo';
-import { formatCoord, nearLabel, placeSubtitle } from '../../lib/format';
-import { HOUR, nextWholeHour } from '../../lib/time';
-import { STOP_MAX_OFFSET_M } from '../../forecast';
+import { formatCoord, formatWhen, nearLabel, placeSubtitle } from '../../lib/format';
+import { HOUR, MINUTE, nextWholeHour } from '../../lib/time';
+import { STOP_MAX_OFFSET_M, passDistances, type PlannedTrip } from '../../forecast';
 import {
-  FORECAST_ERROR,
   FORECAST_READY,
-  GRAPH_ERROR,
+  GRAPH_STALLED,
+  MARKED_POINT,
+  MY_POSITION,
+  OFFLINE,
+  OFFLINE_GENERIC,
   PLACES_ERROR,
+  PLACES_ERROR_OFFLINE,
   ROUTE_FAILURE,
+  departureChanged,
+  forecastErrorText,
+  graphErrorText,
+  graphWait,
   routeFound,
-  type ForecastErrorKind,
+  type ForecastFailure,
+  type RoutingErrorDetail,
   type RoutingErrorKind,
 } from './copy';
 import type { RecentPlan } from './recent';
@@ -48,11 +62,18 @@ export interface Endpoint {
   ref: EndpointRef;
   lat: number;
   lon: number;
-  /** Display name: the place name, «Миний байршил», or «Хужирт орчим». */
+  /** Display name: the place name, «Миний байршил», «Хужирт» or «Хужирт орчим». */
   label: string;
-  /** Second line: place subtitle, or the nearby settlement for a position. */
+  /** Second line: place subtitle; for a position the settlement near it, or «Тэмдэглэсэн цэг». */
   sublabel: string;
+  /** The name without «Миний байршил»: for the list of recent trips and the page title. */
+  plainLabel: string;
   place?: Place;
+  /**
+   * For a position: the settlement it lies in. The trip's own start or end
+   * row stands for it, so the timeline does not list it again at 0 km.
+   */
+  settlement?: Place;
   /** Aimag of the place or of the nearest settlement (time zone note). */
   aimag?: string;
 }
@@ -61,27 +82,39 @@ export type EndpointState =
   | { status: 'empty' }
   | { status: 'pending' }
   | { status: 'ok'; endpoint: Endpoint }
-  | { status: 'unknown' };
+  | { status: 'unknown' }
+  /** A point from a link that lies outside Mongolia. */
+  | { status: 'outside' };
+
+/** download: bytes arriving; stalled: nothing arrived for a while; build: downloaded, being decoded. */
+export type GraphPhase = 'download' | 'stalled' | 'build';
 
 export type GraphState =
   | { status: 'idle' }
-  | { status: 'loading'; loaded: number; total: number | null }
+  | { status: 'loading'; loaded: number; total: number | null; phase: GraphPhase }
   | { status: 'ready' }
-  | { status: 'error'; kind: RoutingErrorKind };
+  | { status: 'error'; kind: RoutingErrorKind; detail?: RoutingErrorDetail };
 
 export type RouteState =
   | { status: 'idle' }
   | { status: 'waiting' }
   | { status: 'routing' }
-  | { status: 'ok'; route: Route; places: AlongItem<Place>[]; fuel: AlongItem<FuelStation>[] }
+  | {
+      status: 'ok';
+      route: Route;
+      places: AlongItem<Place>[];
+      fuel: AlongItem<FuelStation>[];
+      /** With the paved profile: the fastest route between the same points, to compare against. */
+      fastest?: { distanceM: number; durationS: number; surfaceM: Route['surfaceM'] };
+    }
   | { status: 'failed'; reason: RouteFailure }
-  | { status: 'error'; kind: RoutingErrorKind };
+  | { status: 'error'; kind: RoutingErrorKind; detail?: RoutingErrorDetail };
 
 export type ForecastState =
   | { status: 'idle' }
   | { status: 'loading' }
   | { status: 'ok'; forecast: Forecast }
-  | { status: 'error'; kind: ForecastErrorKind };
+  | ({ status: 'error' } & ForecastFailure);
 
 export type RankingState =
   | { status: 'idle' }
@@ -90,8 +123,10 @@ export type RankingState =
 
 export interface PlannerState {
   inputs: PlanInputs;
-  /** Effective departure: inputs.t or the next whole hour. */
+  /** Effective departure: inputs.t, or the next whole hour (no t, or a t already past). */
   departure: number;
+  /** The link's departure had already passed, so the next whole hour is used instead. */
+  departureAdjusted: boolean;
   places: 'loading' | 'ready' | 'error';
   meta: DataMeta | null;
   from: EndpointState;
@@ -99,7 +134,7 @@ export interface PlannerState {
   graph: GraphState;
   route: RouteState;
   forecast: ForecastState;
-  plan: TripPlan | null;
+  plan: PlannedTrip | null;
   ranking: RankingState;
   online: boolean;
 }
@@ -108,7 +143,17 @@ export interface PlannerState {
 /* Dependencies (the real ones are wired in usePlanner.ts)             */
 /* ------------------------------------------------------------------ */
 
-export type PlaceIndexLike = PlaceSearch & { readonly all: readonly Place[] };
+/** Where a position is (src/places PlaceIndex.locate): the settlement, and whether it lies inside it. */
+export interface Located {
+  place: Place;
+  distM: number;
+  inside: boolean;
+}
+
+export type PlaceIndexLike = PlaceSearch & {
+  readonly all: readonly Place[];
+  locate?(p: LatLon, maxM?: number): Located | undefined;
+};
 
 export interface PlanTripInput {
   route: Route;
@@ -136,12 +181,16 @@ export interface PlannerDeps {
   router(): Router;
   /** Called after a failed graph download, so the next attempt starts clean. */
   resetRouter(): void;
-  samplePoints(route: Route): readonly { lat: number; lon: number; distM: number }[];
+  /** Forecast points along the route; `include` gives passes a point of their own. */
+  samplePoints(
+    route: Route,
+    opts: { include: readonly number[] },
+  ): readonly { lat: number; lon: number; distM: number }[];
   fetchForecast(
     points: readonly { lat: number; lon: number; distM: number }[],
     opts: { signal: AbortSignal },
   ): Promise<Forecast>;
-  planTrip(input: PlanTripInput): TripPlan;
+  planTrip(input: PlanTripInput): PlannedTrip;
   rankDepartures(input: RankInput): DepartureOption[];
   bestDepartures(options: DepartureOption[], n: number): DepartureOption[];
   now(): number;
@@ -150,6 +199,10 @@ export interface PlannerDeps {
   /** Runs work after the current frame (departure ranking is the heaviest step). */
   defer(fn: () => void): void;
   isOnline(): boolean;
+  /** Is this point in Mongolia (country outline once known)? Default: always. */
+  isInsideMongolia?(lat: number, lon: number): boolean;
+  /** The main finding of a plan in one sentence, for the departure-change announcement. */
+  describePlan?(plan: PlannedTrip, state: PlannerState): string | null;
 }
 
 /**
@@ -164,6 +217,16 @@ const SAME_POINT_M = 30;
 export const BEST_COUNT = 3;
 /** Progress events are coalesced to at most one state update per this interval. */
 const PROGRESS_INTERVAL_MS = 100;
+/** A link's departure up to this long ago is kept (leaving now-ish); older moves to the next whole hour. */
+export const PAST_GRACE_S = 30 * MINUTE;
+/** A position this close to a settlement is labelled with its name alone, when the index cannot tell. */
+const INSIDE_FALLBACK_M = 2000;
+/** Positions are labelled by settlements up to this far away. */
+const NEAR_M = 30_000;
+/** A rate limit is waited out automatically when the service asks for at most this long. */
+const MAX_AUTO_RETRY_S = 30 * MINUTE;
+/** Departure changes are announced after this pause, so arrowing through times does not chatter. */
+const DEPARTURE_ANNOUNCE_MS = 300;
 
 export function errorKind<K extends string>(err: unknown, kinds: readonly K[], fallback: K): K {
   if (err && typeof err === 'object' && 'kind' in err) {
@@ -173,8 +236,27 @@ export function errorKind<K extends string>(err: unknown, kinds: readonly K[], f
   return fallback;
 }
 
+function errorDetail(err: unknown): RoutingErrorDetail | undefined {
+  const d = err && typeof err === 'object' ? (err as { detail?: unknown }).detail : undefined;
+  return d === 'stalled' || d === 'timeout' ? d : undefined;
+}
+
+function retryAfterS(err: unknown): number | null {
+  const v = err && typeof err === 'object' ? (err as { retryAfterS?: unknown }).retryAfterS : undefined;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+}
+
 const ROUTING_KINDS: readonly RoutingErrorKind[] = ['network', 'corrupt', 'unsupported'];
-const FORECAST_KINDS: readonly ForecastErrorKind[] = ['offline', 'rate-limited', 'server', 'bad-response'];
+/** Kinds src/forecast may report; 'network' and 'offline' both mean the request did not get through. */
+const RAW_FORECAST_KINDS = [
+  'offline',
+  'network',
+  'unreachable',
+  'timeout',
+  'rate-limited',
+  'server',
+  'bad-response',
+] as const;
 
 function isAbort(err: unknown): boolean {
   return !!err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError';
@@ -196,6 +278,8 @@ export class PlannerController {
   private generation = 0;
   private graphPromise: Promise<DataMeta> | null = null;
   private forecastAbort: AbortController | null = null;
+  private forecastRetry: ReturnType<typeof setTimeout> | undefined;
+  private departureTimer: ReturnType<typeof setTimeout> | undefined;
   private lastProgressAt = 0;
   private disposed = false;
 
@@ -204,6 +288,7 @@ export class PlannerController {
     this.state = {
       inputs: EMPTY_INPUTS,
       departure: nextWholeHour(deps.now()),
+      departureAdjusted: false,
       places: 'loading',
       meta: null,
       from: { status: 'empty' },
@@ -237,6 +322,18 @@ export class PlannerController {
   /** Load the places index and data meta. Call once. */
   start(): void {
     this.loadPlaces();
+    this.loadMeta();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.forecastAbort?.abort();
+    clearTimeout(this.forecastRetry);
+    clearTimeout(this.departureTimer);
+    this.listeners.clear();
+  }
+
+  private loadMeta(): void {
     this.deps
       .loadMeta()
       .then((meta) => this.set({ meta }))
@@ -245,14 +342,9 @@ export class PlannerController {
       });
   }
 
-  dispose(): void {
-    this.disposed = true;
-    this.forecastAbort?.abort();
-    this.listeners.clear();
-  }
-
   private loadPlaces(): void {
     this.set({ places: 'loading' });
+    this.reconcile();
     this.deps
       .loadPlaces()
       .then((index) => {
@@ -262,7 +354,7 @@ export class PlannerController {
       })
       .catch(() => {
         this.set({ places: 'error' });
-        this.deps.announce(PLACES_ERROR);
+        this.deps.announce(this.state.online ? PLACES_ERROR : PLACES_ERROR_OFFLINE);
         this.reconcile();
       });
   }
@@ -276,12 +368,31 @@ export class PlannerController {
     this.ownPositions.set(refToParam(ref), nearby);
   }
 
+  /** The browser's online/offline events. What failed for lack of a connection is tried again. */
   setOnline(online: boolean): void {
     if (online === this.state.online) return;
     this.set({ online });
-    if (online && this.state.forecast.status === 'error' && this.state.forecast.kind === 'offline') {
+    if (!online) {
+      this.deps.announce(this.state.graph.status === 'ready' ? OFFLINE : OFFLINE_GENERIC);
+      return;
+    }
+    if (this.state.places === 'error') this.retryPlaces();
+    const g = this.state.graph;
+    if (g.status === 'error' && g.kind === 'network') this.retryGraph();
+    const f = this.state.forecast;
+    if (f.status === 'ok' && f.forecast.fromCache === true) this.refreshForecast();
+    else if (f.status === 'error' && (f.kind === 'offline' || f.kind === 'unreachable' || f.kind === 'timeout')) {
       this.retryForecast();
     }
+  }
+
+  /**
+   * The country outline arrived: points from links are checked against the
+   * border now, not the bounding box (a point just over the border becomes
+   * «outside»).
+   */
+  regionChanged(): void {
+    this.reconcile();
   }
 
   /** New inputs from the URL. */
@@ -308,6 +419,16 @@ export class PlannerController {
     this.fetchForecastFor(this.generation, r.route);
   }
 
+  /**
+   * Ask again for a forecast that came from the stored copy. The copy stays on
+   * screen meanwhile and is kept if the new request fails too.
+   */
+  refreshForecast(): void {
+    const r = this.state.route;
+    if (r.status !== 'ok' || this.state.forecast.status !== 'ok') return;
+    this.fetchForecastFor(this.generation, r.route, true);
+  }
+
   /* ---------------------------------------------------------------- */
 
   private resolve(ref: EndpointRef | null): EndpointState {
@@ -315,7 +436,7 @@ export class PlannerController {
     if (ref.kind === 'place') {
       if (this.state.places === 'loading') return { status: 'pending' };
       const place = this.placesIndex?.byId(ref.id);
-      if (!place) return { status: 'unknown' };
+      if (!place) return this.state.places === 'error' ? { status: 'pending' } : { status: 'unknown' };
       return {
         status: 'ok',
         endpoint: {
@@ -324,24 +445,54 @@ export class PlannerController {
           lon: place.lon,
           label: place.name,
           sublabel: placeSubtitle(place),
+          plainLabel: place.name,
           place,
           aimag: place.aimag,
         },
       };
     }
+    if (this.deps.isInsideMongolia && !this.deps.isInsideMongolia(ref.lat, ref.lon)) return { status: 'outside' };
     if (this.state.places === 'loading') return { status: 'pending' };
-    const near = this.placesIndex?.nearest({ lat: ref.lat, lon: ref.lon }, 30000);
-    const nearText = near ? nearLabel(near.name) : formatCoord(ref.lat, ref.lon);
-    const own = this.ownPositions.has(refToParam(ref));
+    const p = { lat: ref.lat, lon: ref.lon };
+    const index = this.placesIndex;
+    let located: Located | undefined;
+    if (index?.locate) located = index.locate(p, NEAR_M);
+    else {
+      const near = index?.nearest(p, NEAR_M);
+      if (near) {
+        const d = distanceM(near, p);
+        located = { place: near, distM: d, inside: d <= INSIDE_FALLBACK_M };
+      }
+    }
+    // «Хужирт» when the point lies in it, «Хужирт орчим» when only near.
+    const name = located ? (located.inside ? located.place.name : nearLabel(located.place.name)) : null;
+    const settlement = located?.inside ? located.place : undefined;
+    if (this.ownPositions.has(refToParam(ref))) {
+      return {
+        status: 'ok',
+        endpoint: {
+          ref,
+          lat: ref.lat,
+          lon: ref.lon,
+          label: MY_POSITION,
+          sublabel: name ?? '',
+          plainLabel: name ?? MY_POSITION,
+          settlement,
+          aimag: located?.place.aimag,
+        },
+      };
+    }
     return {
       status: 'ok',
       endpoint: {
         ref,
         lat: ref.lat,
         lon: ref.lon,
-        label: own ? 'Миний байршил' : nearText,
-        sublabel: own ? nearText : formatCoord(ref.lat, ref.lon),
-        aimag: near?.aimag,
+        label: name ?? MARKED_POINT,
+        sublabel: name ? MARKED_POINT : formatCoord(ref.lat, ref.lon),
+        plainLabel: name ?? formatCoord(ref.lat, ref.lon),
+        settlement,
+        aimag: located?.place.aimag,
       },
     };
   }
@@ -350,9 +501,11 @@ export class PlannerController {
     const { inputs } = this.state;
     const from = this.resolve(inputs.a);
     const to = this.resolve(inputs.b);
-    const departure = inputs.t ?? nextWholeHour(this.deps.now());
-    const departureChanged = departure !== this.state.departure;
-    this.set({ from, to, departure });
+    const now = this.deps.now();
+    const past = inputs.t !== null && inputs.t < now - PAST_GRACE_S;
+    const departure = inputs.t !== null && !past ? inputs.t : nextWholeHour(now);
+    const departureMoved = departure !== this.state.departure;
+    this.set({ from, to, departure, departureAdjusted: past });
 
     const key =
       from.status === 'ok' && to.status === 'ok' ? `${refKey(inputs.a)}|${refKey(inputs.b)}|${inputs.p}` : null;
@@ -362,33 +515,52 @@ export class PlannerController {
       this.generation++;
       this.forecastAbort?.abort();
       this.forecastAbort = null;
+      clearTimeout(this.forecastRetry);
+      clearTimeout(this.departureTimer);
       this.set({ route: { status: 'idle' }, forecast: { status: 'idle' }, plan: null, ranking: { status: 'idle' } });
       if (key && from.status === 'ok' && to.status === 'ok') {
         void this.runRoute(this.generation, from.endpoint, to.endpoint, inputs.p);
       }
-    } else if (departureChanged) {
+    } else if (departureMoved) {
       this.computePlan();
+      this.announceDeparture();
     }
+  }
+
+  /** After a pause, say what the new departure means: when, arrival, the main finding. */
+  private announceDeparture(): void {
+    clearTimeout(this.departureTimer);
+    const gen = this.generation;
+    this.departureTimer = setTimeout(() => {
+      const plan = this.state.plan;
+      if (this.disposed || gen !== this.generation || !plan) return;
+      const finding = this.deps.describePlan?.(plan, this.state) ?? null;
+      this.deps.announce(departureChanged(formatWhen(plan.departure, this.deps.now()), plan.arrival, finding));
+    }, DEPARTURE_ANNOUNCE_MS);
   }
 
   private ensureGraph(): Promise<DataMeta> {
     if (!this.graphPromise) {
       const router = this.deps.router();
       const metaBytes = this.state.meta?.files.graph.bytes ?? null;
-      this.set({ graph: { status: 'loading', loaded: 0, total: metaBytes } });
+      this.set({ graph: { status: 'loading', loaded: 0, total: metaBytes, phase: 'download' } });
       this.lastProgressAt = 0;
       this.graphPromise = router
-        .load((p) => {
+        .load((p: LoadProgress & { phase?: GraphPhase }) => {
+          const g = this.state.graph;
+          if (g.status !== 'loading') return;
+          const phase: GraphPhase = p.phase ?? 'download';
           const now = Date.now();
           const done = p.totalBytes !== null && p.loadedBytes >= p.totalBytes;
-          if (!done && now - this.lastProgressAt < PROGRESS_INTERVAL_MS) return;
+          if (phase === g.phase && !done && now - this.lastProgressAt < PROGRESS_INTERVAL_MS) return;
           this.lastProgressAt = now;
-          if (this.state.graph.status !== 'loading') return;
+          if (phase === 'stalled' && g.phase !== 'stalled') this.deps.announce(GRAPH_STALLED);
           this.set({
             graph: {
               status: 'loading',
               loaded: p.loadedBytes,
               total: p.totalBytes ?? this.state.meta?.files.graph.bytes ?? null,
+              phase,
             },
           });
         })
@@ -399,12 +571,18 @@ export class PlannerController {
         .catch((err: unknown) => {
           this.graphPromise = null;
           const kind = errorKind(err, ROUTING_KINDS, 'network');
-          this.set({ graph: { status: 'error', kind } });
+          const detail = errorDetail(err);
+          this.set({ graph: detail ? { status: 'error', kind, detail } : { status: 'error', kind } });
           this.deps.resetRouter();
           throw err;
         });
     }
     return this.graphPromise;
+  }
+
+  private graphBytes(): number | null {
+    const g = this.state.graph;
+    return (g.status === 'loading' ? g.total : null) ?? this.state.meta?.files.graph.bytes ?? null;
   }
 
   private async runRoute(gen: number, from: Endpoint, to: Endpoint, profile: Profile): Promise<void> {
@@ -419,15 +597,21 @@ export class PlannerController {
       return;
     }
 
-    if (this.state.graph.status !== 'ready') this.set({ route: { status: 'waiting' } });
-    try {
-      await this.ensureGraph();
-    } catch (err) {
-      if (stale()) return;
-      const kind = errorKind(err, ROUTING_KINDS, 'network');
-      this.set({ route: { status: 'error', kind } });
-      this.deps.announce(GRAPH_ERROR[kind]);
-      return;
+    if (this.state.graph.status !== 'ready') {
+      this.set({ route: { status: 'waiting' } });
+      const pending = this.ensureGraph();
+      // Said once per wait; offline, the failure below says what happened instead.
+      if (this.state.online) this.deps.announce(graphWait(this.graphBytes()));
+      try {
+        await pending;
+      } catch (err) {
+        if (stale()) return;
+        const kind = errorKind(err, ROUTING_KINDS, 'network');
+        const detail = errorDetail(err);
+        this.set({ route: detail ? { status: 'error', kind, detail } : { status: 'error', kind } });
+        this.deps.announce(graphErrorText({ kind, detail }, this.deps.isOnline(), this.graphBytes()));
+        return;
+      }
     }
     if (stale()) return;
 
@@ -442,13 +626,25 @@ export class PlannerController {
         return;
       }
       const route = res.route;
-      const [along, fuel] = await Promise.all([
+      const [along, fuel, fastest] = await Promise.all([
         router.placesAlong(route, PLACES_CORRIDOR_M).catch(() => [] as AlongItem<Place>[]),
         router.fuelAlong(route, FUEL_CORRIDOR_M).catch(() => [] as AlongItem<FuelStation>[]),
+        // The paved choice is only meaningful next to the fastest route: the summary says
+        // whether they coincide or what the paved one costs (design-desktop-8).
+        profile === 'paved'
+          ? router
+              .route({ lat: from.lat, lon: from.lon }, { lat: to.lat, lon: to.lon }, 'fastest')
+              .then((f) =>
+                f.ok
+                  ? { distanceM: f.route.distanceM, durationS: f.route.durationS, surfaceM: f.route.surfaceM }
+                  : undefined,
+              )
+              .catch(() => undefined)
+          : Promise.resolve(undefined),
       ]);
       if (stale()) return;
 
-      this.set({ route: { status: 'ok', route, places: along, fuel } });
+      this.set({ route: fastest ? { status: 'ok', route, places: along, fuel, fastest } : { status: 'ok', route, places: along, fuel } });
       this.computePlan();
       this.deps.announce(routeFound(route.distanceM, route.durationS));
       this.remember(from, to, profile);
@@ -457,7 +653,7 @@ export class PlannerController {
       if (stale()) return;
       const kind = errorKind(err, ROUTING_KINDS, 'network');
       this.set({ route: { status: 'error', kind } });
-      this.deps.announce(GRAPH_ERROR[kind]);
+      this.deps.announce(graphErrorText({ kind }, this.deps.isOnline(), this.graphBytes()));
     }
   }
 
@@ -467,8 +663,8 @@ export class PlannerController {
         a: refToParam(from.ref),
         b: refToParam(to.ref),
         p: profile,
-        aLabel: from.place ? from.label : from.sublabel,
-        bLabel: to.place ? to.label : to.sublabel,
+        aLabel: from.plainLabel,
+        bLabel: to.plainLabel,
         at: this.deps.now(),
       });
     } catch {
@@ -476,15 +672,18 @@ export class PlannerController {
     }
   }
 
-  private fetchForecastFor(gen: number, route: Route): void {
+  private fetchForecastFor(gen: number, route: Route, keepCurrent = false): void {
     this.forecastAbort?.abort();
+    clearTimeout(this.forecastRetry);
     const ctrl = new AbortController();
     this.forecastAbort = ctrl;
-    this.set({ forecast: { status: 'loading' }, ranking: { status: 'idle' } });
+    if (!keepCurrent) this.set({ forecast: { status: 'loading' }, ranking: { status: 'idle' } });
 
+    const r = this.state.route;
+    const include = r.status === 'ok' && r.route === route ? passDistances(r.places) : [];
     let points: readonly { lat: number; lon: number; distM: number }[];
     try {
-      points = this.deps.samplePoints(route);
+      points = this.deps.samplePoints(route, { include });
     } catch {
       this.set({ forecast: { status: 'error', kind: 'bad-response' } });
       return;
@@ -501,10 +700,40 @@ export class PlannerController {
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted || isAbort(err) || gen !== this.generation) return;
-        const kind = errorKind(err, FORECAST_KINDS, 'bad-response');
-        this.set({ forecast: { status: 'error', kind } });
-        this.deps.announce(FORECAST_ERROR[kind]);
+        if (keepCurrent && this.state.forecast.status === 'ok') return;
+        const failure = this.forecastFailure(err);
+        this.set({ forecast: { status: 'error', ...failure } });
+        this.deps.announce(forecastErrorText(failure));
+        if (failure.retryAt !== undefined) {
+          const waitMs = Math.max(0, failure.retryAt - this.deps.now()) * 1000;
+          this.forecastRetry = setTimeout(() => {
+            if (!this.disposed && gen === this.generation) this.retryForecast();
+          }, waitMs);
+        }
       });
+  }
+
+  /** What really happened, in the planner's words (offline only when the device says so). */
+  private forecastFailure(err: unknown): ForecastFailure {
+    const raw = errorKind(err, RAW_FORECAST_KINDS, 'bad-response');
+    switch (raw) {
+      case 'offline':
+      case 'network':
+      case 'unreachable':
+        return { kind: this.deps.isOnline() ? 'unreachable' : 'offline' };
+      case 'rate-limited': {
+        const wait = retryAfterS(err);
+        if (wait !== null && wait <= MAX_AUTO_RETRY_S) {
+          return { kind: 'rate-limited', retryAt: this.deps.now() + Math.max(wait, 1) };
+        }
+        const limit = err && typeof err === 'object' ? (err as { limit?: unknown }).limit : undefined;
+        return limit === 'minutely' || limit === 'hourly' || limit === 'daily'
+          ? { kind: 'rate-limited', limit }
+          : { kind: 'rate-limited' };
+      }
+      default:
+        return { kind: raw };
+    }
   }
 
   private computePlan(): void {
@@ -512,13 +741,17 @@ export class PlannerController {
     const { from, to } = this.state;
     if (r.status !== 'ok' || from.status !== 'ok' || to.status !== 'ok') return;
     const forecast = this.state.forecast.status === 'ok' ? this.state.forecast.forecast : null;
+    // A position inside a settlement: the start (end) row is that settlement,
+    // so the settlement is not listed again beside it.
+    const own = new Set([from.endpoint.settlement?.id, to.endpoint.settlement?.id].filter(Boolean));
+    const places = own.size > 0 ? r.places.filter((a) => !own.has(a.item.id)) : r.places;
     try {
       const plan = this.deps.planTrip({
         route: r.route,
         departure: this.state.departure,
         speedFactor: 1,
         forecast,
-        places: r.places,
+        places,
         fuel: r.fuel,
         startLabel: from.endpoint.label,
         endLabel: to.endpoint.label,

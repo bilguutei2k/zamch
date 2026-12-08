@@ -39,6 +39,15 @@ function clamp(d: number, total: number): number {
   return d < 0 ? 0 : d > total ? total : d;
 }
 
+/**
+ * Distances along the route of the passes that become stops (within
+ * STOP_MAX_OFFSET_M.pass), for samplePoints' `include`: a pass then gets a
+ * forecast of its own instead of the nearest point's.
+ */
+export function passDistances(places: readonly AlongItem<Place>[]): number[] {
+  return places.filter((a) => a.item.kind === 'pass' && a.offsetM <= STOP_MAX_OFFSET_M.pass).map((a) => a.distM);
+}
+
 export function fuelOnRoute(fuel: readonly AlongItem<FuelStation>[]): AlongItem<FuelStation>[] {
   return fuel.filter((f) => f.offsetM <= STOP_MAX_OFFSET_M.fuel);
 }

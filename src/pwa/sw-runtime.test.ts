@@ -3,14 +3,22 @@ import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   CACHED_AT_HEADER,
+  FALLBACK_HEADER,
   FORECAST_CACHE,
+  FORECAST_MAX_AGE_S,
   REVISION_LENGTH,
+  STALE_HEADER,
   TILE_CACHE,
   forecastCacheKey,
   precacheName,
   type PrecacheEntry,
   type SwManifest,
 } from './config';
+import {
+  CACHED_AT_HEADER as CLIENT_CACHED_AT_HEADER,
+  FALLBACK_HEADER as CLIENT_FALLBACK_HEADER,
+  forecastUrl,
+} from '../forecast/openMeteo';
 import { createWorker, type WorkerDeps } from './sw-runtime';
 import {
   FakeCacheStorage,
@@ -39,21 +47,30 @@ const files = {
   'data/places.json': '{"version":1,"places":[]}',
   'data/meta.json': '{"version":1}',
 };
+/** Cached the first time the app asks for them, never on install. */
 const graphBytes = gzipSync(Buffer.from('ZMCH graph bytes'));
+const engineJs = 'export const map = 1';
+const lazyFiles = { 'data/graph.bin.gz': graphBytes, 'assets/engine-def456.js': engineJs };
+const EAGER = Object.keys(files).length;
 
-function manifestFor(version = 'v1', overrides: Partial<Record<keyof typeof files, string>> = {}): SwManifest {
+function manifestFor(
+  version = 'v1',
+  overrides: Partial<Record<keyof typeof files, string>> = {},
+  graph: Uint8Array = graphBytes,
+): SwManifest {
   const body = (k: keyof typeof files) => overrides[k] ?? files[k];
   return {
     version,
     shell: [
       entry('index.html', body('index.html')),
       entry('assets/index-abc123.js', body('assets/index-abc123.js')),
+      entry('assets/engine-def456.js', engineJs, { lazy: true }),
       entry('manifest.webmanifest', body('manifest.webmanifest')),
     ],
     data: [
       entry('data/places.json', body('data/places.json')),
       entry('data/meta.json', body('data/meta.json')),
-      entry('data/graph.bin.gz', graphBytes, { optional: true }),
+      entry('data/graph.bin.gz', graph, { lazy: true }),
     ],
     navigationFallback: 'index.html',
   };
@@ -65,34 +82,64 @@ function serve(fetch: FakeFetch, contents: Record<string, string | Uint8Array>):
   }
 }
 
+const T0 = 1_700_000_000_000;
+
 function setup(opts: { manifest?: SwManifest; caches?: FakeCacheStorage; deps?: Partial<WorkerDeps> } = {}) {
   const caches = opts.caches ?? new FakeCacheStorage();
   const fetch = fakeFetch();
-  serve(fetch, { ...files, 'data/graph.bin.gz': graphBytes });
+  serve(fetch, { ...files, ...lazyFiles });
   const logs: string[] = [];
+  const clock = { ms: T0 };
   const worker = createWorker({
     manifest: opts.manifest ?? manifestFor(),
     scope: SCOPE,
     caches: caches.asCacheStorage(),
     fetch,
     subtle: crypto.subtle,
-    now: () => 1_700_000_000_000,
+    now: () => clock.ms,
     log: (m) => logs.push(m),
     ...opts.deps,
   });
-  return { caches, fetch, worker, logs };
+  return { caches, fetch, worker, logs, clock };
 }
 
+/** Requests a file through the worker and waits for its background work. */
+async function get(worker: ReturnType<typeof setup>['worker'], url: string) {
+  const ctx = fetchContext();
+  const res = await worker.handleFetch(new Request(url), ctx)!;
+  const body = new Uint8Array(await res.arrayBuffer());
+  await ctx.settle();
+  return { res, body };
+}
+
+/** URLs requested from the network (not just looked up in the HTTP cache). */
+const networkCalls = (fetch: FakeFetch) => fetch.calls.filter((c) => c.cache !== 'only-if-cached').map((c) => c.url);
+
+const graphKey = (bytes: Uint8Array = graphBytes) => `${at('data/graph.bin.gz')}?__zrev=${rev(bytes)}`;
+
 describe('install', () => {
-  it('precaches the shell and data under revisioned keys', async () => {
+  it('precaches the shell and data under revisioned keys, and downloads no lazy file', async () => {
     const { caches, worker, fetch } = setup();
     await worker.install();
     const cache = caches.map.get(precacheName('v1'))!;
-    expect(cache.urls()).toHaveLength(6);
+    expect(cache.urls()).toHaveLength(EAGER);
     expect(cache.urls()).toContain(`${at('index.html')}?__zrev=${rev(files['index.html'])}`);
-    expect(fetch.calls.every((c) => c.cache === 'default')).toBe(true);
-    const hit = await cache.match(`${at('data/graph.bin.gz')}?__zrev=${rev(graphBytes)}`);
-    expect(new Uint8Array(await hit!.arrayBuffer())).toEqual(new Uint8Array(graphBytes));
+    const network = fetch.calls.filter((c) => c.cache !== 'only-if-cached');
+    expect(network.every((c) => c.cache === 'default')).toBe(true);
+    const fetched = network.map((c) => c.url);
+    expect(fetched).not.toContain(at('data/graph.bin.gz'));
+    expect(fetched).not.toContain(at('assets/engine-def456.js'));
+  });
+
+  it('keeps lazy files the page loaded before the worker controlled it, from the HTTP cache only', async () => {
+    const { caches, worker, fetch } = setup();
+    fetch.httpCache.add(at('assets/engine-def456.js'));
+    await worker.install();
+    const urls = caches.map.get(precacheName('v1'))!.urls();
+    expect(urls).toHaveLength(EAGER + 1);
+    expect(urls).toContain(`${at('assets/engine-def456.js')}?__zrev=${rev(engineJs)}`);
+    const lazyCalls = fetch.calls.filter((c) => c.url.includes('engine-') || c.url.includes('graph.bin'));
+    expect(lazyCalls.every((c) => c.cache === 'only-if-cached')).toBe(true);
   });
 
   it('retries past the HTTP cache when it holds another revision', async () => {
@@ -106,7 +153,7 @@ describe('install', () => {
     await worker.install();
     const calls = fetch.calls.filter((c) => c.url === at('index.html')).map((c) => c.cache);
     expect(calls).toEqual(['default', 'reload']);
-    expect(caches.map.get(precacheName('v1'))!.urls()).toHaveLength(6);
+    expect(caches.map.get(precacheName('v1'))!.urls()).toHaveLength(EAGER);
   });
 
   it('fails when the server keeps sending another revision', async () => {
@@ -115,64 +162,135 @@ describe('install', () => {
     await expect(worker.install()).rejects.toThrow(/expected revision/);
   });
 
-  it('fails on an HTTP error for a required file', async () => {
+  it('fails on an HTTP error for a shell file', async () => {
     const { worker, fetch } = setup();
     fetch.routes.set(at('data/places.json'), () => new Response('nope', { status: 404 }));
     await expect(worker.install()).rejects.toThrow(/HTTP 404/);
   });
 
-  it('accepts a .gz body the server decompressed (Content-Encoding: gzip)', async () => {
-    const raw = 'ZMCH graph bytes';
-    const manifest = manifestFor();
-    const graph = manifest.data.find((e) => e.url === 'data/graph.bin.gz')!;
-    graph.alt = [rev(raw)];
-    const { caches, worker, fetch } = setup({ manifest });
-    fetch.routes.set(
-      at('data/graph.bin.gz'),
-      () => new Response(raw, { headers: { 'content-encoding': 'gzip', 'content-length': '36' } }),
-    );
-    await worker.install();
-    const hit = await caches.map.get(precacheName('v1'))!.match(`${at('data/graph.bin.gz')}?__zrev=${graph.revision}`);
-    expect(await hit!.text()).toBe(raw);
-    expect(hit!.headers.get('content-encoding')).toBeNull();
-    expect(hit!.headers.get('content-length')).toBe(String(raw.length));
-  });
-
-  it('reuses unchanged files from the previous build instead of downloading them', async () => {
+  it('reuses unchanged files from the previous build, lazy ones included, instead of downloading them', async () => {
     const caches = new FakeCacheStorage();
     const first = setup({ caches });
     await first.worker.install();
     await first.worker.activate();
+    await get(first.worker, at('data/graph.bin.gz'));
 
     const next = setup({ caches, manifest: manifestFor('v2', { 'index.html': '<!doctype html><title>v2</title>' }) });
     next.fetch.routes.set(at('index.html'), () => new Response('<!doctype html><title>v2</title>'));
     await next.worker.install();
-    expect(next.fetch.calls.map((c) => c.url)).toEqual([at('index.html')]);
-    expect(caches.map.get(precacheName('v2'))!.urls()).toHaveLength(6);
+    expect(networkCalls(next.fetch)).toEqual([at('index.html')]);
+    const urls = caches.map.get(precacheName('v2'))!.urls();
+    expect(urls).toHaveLength(EAGER + 1);
+    expect(urls).toContain(graphKey());
   });
 
-  it('goes ahead without the road graph on a first install when it cannot be downloaded', async () => {
-    const { caches, worker, fetch, logs } = setup();
-    fetch.routes.delete(at('data/graph.bin.gz'));
+  describe('with data saver on or on 2G', () => {
+    it('downloads nothing: keeps what the HTTP cache has, the rest is cached on first use', async () => {
+      const { caches, worker, fetch, logs } = setup({ deps: { lowData: () => true } });
+      fetch.httpCache.add(at('index.html'));
+      fetch.httpCache.add(at('assets/index-abc123.js'));
+      await worker.install();
+      expect(fetch.calls.every((c) => c.cache === 'only-if-cached')).toBe(true);
+      const cache = caches.map.get(precacheName('v1'))!;
+      expect(cache.urls().toSorted()).toEqual(
+        [
+          `${at('index.html')}?__zrev=${rev(files['index.html'])}`,
+          `${at('assets/index-abc123.js')}?__zrev=${rev(files['assets/index-abc123.js'])}`,
+        ].toSorted(),
+      );
+      expect(logs.join('\n')).toMatch(/3 shell files left/);
+
+      const { body } = await get(worker, at('data/places.json'));
+      expect(new TextDecoder().decode(body)).toBe(files['data/places.json']);
+      expect(cache.urls()).toHaveLength(3);
+    });
+
+    it('keeps index.html from a navigation when the install could not', async () => {
+      const { caches, worker, fetch } = setup({ deps: { lowData: () => true } });
+      await worker.install();
+      expect(caches.map.get(precacheName('v1'))!.urls()).toHaveLength(0);
+      fetch.routes.set(at(''), () => new Response(files['index.html']));
+      const ctx = fetchContext();
+      await worker.handleFetch(navigationRequest(at('?a=1')), ctx);
+      await ctx.settle();
+      fetch.routes.clear();
+      const res = await worker.handleFetch(navigationRequest(at('')), fetchContext())!;
+      expect(await res.text()).toBe(files['index.html']);
+    });
+  });
+});
+
+describe('keepUsed', () => {
+  it('keeps files the page loaded before the worker took over, from the HTTP cache only', async () => {
+    const { caches, worker, fetch } = setup();
     await worker.install();
-    expect(caches.map.get(precacheName('v1'))!.urls()).toHaveLength(5);
-    expect(logs.join('\n')).toMatch(/graph\.bin\.gz not precached/);
+    fetch.httpCache.add(at('data/graph.bin.gz'));
+    fetch.calls.length = 0;
+    expect(await worker.keepUsed()).toBe(1);
+    expect(fetch.calls.every((c) => c.cache === 'only-if-cached')).toBe(true);
+    expect(caches.map.get(precacheName('v1'))!.urls()).toContain(graphKey());
+    expect(await worker.keepUsed()).toBe(0);
   });
+});
 
-  it('keeps the old worker when an update cannot download the new road graph', async () => {
+describe('road graph versions', () => {
+  const newGraph = gzipSync(Buffer.from('ZMCH graph v2'));
+
+  /** v1 installed and its graph used once; then v2, with a new graph, installed and activated. */
+  async function updated() {
     const caches = new FakeCacheStorage();
     const first = setup({ caches });
     await first.worker.install();
     await first.worker.activate();
+    await get(first.worker, at('data/graph.bin.gz'));
+    const next = setup({ caches, manifest: manifestFor('v2', {}, newGraph) });
+    serve(next.fetch, { 'data/graph.bin.gz': newGraph });
+    await next.worker.install();
+    await next.worker.activate();
+    return { caches, next };
+  }
 
-    const newGraph = gzipSync(Buffer.from('ZMCH graph v2'));
-    const manifest = manifestFor('v2');
-    manifest.data = manifest.data.map((e) =>
-      e.url === 'data/graph.bin.gz' ? entry(e.url, newGraph, { optional: true }) : e,
-    );
-    const next = setup({ caches, manifest });
-    next.fetch.routes.delete(at('data/graph.bin.gz'));
-    await expect(next.worker.install()).rejects.toThrow();
+  it('an update does not download the new graph on install, and keeps the old one', async () => {
+    const { caches, next } = await updated();
+    expect(networkCalls(next.fetch)).not.toContain(at('data/graph.bin.gz'));
+    expect(await caches.keys()).not.toContain(precacheName('v1'));
+    expect(caches.map.get(precacheName('v2'))!.urls()).toContain(graphKey(graphBytes));
+  });
+
+  it('the new graph replaces the old one the next time the app loads it', async () => {
+    const { caches, next } = await updated();
+    const { res, body } = await get(next.worker, at('data/graph.bin.gz'));
+    expect(body).toEqual(new Uint8Array(newGraph));
+    expect(res.headers.get(STALE_HEADER)).toBeNull();
+    const urls = caches.map.get(precacheName('v2'))!.urls();
+    expect(urls).toContain(graphKey(newGraph));
+    expect(urls).not.toContain(graphKey(graphBytes));
+
+    next.fetch.routes.clear();
+    expect((await get(next.worker, at('data/graph.bin.gz'))).body).toEqual(new Uint8Array(newGraph));
+  });
+
+  it('offline before that, the old graph is served and marked stale', async () => {
+    const { next } = await updated();
+    next.fetch.routes.clear();
+    const { res, body } = await get(next.worker, at('data/graph.bin.gz'));
+    expect(body).toEqual(new Uint8Array(graphBytes));
+    expect(res.headers.get(STALE_HEADER)).toBe(rev(graphBytes));
+  });
+
+  it('on a server error too', async () => {
+    const { next } = await updated();
+    next.fetch.routes.set(at('data/graph.bin.gz'), () => new Response('bad gateway', { status: 502 }));
+    const { res, body } = await get(next.worker, at('data/graph.bin.gz'));
+    expect(res.status).toBe(200);
+    expect(body).toEqual(new Uint8Array(graphBytes));
+  });
+
+  it('without an old graph, offline fails like the network', async () => {
+    const { worker, fetch } = setup();
+    await worker.install();
+    fetch.routes.clear();
+    await expect(worker.handleFetch(new Request(at('data/graph.bin.gz')), fetchContext())!).rejects.toThrow(TypeError);
   });
 });
 
@@ -214,28 +332,43 @@ describe('precached requests', () => {
     expect(worker.handleFetch(new Request('https://elsewhere.example/x.js'), ctx)).toBeNull();
   });
 
-  it('caches the road graph on first use when it was not precached', async () => {
+  it('caches lazy files the first time the app asks for them', async () => {
     const { caches, worker, fetch } = setup();
-    fetch.routes.delete(at('data/graph.bin.gz'));
     await worker.install();
-    serve(fetch, { 'data/graph.bin.gz': graphBytes });
-    const ctx = fetchContext();
-    const res = await worker.handleFetch(new Request(at('data/graph.bin.gz')), ctx)!;
-    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array(graphBytes));
-    await ctx.settle();
-    expect(caches.map.get(precacheName('v1'))!.urls()).toHaveLength(6);
+    const { body } = await get(worker, at('data/graph.bin.gz'));
+    expect(body).toEqual(new Uint8Array(graphBytes));
+    await get(worker, at('assets/engine-def456.js'));
+    expect(caches.map.get(precacheName('v1'))!.urls()).toHaveLength(EAGER + 2);
+    fetch.calls.length = 0;
+    await get(worker, at('data/graph.bin.gz'));
+    expect(fetch.calls).toHaveLength(0);
+  });
+
+  it('accepts a .gz body the server decompressed (Content-Encoding: gzip)', async () => {
+    const raw = 'ZMCH graph bytes';
+    const manifest = manifestFor();
+    const graph = manifest.data.find((e) => e.url === 'data/graph.bin.gz')!;
+    graph.alt = [rev(raw)];
+    const { caches, worker, fetch } = setup({ manifest });
+    await worker.install();
+    fetch.routes.set(
+      at('data/graph.bin.gz'),
+      () => new Response(raw, { headers: { 'content-encoding': 'gzip', 'content-length': '36' } }),
+    );
+    await get(worker, at('data/graph.bin.gz'));
+    const hit = await caches.map.get(precacheName('v1'))!.match(`${at('data/graph.bin.gz')}?__zrev=${graph.revision}`);
+    expect(await hit!.text()).toBe(raw);
+    expect(hit!.headers.get('content-encoding')).toBeNull();
+    expect(hit!.headers.get('content-length')).toBe(String(raw.length));
   });
 
   it('does not mix a graph from another deploy into this precache', async () => {
     const { caches, worker, fetch, logs } = setup();
-    fetch.routes.delete(at('data/graph.bin.gz'));
     await worker.install();
     serve(fetch, { 'data/graph.bin.gz': gzipSync(Buffer.from('ZMCH other deploy')) });
-    const ctx = fetchContext();
-    const res = await worker.handleFetch(new Request(at('data/graph.bin.gz')), ctx)!;
+    const { res } = await get(worker, at('data/graph.bin.gz'));
     expect(res.ok).toBe(true);
-    await ctx.settle();
-    expect(caches.map.get(precacheName('v1'))!.urls()).toHaveLength(5);
+    expect(caches.map.get(precacheName('v1'))!.urls()).toHaveLength(EAGER);
     expect(logs.join('\n')).toMatch(/not cached/);
   });
 });
@@ -300,25 +433,25 @@ describe('map tiles', () => {
   it('serves tiles cache first and keeps at most the limit, least recently used out first', async () => {
     const { caches, worker, fetch } = setup({ deps: { limits: { tiles: 3 } } });
     for (let i = 0; i < 5; i++) fetch.routes.set(tile(5, i, 0), () => new Response(`tile ${i}`));
-    const get = async (i: number) => {
+    const getTile = async (i: number) => {
       const ctx = fetchContext();
       const res = await worker.handleFetch(new Request(tile(5, i, 0)), ctx)!;
       const text = await res.text();
       await ctx.settle();
       return text;
     };
-    await get(0);
-    await get(1);
-    await get(2);
-    await get(0); // used again: 1 is now the least recently used
-    await get(3);
+    await getTile(0);
+    await getTile(1);
+    await getTile(2);
+    await getTile(0); // used again: 1 is now the least recently used
+    await getTile(3);
     const urls = caches.map.get(TILE_CACHE)!.urls();
     expect(urls).toHaveLength(3);
     expect(urls).not.toContain(tile(5, 1, 0));
     expect(urls).toContain(tile(5, 0, 0));
 
     fetch.calls.length = 0;
-    expect(await get(0)).toBe('tile 0');
+    expect(await getTile(0)).toBe('tile 0');
     expect(fetch.calls).toHaveLength(0);
   });
 
@@ -367,36 +500,33 @@ describe('forecast', () => {
     const { caches, worker, fetch } = setup();
     const res = await prime(worker, fetch, api(), '{"fresh":true}');
     expect(res.headers.get(CACHED_AT_HEADER)).toBeNull();
+    expect(res.headers.get(FALLBACK_HEADER)).toBeNull();
     expect(await res.text()).toBe('{"fresh":true}');
     const stored = await caches.map.get(FORECAST_CACHE)!.match(forecastCacheKey(api()));
     expect(stored!.headers.get(CACHED_AT_HEADER)).toBe('1700000000');
   });
 
   it('falls back to the last response offline, whatever time window was asked for', async () => {
-    const { worker, fetch } = setup();
+    const { worker, fetch, clock } = setup();
     await prime(worker, fetch, api('&start_hour=2026-12-06T10:00'), '{"old":true}');
     fetch.routes.clear();
+    clock.ms += 2 * 3600 * 1000;
     const res = await worker.handleFetch(new Request(api('&start_hour=2026-12-07T08:00')), fetchContext())!;
     expect(await res.text()).toBe('{"old":true}');
     expect(res.headers.get(CACHED_AT_HEADER)).toBe('1700000000');
+    expect(res.headers.get(FALLBACK_HEADER)).toBe('offline');
   });
 
-  it('falls back to the cache after the timeout', async () => {
-    const { worker, fetch } = setup({ deps: { timeouts: { forecastMs: 20 } } });
+  it('waits for a slow network instead of answering from the cache', async () => {
+    const { worker, fetch } = setup();
     await prime(worker, fetch, api(), '{"old":true}');
-    fetch.routes.set(api(), () => never());
-    const res = await worker.handleFetch(new Request(api()), fetchContext())!;
-    expect(await res.text()).toBe('{"old":true}');
-  });
-
-  it('keeps waiting for a slow network when nothing is cached', async () => {
-    const { worker, fetch } = setup({ deps: { timeouts: { forecastMs: 10 } } });
     fetch.routes.set(
       api(),
-      () => new Promise((resolve) => setTimeout(() => resolve(new Response('{"late":true}')), 40)),
+      () => new Promise((resolve) => setTimeout(() => resolve(new Response('{"late":true}')), 60)),
     );
     const res = await worker.handleFetch(new Request(api()), fetchContext())!;
     expect(await res.text()).toBe('{"late":true}');
+    expect(res.headers.get(CACHED_AT_HEADER)).toBeNull();
   });
 
   it('fails like the network when offline with nothing cached', async () => {
@@ -404,12 +534,76 @@ describe('forecast', () => {
     await expect(worker.handleFetch(new Request(api()), fetchContext())!).rejects.toThrow(TypeError);
   });
 
-  it('passes HTTP errors through instead of hiding them behind the cache', async () => {
+  it('answers a rate limit or a server error from a recent copy, saying why', async () => {
     const { worker, fetch } = setup();
     await prime(worker, fetch, api(), '{"old":true}');
+    for (const [status, reason] of [
+      [429, 'rate-limited'],
+      [503, 'server'],
+    ] as const) {
+      fetch.routes.set(api(), () => new Response('{"reason":"limit"}', { status }));
+      const res = await worker.handleFetch(new Request(api()), fetchContext())!;
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('{"old":true}');
+      expect(res.headers.get(FALLBACK_HEADER)).toBe(reason);
+      expect(res.headers.get(CACHED_AT_HEADER)).toBe('1700000000');
+    }
+  });
+
+  it('passes a 429 through when nothing recent is cached, and a 400 through always', async () => {
+    const { worker, fetch } = setup();
     fetch.routes.set(api(), () => new Response('{"reason":"limit"}', { status: 429 }));
-    const res = await worker.handleFetch(new Request(api()), fetchContext())!;
-    expect(res.status).toBe(429);
+    expect((await worker.handleFetch(new Request(api()), fetchContext())!).status).toBe(429);
+    await prime(worker, fetch, api(), '{"old":true}');
+    fetch.routes.set(api(), () => new Response('{"reason":"bad"}', { status: 400 }));
+    expect((await worker.handleFetch(new Request(api()), fetchContext())!).status).toBe(400);
+  });
+
+  it('never serves a copy older than six hours, and deletes it', async () => {
+    const { caches, worker, fetch, clock } = setup();
+    await prime(worker, fetch, api(), '{"old":true}');
+    fetch.routes.clear();
+    clock.ms += (FORECAST_MAX_AGE_S + 1) * 1000;
+    const ctx = fetchContext();
+    await expect(worker.handleFetch(new Request(api()), ctx)!).rejects.toThrow(TypeError);
+    await ctx.settle();
+    expect(caches.map.get(FORECAST_CACHE)!.urls()).toHaveLength(0);
+  });
+
+  it('drops expired copies when a new version activates', async () => {
+    const { caches, worker, fetch, clock } = setup();
+    await prime(worker, fetch, api('&x=1'), '{"n":1}');
+    clock.ms += (FORECAST_MAX_AGE_S - 60) * 1000;
+    await prime(worker, fetch, api('&x=2'), '{"n":2}');
+    clock.ms += 120 * 1000;
+    await worker.install();
+    await worker.activate();
+    const urls = caches.map.get(FORECAST_CACHE)!.urls();
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain('x=2');
+  });
+
+  it('works with the URLs and headers of the forecast client', async () => {
+    expect(CACHED_AT_HEADER).toBe(CLIENT_CACHED_AT_HEADER);
+    expect(FALLBACK_HEADER).toBe(CLIENT_FALLBACK_HEADER);
+    const cells = [
+      { lat: 47.9186, lon: 106.9176, distM: 0 },
+      { lat: 49.6285, lon: 100.1746, distM: 650_000 },
+    ];
+    const url = forecastUrl(cells);
+    expect(new URL(url).hostname).toBe('api.open-meteo.com');
+    const { worker, fetch, clock } = setup();
+    await prime(worker, fetch, url, '{"cells":2}');
+    fetch.routes.clear();
+    clock.ms += 3600 * 1000;
+    // The same cells an hour later, offline: the copy answers.
+    const same = await worker.handleFetch(new Request(forecastUrl(cells)), fetchContext())!;
+    expect(await same.text()).toBe('{"cells":2}');
+    expect(same.headers.get(CACHED_AT_HEADER)).toBe('1700000000');
+    // Another set of cells is another entry: never answered with the wrong places.
+    await expect(worker.handleFetch(new Request(forecastUrl(cells.slice(1))), fetchContext())!).rejects.toThrow(
+      TypeError,
+    );
   });
 
   it('keeps only the most recent responses', async () => {

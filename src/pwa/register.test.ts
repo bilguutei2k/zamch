@@ -40,7 +40,7 @@ class FakeDocument extends EventTarget {
   baseURI = 'https://user.github.io/zamch/index.html?x=1#/tuhai';
 }
 
-function setup(opts: { controlled?: boolean } = {}) {
+function setup(opts: { controlled?: boolean; lowData?: boolean } = {}) {
   const container = new FakeContainer();
   if (opts.controlled) container.controller = new FakeWorker();
   const document = new FakeDocument();
@@ -54,6 +54,7 @@ function setup(opts: { controlled?: boolean } = {}) {
         document: document as unknown as Document,
         reload,
         now: () => clock,
+        lowData: () => opts.lowData ?? false,
       },
       (apply) => updates.push(apply),
     );
@@ -75,6 +76,19 @@ describe('setupServiceWorker', () => {
     t.container.changeController(w); // clients.claim()
     expect(t.updates).toHaveLength(0);
     expect(t.reload).not.toHaveBeenCalled();
+  });
+
+  it('asks the worker to keep what the page already loaded: on first takeover and when hidden', async () => {
+    const t = setup();
+    await t.start();
+    const w = t.container.registration.startInstall();
+    w.become('installed');
+    t.container.changeController(w);
+    expect(w.posted).toEqual(['KEEP_USED']);
+    t.document.visibilityState = 'hidden';
+    t.document.dispatchEvent(new Event('visibilitychange'));
+    expect(w.posted).toEqual(['KEEP_USED', 'KEEP_USED']);
+    expect(t.container.registration.update).not.toHaveBeenCalled();
   });
 
   it('offers a waiting update once, activates it on apply, then reloads once', async () => {
@@ -109,5 +123,13 @@ describe('setupServiceWorker', () => {
     show();
     show();
     expect(t.container.registration.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('makes no extra update checks with data saver on', async () => {
+    const t = setup({ controlled: true, lowData: true });
+    await t.start();
+    t.tick(2 * 60 * 60 * 1000);
+    t.document.dispatchEvent(new Event('visibilitychange'));
+    expect(t.container.registration.update).not.toHaveBeenCalled();
   });
 });

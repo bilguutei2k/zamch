@@ -1,13 +1,31 @@
 /**
- * The trip form: from, to (with swap), departure date and time in
+ * The trip form: from, to (with swap), the departure day and time in
  * Ulaanbaatar time, and the route profile. Every change goes to the URL.
+ *
+ * The departure is two native selects drawn by the app (not type=date/time,
+ * which print «12/07/2026» and «06:00 AM» on phones set to English): a day
+ * (today and the next 13 days, grouped by whether the forecast reaches them)
+ * and a time every 30 minutes, 24-hour.
+ *
+ * TripBar is the one-line form phones show once a trip is chosen, so the
+ * answer fits in the first screen; «Засах» opens the full form in place.
  */
 
 import type { Profile } from '../../contracts';
-import { formatWhen } from '../../lib/format';
-import { fromLocal, localParts, nowS } from '../../lib/time';
+import { DEFAULT_FORECAST_DAYS } from '../../forecast';
+import { DAY, nowS, startOfLocalDay } from '../../lib/time';
+import {
+  BEYOND_FORECAST,
+  DAYS_COVERED,
+  DAYS_NOT_COVERED,
+  PAST_DEPARTURE,
+  PLACES_LOADING,
+  UB_TIME,
+} from './copy';
 import type { PlannerState, PlaceIndexLike } from './controller';
+import { dayOptions, timeOptions, withDay, type DayOption } from './departure';
 import { PlaceField } from './PlaceField';
+import { whenText } from './results/when';
 import type { EndpointRef } from './url';
 
 interface Props {
@@ -20,38 +38,51 @@ interface Props {
   onInteract: () => void;
 }
 
-const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
+const PROFILES = [
+  ['fastest', 'Хамгийн хурдан'],
+  ['paved', 'Хатуу хучилттай замаар'],
+] as const;
 
-function dateValue(t: number): string {
-  const p = localParts(t);
-  return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+/**
+ * Where the forecast ends: its real horizon once loaded, else what the request
+ * is sure to reach (DEFAULT_FORECAST_DAYS days asked for, at least 96 hours
+ * past the current hour, openMeteo.ts).
+ */
+export function forecastEnd(state: PlannerState, now: number): number {
+  if (state.forecast.status === 'ok') return state.forecast.forecast.horizon;
+  return now - (now % 3600) + (DEFAULT_FORECAST_DAYS - 1) * DAY;
 }
 
-function timeValue(t: number): string {
-  const p = localParts(t);
-  return `${pad(p.hour)}:${pad(p.minute)}`;
+function DayGroup({ label, days }: { label: string; days: DayOption[] }) {
+  if (days.length === 0) return null;
+  return (
+    <optgroup label={label}>
+      {days.map((d) => (
+        <option key={d.value} value={String(d.value)}>
+          {d.label}
+        </option>
+      ))}
+    </optgroup>
+  );
 }
 
 export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProfile, onInteract }: Props) {
   const t = state.departure;
+  const now = nowS();
+  const end = forecastEnd(state, now);
+  const days = dayOptions(now, t, end);
+  const times = timeOptions(now, t);
+  const beyond = t >= end;
   const canSwap = state.inputs.a !== null || state.inputs.b !== null;
 
-  const setDate = (v: string) => {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-    if (!m) return;
-    const p = localParts(t);
-    onDeparture(fromLocal(Number(m[1]), Number(m[2]), Number(m[3]), p.hour, p.minute));
-  };
-
-  const setTime = (v: string) => {
-    const m = /^(\d{2}):(\d{2})/.exec(v);
-    if (!m) return;
-    const p = localParts(t);
-    onDeparture(fromLocal(p.year, p.month, p.day, Number(m[1]), Number(m[2])));
-  };
+  const swap = canSwap ? (
+    <button type="button" class="linkbtn trip__swap" onClick={onSwap} aria-label="Хаанаас, хаашаа хоёрыг солих">
+      Солих
+    </button>
+  ) : null;
 
   return (
-    <form class="trip" onSubmit={(e) => e.preventDefault()} aria-label="Аяллын мэдээлэл">
+    <form class="trip" id="trip-form" onSubmit={(e) => e.preventDefault()} aria-label="Аяллын мэдээлэл">
       <div class="trip__ends">
         <PlaceField
           id="from"
@@ -62,15 +93,6 @@ export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProf
           onSelect={(ref, own) => onEndpoint('a', ref, own)}
           onInteract={onInteract}
         />
-        <button
-          type="button"
-          class="btn btn--line btn--small trip__swap"
-          onClick={onSwap}
-          disabled={!canSwap}
-          aria-label="Хаанаас, хаашаа хоёрыг солих"
-        >
-          Солих
-        </button>
         <PlaceField
           id="to"
           label="Хаашаа"
@@ -79,52 +101,59 @@ export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProf
           placesStatus={state.places}
           onSelect={(ref, own) => onEndpoint('b', ref, own)}
           onInteract={onInteract}
+          labelAction={swap}
         />
       </div>
 
       <div class="trip__when">
         <div class="field">
-          <label class="label" for="dep-date">
+          <label class="label" for="dep-day">
             Гарах өдөр
           </label>
-          <input
-            id="dep-date"
-            class="input"
-            type="date"
-            value={dateValue(t)}
-            required
-            aria-describedby="dep-note"
-            onChange={(e) => setDate(e.currentTarget.value)}
-          />
+          <span class="select">
+            <select
+              id="dep-day"
+              class="input"
+              value={String(startOfLocalDay(t))}
+              aria-describedby="dep-note"
+              onChange={(e) => onDeparture(withDay(t, Number(e.currentTarget.value), nowS()))}
+            >
+              <DayGroup label={DAYS_COVERED} days={days.filter((d) => d.covered)} />
+              <DayGroup label={DAYS_NOT_COVERED} days={days.filter((d) => !d.covered)} />
+            </select>
+          </span>
         </div>
         <div class="field">
           <label class="label" for="dep-time">
             Гарах цаг
           </label>
-          <input
-            id="dep-time"
-            class="input"
-            type="time"
-            value={timeValue(t)}
-            required
-            aria-describedby="dep-note"
-            onChange={(e) => setTime(e.currentTarget.value)}
-          />
+          <span class="select">
+            <select
+              id="dep-time"
+              class="input"
+              value={String(t)}
+              aria-describedby="dep-note"
+              onChange={(e) => onDeparture(Number(e.currentTarget.value))}
+            >
+              {times.map((o) => (
+                <option key={o.value} value={String(o.value)}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </span>
         </div>
-        <p id="dep-note" class="field__note trip__dep">
-          {formatWhen(t, nowS())}, Улаанбаатарын цагаар
+        <p id="dep-note" class="trip__dep">
+          {UB_TIME}
+          {beyond && ` ${BEYOND_FORECAST}`}
+          {state.departureAdjusted && ` ${PAST_DEPARTURE}`}
         </p>
       </div>
 
       <fieldset class="trip__profile">
         <legend class="label">Замын сонголт</legend>
         <div class="seg seg--wide">
-          {(
-            [
-              ['fastest', 'Хамгийн хурдан'],
-              ['paved', 'Хатуу хучилттай замаар'],
-            ] as const
-          ).map(([value, text]) => (
+          {PROFILES.map(([value, text]) => (
             <label key={value}>
               <input
                 type="radio"
@@ -139,5 +168,62 @@ export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProf
         </div>
       </fieldset>
     </form>
+  );
+}
+
+/** One line for an endpoint in the trip bar. */
+function endLabel(s: PlannerState['from']): string {
+  return s.status === 'ok' ? s.endpoint.label : '…';
+}
+
+interface BarProps {
+  state: PlannerState;
+  expanded: boolean;
+  onToggle: () => void;
+  barRef: { current: HTMLDivElement | null };
+}
+
+/**
+ * «Улаанбаатар → Мөрөн / Маргааш 07:00 · хатуу хучилттай замаар» and a button
+ * that opens or closes the full form below it. Two lines of fixed height, so
+ * nothing moves when the names arrive.
+ */
+export function TripBar({ state, expanded, onToggle, barRef }: BarProps) {
+  const pending = state.from.status === 'pending' || state.to.status === 'pending';
+  const from = endLabel(state.from);
+  const to = endLabel(state.to);
+  const when = whenText(state.departure, nowS());
+  return (
+    <div class="tripbar" ref={barRef} tabIndex={-1} role="group" aria-label="Аялал">
+      <p class="tripbar__text">
+        {pending ? (
+          <span class="tripbar__route">{PLACES_LOADING}</span>
+        ) : (
+          <span class="tripbar__route">
+            <span aria-hidden="true">
+              {from} → {to}
+            </span>
+            <span class="vh">
+              Хаанаас: {from}. Хаашаа: {to}.
+            </span>
+          </span>
+        )}
+        <span class="tripbar__when">
+          <span class="vh">Гарах: </span>
+          {when}
+          {state.inputs.p === 'paved' && ' · хатуу хучилттай замаар'}
+          {state.departureAdjusted && <span class="vh">. {PAST_DEPARTURE}</span>}
+        </span>
+      </p>
+      <button
+        type="button"
+        class="btn btn--line btn--small tripbar__btn"
+        aria-expanded={expanded}
+        aria-controls="trip-form"
+        onClick={onToggle}
+      >
+        {expanded ? 'Хураах' : 'Засах'}
+      </button>
+    </div>
   );
 }

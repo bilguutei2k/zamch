@@ -168,6 +168,9 @@ export interface TripTotals {
   severeS: number;
   minTemp: number | null;
   maxGust: number | null;
+  /** Sample index of minTemp / maxGust (the first one on a tie), −1 when null. */
+  minTempK: number;
+  maxGustK: number;
   /** Every sample lies inside the forecast window. */
   covered: boolean;
 }
@@ -211,6 +214,8 @@ export function evaluateTrip(ctx: TripContext, sun: SunTable, departure: number,
   let severeS = 0;
   let minTemp = Infinity;
   let maxGust = -Infinity;
+  let minTempK = -1;
+  let maxGustK = -1;
   let covered = table !== null;
   const t0 = table ? table.t0 : 0;
   const horizon = table ? table.horizon : -Infinity;
@@ -241,8 +246,14 @@ export function evaluateTrip(ctx: TripContext, sun: SunTable, departure: number,
       const depth = lerpN(tDepth[a], tDepth[b], f);
       const vis = lerpN(tVis[a], tVis[b], f);
       m |= maskOf(temp, gust, snowfall, depth, vis);
-      if (temp < minTemp) minTemp = temp;
-      if (gust > maxGust) maxGust = gust;
+      if (temp < minTemp) {
+        minTemp = temp;
+        minTempK = k;
+      }
+      if (gust > maxGust) {
+        maxGust = gust;
+        maxGustK = k;
+      }
       if (detail) {
         detail.temp[k] = temp;
         detail.gust[k] = gust;
@@ -271,6 +282,8 @@ export function evaluateTrip(ctx: TripContext, sun: SunTable, departure: number,
     severeS,
     minTemp: minTemp === Infinity ? null : minTemp,
     maxGust: maxGust === -Infinity ? null : maxGust,
+    minTempK,
+    maxGustK,
     covered,
   };
 }

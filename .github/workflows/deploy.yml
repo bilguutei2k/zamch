@@ -1,5 +1,6 @@
 # Builds the data from the current OpenStreetMap extract, tests and builds the
-# app, checks it works offline, and publishes it to GitHub Pages.
+# app, checks it works offline and that a first visit stays within its byte
+# budget, and publishes it to GitHub Pages.
 #
 # Repository setup: Settings → Pages → Build and deployment → Source:
 # "GitHub Actions".
@@ -68,6 +69,22 @@ jobs:
           npx playwright install --with-deps chromium
           npx vite preview --port 5190 --strictPort > preview.log 2>&1 &
           node scripts/check-offline.mjs --url http://localhost:5190/ --wait 60
+
+      # Someone who opens the planner and touches nothing, service worker
+      # allowed: at most 700 KB from our origin and third parties together.
+      - name: First-visit byte budget
+        run: node scripts/perf.mjs --url http://localhost:5190/ --scenarios first-visit,first-visit-2g
+
+      # «Харагдац» by tap, mouse click and keyboard, kept across a reload.
+      - name: Theme control
+        run: node scripts/check-theme.mjs --url http://localhost:5190/
+
+      # The About page's and the map credits' external links open with a valid
+      # certificate. Third-party sites can be down for an hour, so this warns
+      # instead of holding back the weekly data update; check the run's warnings.
+      - name: External links
+        continue-on-error: true
+        run: node scripts/check-links.mjs --url http://localhost:5190/
 
       - name: Summary
         if: always()
