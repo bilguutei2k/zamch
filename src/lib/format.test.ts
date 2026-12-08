@@ -32,6 +32,7 @@ import {
   windFrom,
 } from './format';
 import { fromLocal } from './time';
+import { snapNote } from './format';
 
 /** Replace the no-break spaces so expectations read like the copy deck. */
 const plain = (s: string) => s.replace(/ /g, ' ');
@@ -242,5 +243,13 @@ describe('place subtitles', () => {
 
   it('formats coordinates', () => {
     expect(formatCoord(47.92123, 106.91849)).toBe('47.9212, 106.9185');
+  });
+});
+
+describe('snap note', () => {
+  it('says how far the road ends from the place, only beyond 2 km', () => {
+    expect(snapNote('Хөвсгөл нуур', 15_878)).toBe('Хөвсгөл нуур: хамгийн ойрын зам 16\u00a0км зайтай, энэ хэсгийг тооцоогүй.');
+    expect(snapNote('Дархан', 1_900)).toBeNull();
+    expect(snapNote('Дархан', NaN)).toBeNull();
   });
 });

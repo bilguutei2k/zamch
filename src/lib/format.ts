@@ -383,3 +383,19 @@ export function nearLabel(placeName: string): string {
 export function formatCoord(lat: number, lon: number): string {
   return `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
 }
+
+/**
+ * Beyond this the road network ends visibly short of a chosen place (a lake,
+ * a pass off the road, a point on the steppe), and the app says so.
+ */
+export const SNAP_NOTE_M = 2000;
+
+/**
+ * «Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай, энэ хэсгийг тооцоогүй.»
+ * The same sentence for either end; the name stays in the nominative so no
+ * case ending has to be guessed. Null when the place is on (or next to) a road.
+ */
+export function snapNote(placeName: string, snapM: number): string | null {
+  if (!(snapM > SNAP_NOTE_M)) return null;
+  return `${placeName}: хамгийн ойрын зам ${formatDistance(snapM)} зайтай, энэ хэсгийг тооцоогүй.`;
+}
