@@ -39,28 +39,41 @@ interface Run {
   surface: Surface;
 }
 
-/** Segments joined into runs of one surface, slivers absorbed by the run before them. */
-function surfaceRuns(route: Route, minM: number): Run[] {
+/**
+ * Segments joined into runs of one surface. A run shorter than minM becomes
+ * part of the longer run beside it, shortest first, so a few metres of dirt at
+ * a gate do not turn the city streets after them into «шороон зам».
+ */
+export function surfaceRuns(route: Pick<Route, 'segments' | 'cumDistM'>, minM: number): Run[] {
   const runs: Run[] = [];
   for (const s of route.segments) {
     const from = route.cumDistM[s.startIdx];
     const to = route.cumDistM[s.endIdx];
     if (!(to > from)) continue;
     const last = runs[runs.length - 1];
-    if (last && (last.surface === s.surface || to - from < minM)) last.to = to;
-    else if (last && last.to - last.from < minM) {
-      last.to = to;
-      last.surface = s.surface;
-    } else runs.push({ from, to, surface: s.surface });
+    if (last && last.surface === s.surface) last.to = to;
+    else runs.push({ from, to, surface: s.surface });
   }
-  // Neighbours that became the same surface after absorbing slivers.
-  const out: Run[] = [];
-  for (const r of runs) {
-    const last = out[out.length - 1];
-    if (last && last.surface === r.surface) last.to = r.to;
-    else out.push({ ...r });
+  const len = (r: Run) => r.to - r.from;
+  while (runs.length > 1) {
+    let k = -1;
+    for (let i = 0; i < runs.length; i++) {
+      if (len(runs[i]) < minM && (k < 0 || len(runs[i]) < len(runs[k]))) k = i;
+    }
+    if (k < 0) break;
+    const prev = runs[k - 1];
+    const next = runs[k + 1];
+    const into = !prev ? next : !next ? prev : len(prev) >= len(next) ? prev : next;
+    into.from = Math.min(into.from, runs[k].from);
+    into.to = Math.max(into.to, runs[k].to);
+    runs.splice(k, 1);
+    // The runs on either side may now be one surface.
+    if (prev && next && prev.surface === next.surface) {
+      prev.to = next.to;
+      runs.splice(k, 1);
+    }
   }
-  return out;
+  return runs;
 }
 
 export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; route: Route; forecastOk: boolean; now: number }) {
