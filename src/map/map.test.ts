@@ -13,12 +13,12 @@ import {
   surfaceRuns,
 } from './data';
 import { pointAtDist, segmentIndex, sliceByDist, timeAtDist } from './geometry';
-import { overlaps, placeLabels, polylineHitsBox, segmentHitsBox, segmentsCross, type LabelItem } from './labels';
 import { isOutlineFile, maskFeature, simplify, withinPolygon } from './outline';
 import { paletteVars } from './palette';
 import { atLeast, fitView, mercY, pathData, project } from './projection';
 import { classesForZoom, isDashed, roadFeatures } from './roads';
 import { buildStyle, paintUpdates, tripAnchorOffsets } from './style';
+import { conditionsLine } from '../features/planner/results/logic';
 
 /** A three-vertex test route along a parallel: 0 → 1000 → 3000 m. */
 const route: Route = {
@@ -102,9 +102,12 @@ describe('route pieces', () => {
         { startIdx: 0, endIdx: 1, roadClass: 1, surface: 'paved', distanceM: 1000, durationS: 100 },
         { startIdx: 1, endIdx: 2, roadClass: 4, surface: 'unknown', distanceM: 2000, durationS: 200 },
       ],
+      surfaceM: { paved: 1000, unpaved: 0, unknown: 2000 },
     };
     expect(routePieces(r, []).map((x) => x.surface)).toEqual(['paved', 'unknown']);
     expect(legendFacts(r, [], ['cold']).surfaces).toEqual(['paved', 'unknown']);
+    // The legend lists what the summary lists: a few hundred metres of a surface are left out.
+    expect(legendFacts({ surfaceM: { paved: 8000, unpaved: 499, unknown: 780 } }, [], []).surfaces).toEqual(['paved', 'unknown']);
   });
 
   it('treats a route without segments as unknown surface', () => {
@@ -176,7 +179,9 @@ describe('stops and labels', () => {
     expect(marks.map((m) => m.stop)).toEqual([0, 4, 1, 2]);
     const c = { time: 0, temp: -29.6, feels: -38, wind: 3.4, gust: 6, windDir: 0, snowfall: 0, precip: 0, code: 0 };
     const withWeather = { ...stops[1], conditions: { ...c, visibility: null, snowDepth: null, sunAltitude: 10, hazards: [] } };
-    expect(stopSummary(withWeather)).toEqual({ title: 'Булган 11:20', weather: '−30° · салхи 3\u00a0м/с' });
+    // The timeline's own weather line, not a second wording of it.
+    expect(stopSummary(withWeather)).toEqual({ title: 'Булган 11:20', weather: conditionsLine(withWeather.conditions) });
+    expect(stopSummary({ ...withWeather, conditions: { ...withWeather.conditions, wind: 0.4, feels: -30 } }).weather).toMatch(/салхигүй$/);
     expect(stopSummary(stops[2]).weather).toBeNull();
   });
 
@@ -209,7 +214,7 @@ describe('style', () => {
       (l) => 'source-layer' in l && (l['source-layer'] === 'place' || l['source-layer'] === 'transportation_name'),
     );
     expect(fromTiles).toEqual([]);
-    const tileRoads = style.layers.filter((l) => 'source-layer' in l && l['source-layer'] === 'transportation' && l.id !== 'rail');
+    const tileRoads = style.layers.filter((l) => 'source-layer' in l && l['source-layer'] === 'transportation' && !l.id.startsWith('rail'));
     expect(tileRoads.every((l) => (l.layout as { visibility?: string }).visibility === 'none')).toBe(true);
   });
 
@@ -340,84 +345,5 @@ describe('projection', () => {
       ),
     ).toMatch(/^M[\d.]+ [\d.]+L[\d.]+ [\d.]+$/);
     atLeast([1, 1, 1.1, 1.1], 2).forEach((n, i) => expect(n).toBeCloseTo([0.05, 0.39, 2.05, 1.71][i], 9));
-  });
-});
-
-/** The 21 aimag centres and the capital (OSM positions). */
-const CENTRES: [string, number, number][] = [
-  ['Улаанбаатар', 106.9177, 47.91847],
-  ['Алтай', 96.25325, 46.36434],
-  ['Арвайхээр', 102.78631, 46.26819],
-  ['Баруун-Урт', 113.28455, 46.68077],
-  ['Баянхонгор', 100.71427, 46.19366],
-  ['Булган', 103.53228, 48.81292],
-  ['Даланзадгад', 104.42595, 43.5717],
-  ['Дархан', 105.93616, 49.49224],
-  ['Зуунмод', 106.95449, 47.70827],
-  ['Мандалговь', 106.27041, 45.76304],
-  ['Мөрөн', 100.17456, 49.62848],
-  ['Сайншанд', 110.14313, 44.88839],
-  ['Сүхбаатар', 106.20949, 50.23589],
-  ['Улаангом', 92.06885, 49.98003],
-  ['Улиастай', 96.84748, 47.74156],
-  ['Ховд', 91.64524, 48.00064],
-  ['Цэцэрлэг', 101.45329, 47.4766],
-  ['Чингис хот', 110.66491, 47.32561],
-  ['Чойбалсан', 114.52414, 48.06882],
-  ['Чойр', 108.36155, 46.35812],
-  ['Эрдэнэт', 104.04439, 49.0276],
-  ['Өлгий', 89.9621, 48.96816],
-];
-
-describe('overview labels', () => {
-  it('finds room for every aimag centre and the capital on a 360 px phone', () => {
-    const W = 360;
-    const H = 312;
-    const v = fitView([87.73, 41.58, 119.93, 52.15], W, H, { top: 8, right: 8, bottom: 8, left: 8 });
-    const items: LabelItem[] = CENTRES.map(([name, lon, lat], i) => {
-      const [x, y] = project(v, lon, lat);
-      const size = i === 0 ? 12 : 11;
-      return { id: name, x, y, r: 2.5, w: name.length * size * 0.58 + 2, h: Math.ceil(size * 1.25), priority: i === 0 ? 300 : 200 };
-    });
-    const attribution = { x0: W - 110, y0: H - 24, x1: W, y1: H };
-    const placed = placeLabels(items, { x0: 2, y0: 2, x1: W - 2, y1: H - 2 }, [attribution]);
-    expect(placed).toHaveLength(CENTRES.length);
-    for (const a of placed) {
-      expect(overlaps(a.box, attribution)).toBe(false);
-      for (const b of placed) if (a !== b) expect(overlaps(a.box, b.box)).toBe(false);
-    }
-  });
-
-  it('drops the least important label when two cannot both fit', () => {
-    const items: LabelItem[] = [
-      { id: 'a', x: 50, y: 10, r: 2, w: 90, h: 12, priority: 1 },
-      { id: 'b', x: 50, y: 10, r: 2, w: 90, h: 12, priority: 2 },
-    ];
-    const placed = placeLabels(items, { x0: 0, y0: 0, x1: 200, y1: 20 });
-    expect(placed.map((l) => l.id)).toEqual(['b']);
-  });
-
-  it('detects segments crossing a box', () => {
-    const b = { x0: 0, y0: 0, x1: 10, y1: 10 };
-    expect(segmentHitsBox(-5, 5, 15, 5, b)).toBe(true);
-    expect(segmentHitsBox(-5, -5, -1, 20, b)).toBe(false);
-    expect(polylineHitsBox([-20, -20, -5, 5, 15, 5], b)).toBe(true);
-    expect(polylineHitsBox([-20, -20, -5, -5, 30, -5], b)).toBe(false);
-  });
-
-  it('never lets two leader lines cross', () => {
-    expect(segmentsCross([0, 0, 10, 10], [0, 10, 10, 0])).toBe(true);
-    expect(segmentsCross([0, 0, 10, 0], [0, 5, 10, 5])).toBe(false);
-    expect(segmentsCross([0, 0, 10, 10], [10, 10, 20, 0])).toBe(false);
-  });
-
-  it('keeps a label off the route when there is room elsewhere', () => {
-    // A route running east through the marker: the label goes above or below, not along it.
-    const item: LabelItem = { id: 'a', x: 100, y: 50, r: 3, w: 60, h: 14, priority: 1 };
-    const area = { x0: 0, y0: 0, x1: 200, y1: 100 };
-    const [free] = placeLabels([item], area);
-    expect(free.box.y0 < 50 && free.box.y1 > 50).toBe(true);
-    const [kept] = placeLabels([item], area, [], [[0, 50, 200, 50]]);
-    expect(polylineHitsBox([0, 50, 200, 50], kept.box)).toBe(false);
   });
 });

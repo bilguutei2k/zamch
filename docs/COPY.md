@@ -26,7 +26,12 @@ throughout.
   decimals; where unavoidable use a point («0.5 см»).
 - Dates: «12-р сарын 7, Даваа»; relative where it helps: «Өнөөдөр»,
   «Маргааш», «Нөгөөдөр». Weekdays: Даваа, Мягмар, Лхагва, Пүрэв, Баасан,
-  Бямба, Ням.
+  Бямба, Ням. A bare capitalised weekday only as a label on its own
+  («Пүрэв 07:40», a day heading «Ням, 12-р сарын 13»). Inside a sentence a
+  weekday is lower case and takes «гараг» («пүрэв гараг 02:10», «пүрэв
+  гарагийн 07:00 хүртэл», «Пүрэв гарагийн 02:10 цагт хүрнэ»), so «даваа»
+  is never read as a mountain pass. Day words after a time or colon are
+  lower case («16:26 өнөөдөр»).
 - Place subtitles: «Хужирт сум, Өвөрхангай аймаг»; inside the capital:
   «Баянзүрх дүүрэг, Улаанбаатар».
 - All times are Ulaanbaatar time. When the destination is in Баян-Өлгий,
@@ -39,7 +44,8 @@ throughout.
 | --- | --- | --- |
 | app name | Замч | |
 | from / to | Хаанаас / Хаашаа | field labels |
-| my location | Миний байршил | |
+| my location | Миний байршил | in shared text and the page title: «1-р хороолол (миний байршил)» |
+| near a place | X орчим | «Хужирт орчим»: a position near, not in, a settlement |
 | departure / arrival | Гарах / Хүрэх | «Гарах цаг», «Хүрэх цаг» |
 | route | зам, маршрут | «зам» in running text |
 | driving time | замд явах хугацаа | short: «замд 9 цаг 40 мин» |
@@ -57,6 +63,8 @@ throughout.
 | snowfall | цас орно | |
 | extreme cold | их хүйтэн (−30°, анхаарах); хэт хүйтэн (−38°, аюултай) | «хэт хүйтэн» is the dangerous tier only, as in ЦУОШГ bulletins |
 | darkness | харанхуй | «харанхуйд явах хугацаа» |
+| departure rating | тохиромжтой / дунд зэрэг / тохиромжгүй | absolute levels; «шөнө гарна» for a start 23:00–05:00 |
+| the three best times | хамгийн тохиромжтой 3 цаг | never «3 цаг» alone (reads as three hours) |
 | poor visibility | үзэгдэх орчин муу | |
 | pass | даваа | |
 | sunrise / sunset | нар мандах / нар жаргах | |

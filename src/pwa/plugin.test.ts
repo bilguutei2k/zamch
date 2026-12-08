@@ -36,7 +36,7 @@ beforeAll(async () => {
     '.nojekyll': '',
     'sw.js': 'old worker',
     '404.html': 'not found',
-    'data/graph.bin.gz': graph,
+    'data/graph2.bin.gz': graph,
     'data/places.json': '{"version":1,"places":[]}',
     'data/meta.json': '{"version":1}',
   };
@@ -64,7 +64,7 @@ describe('collectPrecache', () => {
       'index.html',
       'manifest.webmanifest',
     ]);
-    expect(m.data.map((e) => e.url)).toEqual(['data/graph.bin.gz', 'data/meta.json', 'data/places.json']);
+    expect(m.data.map((e) => e.url)).toEqual(['data/graph2.bin.gz', 'data/meta.json', 'data/places.json']);
     const g = m.data[0];
     expect(g.revision).toBe(revisionOf(graph));
     expect(g.alt).toEqual([revisionOf(Buffer.from('ZMCH fixture graph'))]);
@@ -86,7 +86,7 @@ describe('collectPrecache', () => {
         'assets/engine-def456.css',
         'assets/engine-def456.js',
         'assets/maplibre-gl-worker-9a8b.mjs',
-        'data/graph.bin.gz',
+        'data/graph2.bin.gz',
       ].toSorted(),
     );
     expect(m.data.find((e) => e.url === 'data/places.json')!.lazy).toBeUndefined();
@@ -195,7 +195,7 @@ describe('the bundled service worker', () => {
     expect(eager.length).toBeLessThan(manifest.shell.length + manifest.data.length);
     expect(caches.map.get(precacheName(manifest.version))!.urls()).toHaveLength(eager.length);
     const network = fetch.calls.filter((c) => c.cache !== 'only-if-cached').map((c) => c.url);
-    expect(network).not.toContain(new URL('data/graph.bin.gz', scope).href);
+    expect(network).not.toContain(new URL('data/graph2.bin.gz', scope).href);
 
     fetch.routes.clear();
     const nav = new Request(scope);

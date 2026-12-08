@@ -25,6 +25,7 @@ class AdminUnit:
     iso: Optional[str]
     geom: shapely.Geometry
     label: Optional[tuple[float, float]]  # (lon, lat) of the label or admin_centre member
+    admin_centre: Optional[int] = None  # OSM node id of the admin_centre member
 
 
 def admin_name(tags: dict[str, str]) -> Optional[str]:
@@ -68,7 +69,8 @@ class AdminIndex:
             name = admin_name(f.tags)
             if not name:
                 continue
-            units[level].append(AdminUnit(f.osm_id, level, name, f.tags.get("ISO3166-2"), f.geom, label_of(f.osm_id)))
+            centre = members.get(f.osm_id, {}).get("admin_centre")
+            units[level].append(AdminUnit(f.osm_id, level, name, f.tags.get("ISO3166-2"), f.geom, label_of(f.osm_id), centre))
 
         self.aimags = units.get("4", [])
         self.soums = units.get("6", [])

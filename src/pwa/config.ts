@@ -37,6 +37,11 @@ export const TILE_META_TIMEOUT_MS = 3000;
 
 export const TILE_HOST = 'tiles.openfreemap.org';
 export const FORECAST_HOST = 'api.open-meteo.com';
+/**
+ * Only forecast requests go through the forecast cache. Elevation requests
+ * (same host, /v1/elevation) are kept by the page itself and pass through.
+ */
+export const FORECAST_PATH = '/v1/forecast';
 
 /** Message the page posts to a waiting worker to activate it. */
 export const SKIP_WAITING = 'SKIP_WAITING';

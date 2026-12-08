@@ -188,7 +188,7 @@ export async function gunzip(bytes: Uint8Array): Promise<ArrayBuffer> {
     return toArrayBuffer(gunzipSync(bytes));
   } catch (cause) {
     if (cause instanceof RoutingError) throw cause;
-    throw new RoutingError('corrupt', 'graph.bin.gz could not be decompressed', { cause });
+    throw new RoutingError('corrupt', 'the road graph could not be decompressed', { cause });
   }
 }
 

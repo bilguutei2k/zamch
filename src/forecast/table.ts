@@ -14,6 +14,8 @@ export interface ForecastTable {
   /** Last usable hour, unix seconds. */
   horizon: number;
   nPoints: number;
+  /** Point index of each named stop's own point, by stopId (see SamplePoint.stopId). */
+  stops: ReadonlyMap<string, number>;
   dist: Float64Array;
   lat: Float64Array;
   lon: Float64Array;
@@ -58,6 +60,7 @@ function buildTable(forecast: Forecast): ForecastTable {
     nHours,
     horizon: t0 + (nHours - 1) * 3600,
     nPoints,
+    stops: new Map(),
     dist: new Float64Array(nPoints),
     lat: new Float64Array(nPoints),
     lon: new Float64Array(nPoints),
@@ -77,9 +80,13 @@ function buildTable(forecast: Forecast): ForecastTable {
   // Sorting a fresh array; toSorted() needs Chrome 110+.
   // oxlint-disable-next-line unicorn/no-array-sort
   order.sort((a, b) => pts[a].distM - pts[b].distM);
+  const stops = t.stops as Map<string, number>;
   order.forEach((src, p) => {
     const pt = pts[src];
     const h = pt.hourly;
+    // Kept when a forecast is stored and restored as JSON; absent on older copies.
+    const stopId = (pt as { stopId?: unknown }).stopId;
+    if (typeof stopId === 'string' && !stops.has(stopId)) stops.set(stopId, p);
     t.dist[p] = pt.distM;
     t.lat[p] = pt.lat;
     t.lon[p] = pt.lon;
@@ -99,6 +106,16 @@ function buildTable(forecast: Forecast): ForecastTable {
     }
   });
   return t;
+}
+
+/** Index of the first of these stops that has a point of its own, or −1. */
+export function stopPoint(table: ForecastTable, stopIds: readonly (string | undefined)[]): number {
+  for (const id of stopIds) {
+    if (id === undefined) continue;
+    const p = table.stops.get(id);
+    if (p !== undefined) return p;
+  }
+  return -1;
 }
 
 /** Index of the forecast point nearest to distance d along the route (ties: the earlier). */

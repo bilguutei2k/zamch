@@ -125,6 +125,8 @@ export const PLACES_ERROR = 'Газрын нэрсийн жагсаалтыг т
 export const PLACES_ERROR_OFFLINE =
   'Интернэт холболтгүй тул газрын нэрсийн жагсаалтыг татаж чадсангүй. Холболт сэргэмэгц дахин татна.';
 export const PLACES_LOADING = 'Газрын нэрсийг татаж байна.';
+/** Where a name would be, once the list of names has failed to load. */
+export const PLACES_FAILED = 'Газрын нэрсийг татаж чадсангүй.';
 export const UNKNOWN_PLACE = 'Холбоос дахь газар олдсонгүй. Газраа дахин сонгоно уу.';
 export const OUTSIDE_POINT = 'Холбоос дахь цэг Монгол Улсаас гадна байна. Газраа жагсаалтаас сонгоно уу.';
 export const MY_POSITION = 'Миний байршил';
@@ -143,6 +145,8 @@ export const GRAPH_ONCE =
   'Татсаны дараа интернэтгүй үед ч зам тооцоолно. Замын мэдээллийг долоо хоног бүр шинэчилдэг тул долоо хоногт нэг удаа дахин татна.';
 export const GRAPH_THEN_ROUTE = 'Татагдмагц замыг тооцоолно.';
 export const RETRY = 'Дахин оролдох';
+/** The results chunk (strip, departures, timeline …) did not arrive. */
+export const RESULTS_FAILED = 'Аяллын дэлгэрэнгүйг татаж чадсангүй. Дахин оролдоно уу.';
 export const LOCATING = 'Байршлыг тогтоож байна.';
 
 /** Departure picker notes (Ulaanbaatar time; coverage; a past time from a link). */

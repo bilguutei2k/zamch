@@ -1,4 +1,5 @@
 import type { LatLon, Place, PlaceKind, PlacesFile, PlaceSearch } from '../contracts';
+import { formatKm, placeSubtitle } from '../lib/format';
 import { haversineM } from '../lib/geo';
 import { RoutingError } from '../routing/errors';
 import { fetchJson } from '../routing/load';
@@ -16,12 +17,28 @@ export const MATCH = {
 } as const;
 const NO_MATCH = 99;
 
-/** Queries shorter than this (letters, as typed) get no in-word or fuzzy matching. */
+/**
+ * Letters a query needs, as typed and after folding, for in-word matching
+ * (MIN_INFIX) and for one-typo matching (MIN_FUZZY: four of five letters
+ * right, in order). Shorter queries match too much to be useful.
+ */
 const MIN_INFIX = 3;
 const MIN_FUZZY = 5;
 
 /** Kinds that name a settlement, for labelling a position. */
 const SETTLEMENT_KINDS: ReadonlySet<PlaceKind> = new Set<PlaceKind>(['capital', 'aimag', 'town', 'village', 'district']);
+/** Settlements finer than a city: offered as «X орчим» to tell two trip ends apart. */
+const FINE_KINDS: ReadonlySet<PlaceKind> = new Set<PlaceKind>(['town', 'village', 'district']);
+
+/**
+ * A position this close to a settlement's point is named after it, the
+ * nearest one first: a quarter of the capital («1-р хороолол»), a village, a
+ * soum centre, an aimag centre. Farther out it takes the settlement it lies in
+ * (locate()).
+ */
+export const NAME_RADIUS_M = 2_000;
+/** Finer places this close are offered as «X орчим» when two trip ends would otherwise share a name. */
+const ALT_NAME_RADIUS_M = 6_000;
 
 /**
  * A point within this distance of a settlement's point is in that settlement
@@ -58,11 +75,53 @@ export interface Located {
   inside: boolean;
 }
 
+/** A name for a position, best first (PlaceIndex.pointNames). */
+export interface PointName {
+  place: Place;
+  /** Straight-line distance from the position to the place's point, metres. */
+  distM: number;
+  /** Named after the place alone («Зайсан», «Хужирт»); otherwise «Хужирт орчим». */
+  inside: boolean;
+}
+
 /**
  * Common names for the capital that OSM does not always carry. They only add
  * search keys; nothing new is displayed.
  */
 const CAPITAL_ALIASES = ['УБ', 'Ulaanbaatar', 'Ulan Bator'];
+
+/**
+ * Names that guidebooks and foreign maps use and OSM does not carry, by
+ * «name|aimag». Search keys only, like CAPITAL_ALIASES.
+ */
+const EXTRA_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  'Хархорин|Өвөрхангай': ['Хархорум', 'Хар Хорум', 'Каракорум', 'Karakorum', 'Kharkhorum', 'Qaraqorum'],
+};
+
+/**
+ * The kind of a settlement, for telling apart two places that share a name and
+ * a subtitle (a soum centre and a village of the same name in that soum).
+ */
+function kindWord(place: Place): string | null {
+  switch (place.kind) {
+    case 'town':
+      return place.soum === place.name ? 'сумын төв' : 'Суурин';
+    case 'village':
+      return 'Тосгон';
+    case 'district':
+      return 'Хороолол';
+    default:
+      return null;
+  }
+}
+
+/** «хойш», «зүүн урагш»: the direction from a to b, to eight points. */
+function heading(a: LatLon, b: LatLon): string {
+  const y = b.lat - a.lat;
+  const x = (b.lon - a.lon) * Math.cos((((a.lat + b.lat) / 2) * Math.PI) / 180);
+  const sector = Math.round(((Math.atan2(x, y) * 180) / Math.PI + 360) / 45) % 8;
+  return ['хойш', 'зүүн хойш', 'зүүн тийш', 'зүүн урагш', 'урагш', 'баруун урагш', 'баруун тийш', 'баруун хойш'][sector];
+}
 
 interface Key {
   /** о/ө and у/ү kept apart (for Cyrillic queries). */
@@ -90,8 +149,8 @@ function quality(q: string, typed: number, k: Folded): number {
         break;
       }
     }
-    if (best === NO_MATCH && typed >= MIN_INFIX && key.includes(q)) best = MATCH.infix;
-    if (best === NO_MATCH && typed >= MIN_FUZZY && fuzzy(q, key, starts)) best = MATCH.fuzzy;
+    if (best === NO_MATCH && q.length >= MIN_INFIX && key.includes(q)) best = MATCH.infix;
+    if (best === NO_MATCH && typed >= MIN_FUZZY && q.length >= MIN_FUZZY && fuzzy(q, key, starts)) best = MATCH.fuzzy;
   }
   return best;
 }
@@ -123,6 +182,9 @@ export class PlaceIndex implements PlaceSearch {
   private readonly settlements: readonly Place[];
   /** Aimag name (or «Улаанбаатар») → its centre (the capital), the highest-ranked if several. */
   private readonly cities = new Map<string, Place>();
+  /** Places that share their name and subtitle with another place, by id → the whole group. */
+  private readonly twins = new Map<string, readonly Place[]>();
+  private readonly subtitles = new Map<string, string>();
 
   constructor(places: readonly Place[]) {
     this.all = places;
@@ -135,6 +197,14 @@ export class PlaceIndex implements PlaceSearch {
       const had = this.cities.get(key);
       if (!had || (had.kind !== 'capital' && (p.kind === 'capital' || p.rank > had.rank))) this.cities.set(key, p);
     }
+    const groups = new Map<string, Place[]>();
+    for (const p of places) {
+      const k = `${p.name}\u0000${placeSubtitle(p)}`;
+      const g = groups.get(k);
+      if (g) g.push(p);
+      else groups.set(k, [p]);
+    }
+    for (const g of groups.values()) if (g.length > 1) for (const p of g) this.twins.set(p.id, g);
     this.entries = places.map((place) => {
       const keys: Key[] = [];
       const add = (text: string | undefined, cap: number) => {
@@ -147,6 +217,7 @@ export class PlaceIndex implements PlaceSearch {
       for (const a of place.alt ?? []) add(a, MATCH.exact);
       add(place.latin, MATCH.exact);
       if (place.kind === 'capital') for (const a of CAPITAL_ALIASES) add(a, MATCH.exact);
+      for (const a of EXTRA_ALIASES[`${place.name}|${place.aimag ?? ''}`] ?? []) add(a, MATCH.exact);
       // «Хөвсгөл» also finds Мөрөн, the centre of Хөвсгөл aimag, below places actually named so.
       if (place.kind === 'aimag') add(place.aimag, MATCH.wordPrefix);
       return { place, keys };
@@ -165,6 +236,8 @@ export class PlaceIndex implements PlaceSearch {
     const qStrict = latin ? qLoose : fold(query, false).key;
     if (!qLoose || limit <= 0) return [];
     const typed = query.replace(/[\s\-‐-―.,'"’()]/g, '').length;
+    // A held key («zzzz», «аааа») folds to a letter or two; no name is spelled so.
+    if (qLoose.length * 2 < typed) return [];
     const hits: Array<{ place: Place; q: number }> = [];
     for (const e of this.entries) {
       let best = NO_MATCH;
@@ -187,6 +260,95 @@ export class PlaceIndex implements PlaceSearch {
 
   byId(id: string): Place | undefined {
     return this.ids.get(id);
+  }
+
+  /**
+   * The line under a place's name (placeSubtitle), with what tells it apart
+   * when another place has the same name and the same line:
+   *
+   *   Эрдэнэ — Эрдэнэ сумын төв, Төв аймаг
+   *   Эрдэнэ — Тосгон, Эрдэнэ сум, Төв аймаг
+   *   Төвшний даваа — Дэлүүн сумын төвөөс урагш 52 км, Баян-Өлгий аймаг
+   */
+  subtitle(place: Place): string {
+    const cached = this.subtitles.get(place.id);
+    if (cached !== undefined) return cached;
+    const base = placeSubtitle(place);
+    const group = this.twins.get(place.id);
+    let out = base;
+    if (group) {
+      const words = group.map(kindWord);
+      const word = kindWord(place);
+      const soum = place.soum ? `${place.soum} сум` : '';
+      if (word && new Set(words).size === group.length) {
+        // A soum centre reads like an aimag centre («Хөвсгөл аймгийн төв»).
+        if (word === 'сумын төв' && soum && base.includes(soum)) out = base.replace(soum, `${soum}ын төв`);
+        else out = `${word[0].toUpperCase()}${word.slice(1)}, ${base}`;
+      } else {
+        const centre = this.soumCentre(place);
+        if (centre && centre.id !== place.id && soum && base.includes(soum)) {
+          const km = formatKm(Math.max(1000, haversineM(place.lat, place.lon, centre.lat, centre.lon)));
+          out = base.replace(soum, `${place.soum} сумын төвөөс ${heading(centre, place)} ${km}`);
+        }
+      }
+    }
+    this.subtitles.set(place.id, out);
+    return out;
+  }
+
+  /** The centre of the soum a place is in, when the index has it. */
+  private soumCentre(place: Place): Place | undefined {
+    if (!place.soum || !place.aimag || place.aimag === 'Улаанбаатар') return undefined;
+    let best: Place | undefined;
+    for (const p of this.settlements) {
+      if (p.aimag !== place.aimag || p.soum !== place.soum) continue;
+      if (p.kind === 'aimag' || (p.kind === 'town' && p.name === p.soum)) {
+        if (!best || p.rank > best.rank) best = p;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Names a position could go by, best first:
+   *
+   * 1. Settlements within NAME_RADIUS_M of it, by their name alone: quarters
+   *    of a city («1-р хороолол»), villages and soum centres nearest first,
+   *    then an aimag centre or the capital.
+   * 2. Otherwise what locate() says: the settlement it lies in («Улаанбаатар»
+   *    for a point in the city with no quarter that close), or the nearest one
+   *    within maxM as «X орчим».
+   * 3. Then quarters, villages and soum centres within ALT_NAME_RADIUS_M as
+   *    «X орчим», for when the other end of the trip already has the first
+   *    name.
+   *
+   * Empty when nothing is within maxM (the position is then its coordinates).
+   */
+  pointNames(p: LatLon, maxM = 30_000): PointName[] {
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return [];
+    const maxDLat = ALT_NAME_RADIUS_M / 111_000 + 0.01;
+    const close: Array<{ place: Place; d: number }> = [];
+    for (const place of this.settlements) {
+      if (Math.abs(place.lat - p.lat) > maxDLat) continue;
+      const d = haversineM(p.lat, p.lon, place.lat, place.lon);
+      if (d <= ALT_NAME_RADIUS_M) close.push({ place, d });
+    }
+    close.sort((a, b) => a.d - b.d || b.place.rank - a.place.rank);
+    const out: PointName[] = [];
+    const seen = new Set<string>();
+    const push = (place: Place, distM: number, inside: boolean) => {
+      if (seen.has(place.id)) return;
+      seen.add(place.id);
+      out.push({ place, distM, inside });
+    };
+    const nameM = Math.min(NAME_RADIUS_M, maxM);
+    // The finest first: a quarter or a village before the city whose point is nearer.
+    for (const c of close) if (c.d <= nameM && FINE_KINDS.has(c.place.kind)) push(c.place, c.d, true);
+    for (const c of close) if (c.d <= nameM) push(c.place, c.d, true);
+    const at = this.locate(p, maxM);
+    if (at) push(at.place, at.distM, at.inside);
+    for (const c of close) if (c.d <= maxM && FINE_KINDS.has(c.place.kind)) push(c.place, c.d, false);
+    return out;
   }
 
   /** The settlement that labels a position (see locate()), within maxM unless the position is inside it. */

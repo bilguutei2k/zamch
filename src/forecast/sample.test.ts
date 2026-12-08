@@ -1,19 +1,36 @@
 import { describe, expect, it } from 'vitest';
 import { haversineM } from '../lib/geo';
-import { makeRoute, ubMoron } from './__fixtures__/route';
+import { makeRoute, place, ubMoron } from './__fixtures__/route';
 import { sampleRoute, SAMPLE_MAX_DRIVE_S, SAMPLE_STEP_M } from './evaluate';
 import { cellKey } from './cache';
-import { nominalTimeAt, positionAt, samplePoints, SAMPLE_MAX_POINTS, SAMPLE_SPACING_M } from './sample';
+import {
+  END_STOP_ID,
+  FORECAST_MAX_LOCATIONS,
+  START_STOP_ID,
+  nominalTimeAt,
+  positionAt,
+  samplePoints,
+  SAMPLE_MAX_POINTS,
+  SAMPLE_SPACING_M,
+} from './sample';
 
 const { route } = ubMoron();
 const total = route.cumDistM[route.cumDistM.length - 1];
 
+/** A place `side` metres north of the route at distance d. */
+function at(name: string, kind: Parameters<typeof place>[1], d: number, side = 600, rank = 1) {
+  const p = positionAt(route, d);
+  return place(name, kind, d, side, { lat: p.lat + side / 111_000, lon: p.lon, rank });
+}
+
 describe('samplePoints', () => {
   it('spaces points evenly, at most 50 km apart, including both ends', () => {
     const pts = samplePoints(route);
-    expect(pts[0]).toEqual({ lat: 47.918, lon: 106.917, distM: 0 });
+    expect(pts[0]).toEqual({ lat: 47.918, lon: 106.917, distM: 0, stopId: START_STOP_ID });
     const last = pts[pts.length - 1];
     expect(last.distM).toBe(total);
+    expect(last.stopId).toBe(END_STOP_ID);
+    expect(pts.slice(1, -1).every((p) => p.stopId === undefined)).toBe(true);
     expect(last.lat).toBeCloseTo(49.64, 9);
     expect(last.lon).toBeCloseTo(100.16, 9);
     expect(pts.length).toBe(Math.ceil(total / SAMPLE_SPACING_M) + 1);
@@ -83,6 +100,59 @@ describe('samplePoints', () => {
     expect(capped.some((p) => p.distM === pass)).toBe(true);
     expect(capped[0].distM).toBe(0);
     expect(capped[capped.length - 1].distM).toBe(total);
+  });
+
+  describe('with the places along the route', () => {
+
+    it('gives each named stop a point at its own coordinates, tagged with its id', () => {
+      const bulgan = at('Булган', 'aimag', 330_000, 900);
+      const town = at('Хутаг-Өндөр', 'town', 420_000, 1500);
+      const pass = at('Тахилтын даваа', 'pass', 122_000, 1200);
+      const village = at('Тосонцэнгэл', 'village', 200_000, 300);
+      const farTown = at('Алс', 'town', 250_000, 2500);
+      const farPass = at('Алсын даваа', 'pass', 260_000, 1600);
+      const pts = samplePoints(route, { places: [bulgan, town, pass, village, farTown, farPass] });
+      const named = pts.filter((p) => p.stopId && p.stopId !== START_STOP_ID && p.stopId !== END_STOP_ID);
+      expect(named.map((p) => p.stopId)).toEqual([pass.item.id, bulgan.item.id, town.item.id]);
+      for (const p of named) {
+        const a = [bulgan, town, pass].find((x) => x.item.id === p.stopId)!;
+        expect(p).toEqual({ lat: a.item.lat, lon: a.item.lon, distM: a.distM, stopId: a.item.id });
+      }
+      // Sorted by distance; no stretch between points longer than the spacing.
+      const ds = pts.map((p) => p.distM);
+      for (let i = 1; i < ds.length; i++) {
+        expect(ds[i]).toBeGreaterThanOrEqual(ds[i - 1]);
+        expect(ds[i] - ds[i - 1]).toBeLessThanOrEqual(SAMPLE_SPACING_M + 1e-6);
+      }
+      // The named stops stand in for evenly spaced points near them: not many more points than without them.
+      expect(pts.length).toBeLessThanOrEqual(samplePoints(route).length + 3);
+    });
+
+    it('leaves a place at a route end to the end point', () => {
+      const ub = place('Улаанбаатар', 'capital', 0, 50, { lat: 47.9182, lon: 106.9172 });
+      const pts = samplePoints(route, { places: [ub] });
+      expect(pts.some((p) => p.stopId === ub.item.id)).toBe(false);
+      expect(pts[0].stopId).toBe(START_STOP_ID);
+    });
+
+    it(`asks for at most ${FORECAST_MAX_LOCATIONS} locations, dropping towns first, then passes`, () => {
+      const towns = Array.from({ length: 50 }, (_, i) => at(`Сум ${i}`, 'town', 5_000 + i * 10_000, 500, i));
+      const aimag = at('Булган', 'aimag', 330_000);
+      const pass = at('Даваа', 'pass', 125_000);
+      const pts = samplePoints(route, { places: [...towns, aimag, pass] });
+      expect(pts).toHaveLength(FORECAST_MAX_LOCATIONS);
+      const ids = new Set(pts.map((p) => p.stopId));
+      expect(ids.has(aimag.item.id)).toBe(true);
+      expect(ids.has(pass.item.id)).toBe(true);
+      expect(ids.has(START_STOP_ID) && ids.has(END_STOP_ID)).toBe(true);
+      // The highest-ranked towns stay.
+      const keptTowns = towns.filter((t) => ids.has(t.item.id)).map((t) => t.item.rank);
+      expect(keptTowns.length).toBeGreaterThan(20);
+      expect(Math.min(...keptTowns)).toBe(50 - keptTowns.length);
+      // Still no long stretch without a point.
+      const ds = pts.map((p) => p.distM);
+      for (let i = 1; i < ds.length; i++) expect(ds[i] - ds[i - 1]).toBeLessThanOrEqual(SAMPLE_SPACING_M + 1e-6);
+    });
   });
 
   it('puts points on the route geometry', () => {

@@ -5,8 +5,10 @@
  */
 
 import type { FuelGap, TripPlan } from '../../../contracts';
-import { formatDistance, formatKm, formatKmRange } from '../../../lib/format';
-import { brandList, fuelCount, stationName, type FuelGroup } from './logic';
+import { formatKm, formatKmRange } from '../../../lib/format';
+import { linkAttrs, useLinkGroup, useLinked } from './link';
+import { brandList, fuelCount, stationName, stretchLength, type FuelGroup } from './logic';
+import { keepRanges } from './when';
 
 export const FUEL_HONESTY =
   'Зөвхөн OpenStreetMap дээр бүртгэгдсэн станцуудыг харуулна. Бүртгэгдээгүй станц байж болох бөгөөд бүртгэгдсэн зарим нь хаагдсан байж магадгүй.';
@@ -26,11 +28,17 @@ function stationWhere(id: string | undefined, distM: number, groups: readonly Fu
 }
 
 function Gap({ gap, groups }: { gap: FuelGap; groups: readonly FuelGroup[] }) {
+  // The length as the difference of the printed ends, so the numbers add up.
+  const length = stretchLength(gap.fromDistM, gap.toDistM);
   return (
-    <div class="fuel__gap">
-      <p class="fuel__gap-num num">{formatDistance(gap.lengthM)}</p>
+    <div class="fuel__gap" {...linkAttrs({ fromM: gap.fromDistM, toM: gap.toDistM })}>
+      {/* Said again in the sentence below, so read only once. */}
+      <p class="fuel__gap-num num" aria-hidden="true">
+        {length}
+      </p>
       <p>
-        ШТС-гүй хамгийн урт хэсэг: <span class="num">{formatKmRange(gap.fromDistM, gap.toDistM)}</span>.
+        ШТС-гүй хамгийн урт хэсэг: <span class="num">{length}</span> (
+        <span class="num">{keepRanges(formatKmRange(gap.fromDistM, gap.toDistM))}</span>).
       </p>
       <p class="meta">
         {gap.from ? `Өмнөх ШТС: ${stationWhere(gap.from.id, gap.fromDistM, groups)}.` : 'Гарах цэгээс эхэлнэ.'}{' '}
@@ -44,6 +52,8 @@ function Gap({ gap, groups }: { gap: FuelGap; groups: readonly FuelGroup[] }) {
 export function Fuel({ plan, groups }: Props) {
   const count = groups.reduce((n, g) => n + g.stations.length, 0);
   const gap = plan.fuelGap;
+  const linked = useLinked();
+  const group = useLinkGroup<HTMLDivElement>(linked);
 
   return (
     <section class="sec fuel" aria-labelledby="fuel-h">
@@ -54,27 +64,30 @@ export function Fuel({ plan, groups }: Props) {
         <p>Замын дагуу {count} шатахуун түгээх станц (ШТС) бүртгэгдсэн.</p>
       )}
 
-      {gap && gap.lengthM > 0 && <Gap gap={gap} groups={groups} />}
+      <div ref={group.ref} class={`fuel__linked${linked ? ' is-linked' : ''}`} {...group.props}>
+        {gap && gap.lengthM > 0 && <Gap gap={gap} groups={groups} />}
 
-      {groups.length > 0 && (
-        <ol class="fuel__list">
-          {groups.map((g) => {
-            const brands = brandList(g.stations.map((s) => stationName(s.item)));
-            const range = g.toM - g.fromM >= 1000 ? formatKmRange(g.fromM, g.toM) : formatKm(g.fromM);
-            return (
-              <li key={g.key}>
-                <span class="fuel__km num">{range}</span>
-                <span class="fuel__what">
-                  <span class="fuel__name">
-                    {g.label ?? 'Замын дагуу'} <span class="fuel__count">· {fuelCount(g.stations.length)}</span>
+        {groups.length > 0 && (
+          <ol class="fuel__list">
+            {groups.map((g) => {
+              const brands = brandList(g.stations.map((s) => stationName(s.item)));
+              const wide = g.toM - g.fromM >= 1000;
+              const range = wide ? formatKmRange(g.fromM, g.toM) : formatKm(g.fromM);
+              return (
+                <li key={g.key} {...linkAttrs(wide ? { fromM: g.fromM, toM: g.toM } : { fromM: g.fromM })}>
+                  <span class="fuel__km num">{range}</span>
+                  <span class="fuel__what">
+                    <span class="fuel__name">
+                      {g.label ?? 'Замын дагуу'} <span class="fuel__count">· {fuelCount(g.stations.length)}</span>
+                    </span>
+                    {brands && <span class="fuel__brands">{brands}</span>}
                   </span>
-                  {brands && <span class="fuel__brands">{brands}</span>}
-                </span>
-              </li>
-            );
-          })}
-        </ol>
-      )}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
       <p class="meta">{FUEL_HONESTY}</p>
     </section>
   );

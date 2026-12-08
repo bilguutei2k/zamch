@@ -2,7 +2,8 @@
 """Build Замч's static data files from the Geofabrik Mongolia extract.
 
 Outputs (docs/ARCHITECTURE.md, "Data files"):
-  public/data/graph.bin.gz   road graph, format v1
+  public/data/graph2.bin.gz  road graph, format v2 (a new path per format version, so a
+                             cached file of another version never reaches the decoder)
   public/data/places.json    PlacesFile
   public/data/fuel.json      FuelFile
   public/data/meta.json      DataMeta
@@ -43,20 +44,27 @@ from zamch_data.graph import (  # noqa: E402
     describe_components,
     edge_midpoints,
     gather_ranges,
+    polyline_segments,
     split_at_junctions,
     subset_ways,
 )
 from zamch_data.osm_read import read_osm  # noqa: E402
+from zamch_data.surface_fill import MAX_RUN_M as SURFACE_FILL_MAX_M  # noqa: E402
+from zamch_data.surface_fill import edge_keys, fill_main_road_gaps  # noqa: E402
 from zamch_data.outline import BUDGET_BYTES as OUTLINE_BUDGET  # noqa: E402
 from zamch_data.outline import LOOSEN_FACTOR as OUTLINE_LOOSEN  # noqa: E402
 from zamch_data.outline import build_outline, lake_features  # noqa: E402
+from zamch_data.roads import SURFACE_PAVED  # noqa: E402
 from zamch_data.places import (  # noqa: E402
+    add_extra_alt,
+    drop_passes_off_road,
     area_km2,
     assign_admin,
     collect_candidates,
     dedupe,
     finish_capital,
     lake_name,
+    promote_soum_centres,
     refine_kinds,
     snap,
     sort_key,
@@ -80,6 +88,9 @@ TARGET_GRAPH_BYTES = 2_950_000
 MAX_LOOSEN_STEPS = 4
 LOOSEN_FACTOR = 1.25
 MAJOR_CLASS_MAX = 4  # motorway..tertiary
+# The graph's file name carries its format version (docs/ARCHITECTURE.md, "graph.bin format v2").
+GRAPH_FILE = f"graph{graphbin.VERSION}.bin.gz"
+STALE_FILES = ("graph.bin.gz",)
 
 
 def log(msg: str) -> None:
@@ -134,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         "--target-bytes",
         type=int,
         default=TARGET_GRAPH_BYTES,
-        help="loosen the rural tolerances step by step until graph.bin.gz fits (0 = never)",
+        help="loosen the rural tolerances step by step until graph2.bin.gz fits (0 = never)",
     )
     ap.add_argument("--no-merge", action="store_true", help="keep degree-2 nodes")
     args = ap.parse_args(argv)
@@ -174,11 +185,13 @@ def main(argv: list[str] | None = None) -> int:
     cands += districts
     place_report["ub_districts_from_boundaries"] = [d.name for d in districts]
     refine_kinds(cands, place_report)
+    promote_soum_centres(cands, place_report)
     before = len(cands)
     cands = [c for c in cands if not (c.kind == "camp" and c.in_ub)]
     drops["camp: inside Ulaanbaatar"] += before - len(cands)
     mask_source = list(cands)
     cands = dedupe(cands, place_report)
+    place_report["extra_alt"] = add_extra_alt(cands)
     finish_capital(cands)
     t = lap("places", t)
 
@@ -192,7 +205,43 @@ def main(argv: list[str] | None = None) -> int:
     comps, comp_summary = describe_components(raw, labels)
     mid_lon, mid_lat = edge_midpoints(raw)
     area_flags = builtup.flags(mid_lon, mid_lat)
+    # Untagged gaps in paved trunk/primary roads (zamch_data.surface_fill).
+    raw_cls = ways.road_class[raw.edge_way]
+    raw_surface = ways.surface[raw.edge_way].copy()
+    fill = fill_main_road_gaps(
+        raw.n_nodes,
+        raw.edge_a,
+        raw.edge_b,
+        raw.edge_len,
+        raw_cls,
+        raw_surface,
+        edge_keys(ways.ref[raw.edge_way], ways.refs, ways.name[raw.edge_way]),
+    )
+    raw_surface[fill.filled] = SURFACE_PAVED
+    in_main = labels[raw.edge_a] == 0
+    main_road = np.isin(raw_cls, (1, 2)) & in_main
+
+    def km_of(sel: np.ndarray) -> float:
+        return round(float(raw.edge_len[sel].sum()) / 1000, 1)
+
+    stats["surface_fill"] = {
+        "max_run_km": SURFACE_FILL_MAX_M / 1000,
+        "filled_km": km_of(fill.filled & in_main),
+        "filled_runs": sum(1 for r in fill.runs if r["filled"]),
+        "rejected": dict(fill.rejected),
+        "longest_filled_km": max((r["km"] for r in fill.runs if r["filled"]), default=0.0),
+        "longest_rejected": sorted(
+            ({"ref": r["key"].split(":", 1)[1] if r["key"].startswith("ref:") else ways.names[int(r["key"].split(":", 1)[1])], "km": r["km"], "reason": r["reason"]} for r in fill.runs if not r["filled"]),
+            key=lambda r: -r["km"],
+        )[:10],
+        "trunk_primary_km_before": {
+            name: km_of(main_road & (ways.surface[raw.edge_way] == code)) for code, name in ((1, "paved"), (2, "unpaved"), (0, "unknown"))
+        },
+        "trunk_primary_km_after": {name: km_of(main_road & (raw_surface == code)) for code, name in ((1, "paved"), (2, "unpaved"), (0, "unknown"))},
+    }
     t = lap("split_components", t)
+    sf = stats["surface_fill"]
+    log(f"  surface gaps: {sf['filled_km']} km of untagged trunk/primary in {sf['filled_runs']} runs filled as paved (max run {sf['max_run_km']:g} km)")
     log(f"  raw graph: {raw.n_nodes} nodes, {raw.n_edges} edges, {comp_summary['components']} components; main {comp_summary['main_nodes']} nodes, {comp_summary['main_km']:.0f} of {comp_summary['total_km']:.0f} km")
 
     mask = settlement_mask(mask_source, admin)
@@ -204,7 +253,9 @@ def main(argv: list[str] | None = None) -> int:
             rural = _maj if road_class <= MAJOR_CLASS_MAX else _min
             return np.where(mask.lookup(lon, lat), args.tol_town, rural)
 
-        g = build_final_graph(raw, labels == 0, tolerance, merge=not args.no_merge, progress=lambda m: log("  " + m), area_flags=area_flags)
+        g = build_final_graph(
+            raw, labels == 0, tolerance, merge=not args.no_merge, progress=lambda m: log("  " + m), area_flags=area_flags, edge_surface=raw_surface
+        )
         data = graphbin.encode(g)
         gz = graphbin.gzip_bytes(data)
         attempts.append({"tol_town_m": args.tol_town, "tol_major_m": tol_major, "tol_minor_m": tol_minor, "gz_bytes": len(gz)})
@@ -219,8 +270,9 @@ def main(argv: list[str] | None = None) -> int:
     t = lap("graph", t)
 
     # ---------- snap places, describe islands ----------
-    # Snap against the coordinates as stored in graph.bin (quantised), so snapM is reproducible.
+    # Snap against the coordinates as stored in the graph file (quantised), so snapM is reproducible.
     snap(cands, g.node_lat_q / 1e5, g.node_lon_q / 1e5)
+    cands = drop_passes_off_road(cands, polyline_segments(g), place_report)
     raw_grid = GridIndex(raw.node_lat, raw.node_lon, cell_deg=0.05)
     # Closest approach between a dropped component and the main network, over full-resolution vertices.
     edge_label = labels[raw.edge_a]
@@ -299,13 +351,16 @@ def main(argv: list[str] | None = None) -> int:
     # ---------- write ----------
     out = args.out
     files = {
-        "graph": ("graph.bin.gz", gz),
+        "graph": (GRAPH_FILE, gz),
         "places": ("places.json", places_bytes),
         "fuel": ("fuel.json", fuel_bytes),
         "outline": ("outline.json", outline_bytes),
     }
     for _, (fname, payload) in files.items():
         write_atomic(out / fname, payload)
+    for stale in STALE_FILES:
+        # An older format's file must not be deployed next to the new one.
+        (out / stale).unlink(missing_ok=True)
     meta = {
         "version": 1,
         "osmTimestamp": osm.osm_timestamp,

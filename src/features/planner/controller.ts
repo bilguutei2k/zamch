@@ -31,7 +31,7 @@ import type {
 import { distanceM } from '../../lib/geo';
 import { formatCoord, formatWhen, nearLabel, placeSubtitle } from '../../lib/format';
 import { HOUR, MINUTE, nextWholeHour } from '../../lib/time';
-import { STOP_MAX_OFFSET_M, passDistances, type PlannedTrip } from '../../forecast';
+import { STOP_MAX_OFFSET_M, type PlannedTrip, type SamplePoint } from '../../forecast';
 import {
   FORECAST_READY,
   GRAPH_STALLED,
@@ -61,11 +61,18 @@ export interface Endpoint {
   ref: EndpointRef;
   lat: number;
   lon: number;
-  /** Display name: the place name, «Миний байршил», «Хужирт» or «Хужирт орчим». */
+  /**
+   * Display name: the place name, «Миний байршил», or for a position the place
+   * it is named after («1-р хороолол», «Хужирт», «Хужирт орчим»). The two ends
+   * of a trip never share a label.
+   */
   label: string;
-  /** Second line: place subtitle; for a position, the subtitle of the settlement it is in or near. */
+  /** Second line: place subtitle; for a position, that of the place it is named after. */
   sublabel: string;
-  /** The name without «Миний байршил»: for the list of recent trips and the page title. */
+  /**
+   * The label as text outside the form (share text, page title, recent
+   * trips): «Миний байршил» becomes «Зайсан (миний байршил)».
+   */
   plainLabel: string;
   place?: Place;
   /**
@@ -136,6 +143,13 @@ export interface PlannerState {
   plan: PlannedTrip | null;
   ranking: RankingState;
   online: boolean;
+  /**
+   * The trip changed (another route choice, the ends swapped or replaced) and
+   * the new route is being worked out: route, plan, forecast and ranking are
+   * still the previous trip's, shown dimmed until the new answer replaces
+   * them in one go (a11y-perf-8).
+   */
+  rerouting: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -152,6 +166,10 @@ export interface Located {
 export type PlaceIndexLike = PlaceSearch & {
   readonly all: readonly Place[];
   locate?(p: LatLon, maxM?: number): Located | undefined;
+  /** Names a position could go by, best first (src/places PlaceIndex.pointNames). */
+  pointNames?(p: LatLon, maxM?: number): Located[];
+  /** placeSubtitle, told apart from a namesake's (src/places PlaceIndex.subtitle). */
+  subtitle?(place: Place): string;
 };
 
 export interface PlanTripInput {
@@ -180,15 +198,17 @@ export interface PlannerDeps {
   router(): Router;
   /** Called after a failed graph download, so the next attempt starts clean. */
   resetRouter(): void;
-  /** Forecast points along the route; `include` gives passes a point of their own. */
+  /**
+   * Forecast points along the route: each aimag centre, town and pass in
+   * `places` at its own coordinates, both ends, and evenly spaced points on
+   * long stretches between them. The points carry stop tags, so they are
+   * passed to fetchForecast as they come (never copied or mapped).
+   */
   samplePoints(
     route: Route,
-    opts: { include: readonly number[] },
-  ): readonly { lat: number; lon: number; distM: number }[];
-  fetchForecast(
-    points: readonly { lat: number; lon: number; distM: number }[],
-    opts: { signal: AbortSignal },
-  ): Promise<Forecast>;
+    opts: { include?: readonly number[]; places?: readonly AlongItem<Place>[] },
+  ): readonly SamplePoint[];
+  fetchForecast(points: readonly SamplePoint[], opts: { signal: AbortSignal }): Promise<Forecast>;
   planTrip(input: PlanTripInput): PlannedTrip;
   rankDepartures(input: RankInput): DepartureOption[];
   bestDepartures(options: DepartureOption[], n: number): DepartureOption[];
@@ -220,12 +240,16 @@ const PROGRESS_INTERVAL_MS = 100;
 export const PAST_GRACE_S = 30 * MINUTE;
 /** A position this close to a settlement is labelled with its name alone, when the index cannot tell. */
 const INSIDE_FALLBACK_M = 2000;
+/** Kind nouns that open a subtitle («Тосгон, Эрдэнэ сум, …»); lower-cased inside a label's brackets. */
+const KIND_NOUNS = /^(Тосгон|Суурин|Хороолол|Нуур|Уулын даваа|Хилийн боомт|Жуулчны бааз)$/u;
 /** Positions are labelled by settlements up to this far away. */
 const NEAR_M = 30_000;
 /** A rate limit is waited out automatically when the service asks for at most this long. */
 const MAX_AUTO_RETRY_S = 30 * MINUTE;
 /** Departure changes are announced after this pause, so arrowing through times does not chatter. */
 const DEPARTURE_ANNOUNCE_MS = 300;
+/** The connection dropping is announced after this pause, unless a failure has said it already. */
+export const OFFLINE_ANNOUNCE_MS = 1000;
 
 export function errorKind<K extends string>(err: unknown, kinds: readonly K[], fallback: K): K {
   if (err && typeof err === 'object' && 'kind' in err) {
@@ -257,6 +281,49 @@ const RAW_FORECAST_KINDS = [
   'bad-response',
 ] as const;
 
+/** One end as resolved, before the two ends are made to read differently. */
+interface Resolved {
+  state: EndpointState;
+  /** A position's other names, best first, ending with its coordinates. */
+  alternatives?: Endpoint[];
+  /** Distance from a position to the place its label names, metres. */
+  nameDistM?: number;
+}
+
+/**
+ * What tells two places of the same name apart, for each: the aimag when they
+ * are in different aimags («Төв аймаг», «Ховд аймгийн төв»), otherwise the
+ * first part of their subtitles that differs («тосгон», «Эрдэнэ сумын төв»),
+ * otherwise the coordinates.
+ */
+function qualifiers(a: Place, subA: string, b: Place, subB: string): [string, string] {
+  if (a.aimag && b.aimag && a.aimag !== b.aimag) return [aimagPhrase(a), aimagPhrase(b)];
+  const pa = subA.split(', ');
+  const pb = subB.split(', ');
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if (pa[i] !== pb[i] && pa[i] && pb[i]) return [lowerKind(pa[i]), lowerKind(pb[i])];
+  }
+  return [formatCoord(a.lat, a.lon), formatCoord(b.lat, b.lon)];
+}
+
+function aimagPhrase(p: Place): string {
+  if (p.kind === 'capital') return 'Нийслэл';
+  if (p.kind === 'aimag') return `${p.aimag} аймгийн төв`;
+  return p.aimag === 'Улаанбаатар' ? 'Улаанбаатар' : `${p.aimag} аймаг`;
+}
+
+function lowerKind(part: string): string {
+  return KIND_NOUNS.test(part) ? part.toLowerCase() : part;
+}
+
+/** Everything that belongs to a route, cleared: for a new trip without one, or a failure. */
+const NO_ROUTE = {
+  forecast: { status: 'idle' },
+  plan: null,
+  ranking: { status: 'idle' },
+  rerouting: false,
+} as const satisfies Partial<PlannerState>;
+
 function isAbort(err: unknown): boolean {
   return !!err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError';
 }
@@ -279,6 +346,7 @@ export class PlannerController {
   private forecastAbort: AbortController | null = null;
   private forecastRetry: ReturnType<typeof setTimeout> | undefined;
   private departureTimer: ReturnType<typeof setTimeout> | undefined;
+  private offlineTimer: ReturnType<typeof setTimeout> | undefined;
   private lastProgressAt = 0;
   private disposed = false;
 
@@ -298,6 +366,7 @@ export class PlannerController {
       plan: null,
       ranking: { status: 'idle' },
       online: deps.isOnline(),
+      rerouting: false,
     };
   }
 
@@ -329,6 +398,7 @@ export class PlannerController {
     this.forecastAbort?.abort();
     clearTimeout(this.forecastRetry);
     clearTimeout(this.departureTimer);
+    clearTimeout(this.offlineTimer);
     this.listeners.clear();
   }
 
@@ -362,7 +432,11 @@ export class PlannerController {
     if (this.state.places === 'error') this.loadPlaces();
   }
 
-  /** Remember that a position came from this device, to label it «Миний байршил». */
+  /**
+   * Remember that a position came from this device, to label it «Миний байршил».
+   * `nearby` is what the field could tell about it; it is used only when the
+   * places index cannot name the position itself.
+   */
   markOwnPosition(ref: EndpointRef, nearby: string): void {
     this.ownPositions.set(refToParam(ref), nearby);
   }
@@ -371,8 +445,17 @@ export class PlannerController {
   setOnline(online: boolean): void {
     if (online === this.state.online) return;
     this.set({ online });
+    clearTimeout(this.offlineTimer);
     if (!online) {
-      this.deps.announce(this.state.graph.status === 'ready' ? OFFLINE : OFFLINE_GENERIC);
+      // Said after a moment, and not at all if the road network's download fails
+      // for it meanwhile: that failure says «Интернэт холболтгүй байна.» itself,
+      // with what it means for the trip, and once is enough (a11y-perf-10).
+      this.offlineTimer = setTimeout(() => {
+        if (this.disposed || this.state.online) return;
+        const r = this.state.route;
+        if (r.status === 'error' && r.kind === 'network') return;
+        this.deps.announce(this.state.graph.status === 'ready' ? OFFLINE : OFFLINE_GENERIC);
+      }, OFFLINE_ANNOUNCE_MS);
       return;
     }
     if (this.state.places === 'error') this.retryPlaces();
@@ -414,7 +497,7 @@ export class PlannerController {
 
   retryForecast(): void {
     const r = this.state.route;
-    if (r.status !== 'ok') return;
+    if (r.status !== 'ok' || this.state.rerouting) return;
     this.fetchForecastFor(this.generation, r.route);
   }
 
@@ -424,34 +507,45 @@ export class PlannerController {
    */
   refreshForecast(): void {
     const r = this.state.route;
-    if (r.status !== 'ok' || this.state.forecast.status !== 'ok') return;
+    if (r.status !== 'ok' || this.state.forecast.status !== 'ok' || this.state.rerouting) return;
     this.fetchForecastFor(this.generation, r.route, true);
   }
 
   /* ---------------------------------------------------------------- */
 
-  private resolve(ref: EndpointRef | null): EndpointState {
-    if (!ref) return { status: 'empty' };
+  private subtitleOf(place: Place): string {
+    return this.placesIndex?.subtitle?.(place) ?? placeSubtitle(place);
+  }
+
+  /**
+   * One end. A position from a link or this device is named after a place
+   * (PlaceIndex.pointNames); `alternatives` are the other names it may take,
+   * ending with its coordinates, for when the other end has the same label.
+   */
+  private resolve(ref: EndpointRef | null): Resolved {
+    if (!ref) return { state: { status: 'empty' } };
     if (ref.kind === 'place') {
-      if (this.state.places === 'loading') return { status: 'pending' };
+      if (this.state.places === 'loading') return { state: { status: 'pending' } };
       const place = this.placesIndex?.byId(ref.id);
-      if (!place) return this.state.places === 'error' ? { status: 'pending' } : { status: 'unknown' };
+      if (!place) return { state: this.state.places === 'error' ? { status: 'pending' } : { status: 'unknown' } };
       return {
-        status: 'ok',
-        endpoint: {
-          ref,
-          lat: place.lat,
-          lon: place.lon,
-          label: place.name,
-          sublabel: placeSubtitle(place),
-          plainLabel: place.name,
-          place,
-          aimag: place.aimag,
+        state: {
+          status: 'ok',
+          endpoint: {
+            ref,
+            lat: place.lat,
+            lon: place.lon,
+            label: place.name,
+            sublabel: this.subtitleOf(place),
+            plainLabel: place.name,
+            place,
+            aimag: place.aimag,
+          },
         },
       };
     }
-    if (this.deps.isInsideMongolia && !this.deps.isInsideMongolia(ref.lat, ref.lon)) return { status: 'outside' };
-    if (this.state.places === 'loading') return { status: 'pending' };
+    if (this.deps.isInsideMongolia && !this.deps.isInsideMongolia(ref.lat, ref.lon)) return { state: { status: 'outside' } };
+    if (this.state.places === 'loading') return { state: { status: 'pending' } };
     const p = { lat: ref.lat, lon: ref.lon };
     const index = this.placesIndex;
     let located: Located | undefined;
@@ -463,44 +557,87 @@ export class PlannerController {
         located = { place: near, distM: d, inside: d <= INSIDE_FALLBACK_M };
       }
     }
-    // «Хужирт» when the point lies in it, «Хужирт орчим» when only near.
-    const name = located ? (located.inside ? located.place.name : nearLabel(located.place.name)) : null;
-    const settlement = located?.inside ? located.place : undefined;
-    if (this.ownPositions.has(refToParam(ref))) {
+    const names = index?.pointNames ? index.pointNames(p, NEAR_M) : located ? [located] : [];
+    const first = names[0];
+    // The settlement the position lies in: the trip's own start or end row stands for it.
+    const settlement = located?.inside ? located.place : first?.inside ? first.place : undefined;
+    const aimag = first?.place.aimag ?? located?.place.aimag;
+    const base = { ref, lat: ref.lat, lon: ref.lon, settlement, aimag };
+    // «Зайсан» when the point is at it, «Хужирт орчим» when only near.
+    const nameOf = (n: Located) => (n.inside ? n.place.name : nearLabel(n.place.name));
+
+    const own = this.ownPositions.get(refToParam(ref));
+    if (own !== undefined) {
+      const name = first ? nameOf(first) : own || null;
+      let where = name ?? '';
+      // The line under «Миний байршил» says where that is: «Зайсан, Хан-Уул дүүрэг, Улаанбаатар».
+      // A city needs no more than its name: «Улаанбаатар», «Дархан орчим».
+      if (first && first.place.kind !== 'capital' && first.place.kind !== 'aimag') {
+        where = `${name}, ${this.subtitleOf(first.place)}`;
+      }
       return {
-        status: 'ok',
-        endpoint: {
-          ref,
-          lat: ref.lat,
-          lon: ref.lon,
-          label: MY_POSITION,
-          sublabel: name ?? '',
-          plainLabel: name ?? MY_POSITION,
-          settlement,
-          aimag: located?.place.aimag,
+        state: {
+          status: 'ok',
+          endpoint: {
+            ...base,
+            label: MY_POSITION,
+            sublabel: where,
+            plainLabel: name ? `${name} (${MY_POSITION.toLowerCase()})` : MY_POSITION,
+          },
         },
       };
     }
+    const coords = formatCoord(ref.lat, ref.lon);
+    const variants: Endpoint[] = names.map((n) => {
+      const label = nameOf(n);
+      return { ...base, label, sublabel: this.subtitleOf(n.place), plainLabel: label };
+    });
+    // Far from any settlement the label is the coordinates.
+    variants.push({ ...base, label: coords, sublabel: '', plainLabel: coords });
     return {
-      status: 'ok',
-      endpoint: {
-        ref,
-        lat: ref.lat,
-        lon: ref.lon,
-        label: name ?? formatCoord(ref.lat, ref.lon),
-        // The same second line a place chosen from the list has; far from any settlement the label is the coordinates.
-        sublabel: located ? placeSubtitle(located.place) : '',
-        plainLabel: name ?? formatCoord(ref.lat, ref.lon),
-        settlement,
-        aimag: located?.place.aimag,
-      },
+      state: { status: 'ok', endpoint: variants[0] },
+      alternatives: variants.slice(1),
+      nameDistM: first?.distM ?? Infinity,
     };
+  }
+
+  /**
+   * Both ends, with labels that differ: a trip never reads «Улаанбаатар —
+   * Улаанбаатар». A position gives way to a chosen place and takes its next
+   * name; of two positions, the one farther from the shared name gives way.
+   * Two places of the same name are told apart by aimag, or by the first part
+   * of their subtitles that differs: «Эрдэнэ (тосгон)».
+   */
+  private resolveEnds(a: EndpointRef | null, b: EndpointRef | null): [EndpointState, EndpointState] {
+    const ra = this.resolve(a);
+    const rb = this.resolve(b);
+    const sa = ra.state;
+    const sb = rb.state;
+    if (sa.status !== 'ok' || sb.status !== 'ok' || sa.endpoint.label !== sb.endpoint.label) return [sa, sb];
+    const ea = sa.endpoint;
+    const eb = sb.endpoint;
+    if (ra.alternatives || rb.alternatives) {
+      const aYields = !rb.alternatives || (!!ra.alternatives && (ra.nameDistM ?? 0) >= (rb.nameDistM ?? 0));
+      const [mover, other] = aYields ? [ra, eb] : [rb, ea];
+      const next = mover.alternatives?.find((e) => e.label !== other.label);
+      if (!next) return [sa, sb];
+      const moved: EndpointState = { status: 'ok', endpoint: next };
+      return aYields ? [moved, sb] : [sa, moved];
+    }
+    if (ea.place && eb.place && ea.place.id !== eb.place.id) {
+      const [qa, qb] = qualifiers(ea.place, ea.sublabel, eb.place, eb.sublabel);
+      const named = (e: Endpoint, q: string): EndpointState => {
+        const label = `${e.label} (${q})`;
+        return { status: 'ok', endpoint: { ...e, label, plainLabel: label } };
+      };
+      return [named(ea, qa), named(eb, qb)];
+    }
+    return [sa, sb];
   }
 
   private reconcile(): void {
     const { inputs } = this.state;
-    const from = this.resolve(inputs.a);
-    const to = this.resolve(inputs.b);
+    const [from, to] = this.resolveEnds(inputs.a, inputs.b);
     const now = this.deps.now();
     const past = inputs.t !== null && inputs.t < now - PAST_GRACE_S;
     const departure = inputs.t !== null && !past ? inputs.t : nextWholeHour(now);
@@ -517,11 +654,17 @@ export class PlannerController {
       this.forecastAbort = null;
       clearTimeout(this.forecastRetry);
       clearTimeout(this.departureTimer);
-      this.set({ route: { status: 'idle' }, forecast: { status: 'idle' }, plan: null, ranking: { status: 'idle' } });
+      // With the road network on the device a new route takes a moment: the
+      // previous plan stays on screen, dimmed, until the new one replaces it.
+      const keep =
+        key !== null && this.state.route.status === 'ok' && this.state.plan !== null && this.state.graph.status === 'ready';
+      if (keep) this.set({ rerouting: true });
+      else this.set({ ...NO_ROUTE, route: { status: 'idle' } });
       if (key && from.status === 'ok' && to.status === 'ok') {
         void this.runRoute(this.generation, from.endpoint, to.endpoint, inputs.p);
       }
-    } else if (departureMoved) {
+    } else if (departureMoved && !this.state.rerouting) {
+      // (While a new route is on its way, it is planned with this departure when it arrives.)
       this.computePlan();
       this.announceDeparture();
     }
@@ -592,13 +735,13 @@ export class PlannerController {
       (from.place && to.place && from.place.id === to.place.id) ||
       distanceM(from, to) < SAME_POINT_M
     ) {
-      this.set({ route: { status: 'failed', reason: 'same-point' } });
+      this.set({ ...NO_ROUTE, route: { status: 'failed', reason: 'same-point' } });
       this.deps.announce(ROUTE_FAILURE['same-point']);
       return;
     }
 
     if (this.state.graph.status !== 'ready') {
-      this.set({ route: { status: 'waiting' } });
+      this.set({ ...NO_ROUTE, route: { status: 'waiting' } });
       const pending = this.ensureGraph();
       // Said once per wait; offline, the failure below says what happened instead.
       if (this.state.online) this.deps.announce(graphWait(this.graphBytes()));
@@ -608,20 +751,20 @@ export class PlannerController {
         if (stale()) return;
         const kind = errorKind(err, ROUTING_KINDS, 'network');
         const detail = errorDetail(err);
-        this.set({ route: detail ? { status: 'error', kind, detail } : { status: 'error', kind } });
-        this.deps.announce(graphErrorText({ kind, detail }, this.deps.isOnline(), this.graphBytes()));
+        this.set({ ...NO_ROUTE, route: detail ? { status: 'error', kind, detail } : { status: 'error', kind } });
+        this.announceGraphError({ kind, detail });
         return;
       }
     }
     if (stale()) return;
 
-    this.set({ route: { status: 'routing' } });
+    if (!this.state.rerouting) this.set({ route: { status: 'routing' } });
     const router = this.deps.router();
     try {
       const res = await router.route({ lat: from.lat, lon: from.lon }, { lat: to.lat, lon: to.lon }, profile);
       if (stale()) return;
       if (!res.ok) {
-        this.set({ route: { status: 'failed', reason: res.reason } });
+        this.set({ ...NO_ROUTE, route: { status: 'failed', reason: res.reason } });
         this.deps.announce(ROUTE_FAILURE[res.reason]);
         return;
       }
@@ -644,7 +787,14 @@ export class PlannerController {
       ]);
       if (stale()) return;
 
-      this.set({ route: fastest ? { status: 'ok', route, places: along, fuel, fastest } : { status: 'ok', route, places: along, fuel } });
+      // One update: the new route, no forecast yet (the previous trip's must not
+      // be planned onto this route), the end of any dimmed previous plan.
+      this.set({
+        route: fastest ? { status: 'ok', route, places: along, fuel, fastest } : { status: 'ok', route, places: along, fuel },
+        forecast: { status: 'loading' },
+        ranking: { status: 'idle' },
+        rerouting: false,
+      });
       this.computePlan();
       this.deps.announce(routeFound(route.distanceM, route.durationS));
       this.remember(from, to, profile);
@@ -652,9 +802,16 @@ export class PlannerController {
     } catch (err) {
       if (stale()) return;
       const kind = errorKind(err, ROUTING_KINDS, 'network');
-      this.set({ route: { status: 'error', kind } });
-      this.deps.announce(graphErrorText({ kind }, this.deps.isOnline(), this.graphBytes()));
+      this.set({ ...NO_ROUTE, route: { status: 'error', kind } });
+      this.announceGraphError({ kind });
     }
+  }
+
+  /** Offline, the failure's own words start with «Интернэт холболтгүй байна.»: the generic notice is not said too. */
+  private announceGraphError(e: { kind: RoutingErrorKind; detail?: RoutingErrorDetail }): void {
+    const online = this.deps.isOnline();
+    if (!online) clearTimeout(this.offlineTimer);
+    this.deps.announce(graphErrorText(e, online, this.graphBytes()));
   }
 
   private remember(from: Endpoint, to: Endpoint, profile: Profile): void {
@@ -680,10 +837,11 @@ export class PlannerController {
     if (!keepCurrent) this.set({ forecast: { status: 'loading' }, ranking: { status: 'idle' } });
 
     const r = this.state.route;
-    const include = r.status === 'ok' && r.route === route ? passDistances(r.places) : [];
-    let points: readonly { lat: number; lon: number; distM: number }[];
+    // The same stops planTrip lays out, so each named row reads its own forecast.
+    const places = r.status === 'ok' && r.route === route ? this.stopPlaces(r.places) : [];
+    let points: readonly SamplePoint[];
     try {
-      points = this.deps.samplePoints(route, { include });
+      points = this.deps.samplePoints(route, { places });
     } catch {
       this.set({ forecast: { status: 'error', kind: 'bad-response' } });
       return;
@@ -741,10 +899,7 @@ export class PlannerController {
     const { from, to } = this.state;
     if (r.status !== 'ok' || from.status !== 'ok' || to.status !== 'ok') return;
     const forecast = this.state.forecast.status === 'ok' ? this.state.forecast.forecast : null;
-    // A position inside a settlement: the start (end) row is that settlement,
-    // so the settlement is not listed again beside it.
-    const own = new Set([from.endpoint.settlement?.id, to.endpoint.settlement?.id].filter(Boolean));
-    const places = own.size > 0 ? r.places.filter((a) => !own.has(a.item.id)) : r.places;
+    const places = this.stopPlaces(r.places);
     try {
       const plan = this.deps.planTrip({
         route: r.route,
@@ -761,6 +916,18 @@ export class PlannerController {
       console.error('planTrip failed', err);
       this.set({ plan: null });
     }
+  }
+
+  /**
+   * The places along the route that become stops. A position inside a
+   * settlement: the start (end) row is that settlement, so the settlement is
+   * not listed again beside it.
+   */
+  private stopPlaces(along: AlongItem<Place>[]): AlongItem<Place>[] {
+    const { from, to } = this.state;
+    const ids = [from, to].map((e) => (e.status === 'ok' ? e.endpoint.settlement?.id : undefined));
+    const own = new Set(ids.filter(Boolean));
+    return own.size > 0 ? along.filter((a) => !own.has(a.item.id)) : along;
   }
 
   private rank(gen: number, route: Route, forecast: Forecast): void {

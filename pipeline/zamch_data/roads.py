@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
-from .names import first_value, has_cyrillic, pick_name
+from .names import first_value, has_cyrillic, pick_name, split_values
 
 # src/contracts.ts ROAD_CLASS
 ROAD_CLASS: dict[str, int] = {
@@ -81,6 +81,23 @@ class RoadAttrs:
     surface: int
     oneway: int
     name: Optional[str]
+    ref: Optional[str] = None  # normalised road number (normalize_ref), for surface gap filling
+
+
+# Cyrillic capitals typed in road numbers for the Latin letters they look like («А0401», «АН3»).
+_REF_HOMOGLYPHS = str.maketrans("АВЕКМНОРСТХ", "ABEKMHOPCTX")
+
+
+def normalize_ref(value: Optional[str]) -> Optional[str]:
+    """Road number as a comparison key: upper case, Cyrillic look-alikes to Latin, no spaces or
+    hyphens; several numbers («AH3;A0401») are sorted so the order they were typed in does not matter."""
+    parts = []
+    for v in split_values(value):
+        key = re.sub(r"[\s\-‐-―_.]", "", v.upper().translate(_REF_HOMOGLYPHS))
+        key = re.sub(r"(?<=[A-Z])O(?=\d)", "0", key)  # «AO303»: letter O typed for zero
+        if key:
+            parts.append(key)
+    return ";".join(sorted(set(parts))) or None
 
 
 def _surface_token(token: str) -> Optional[int]:
@@ -192,6 +209,7 @@ def classify_way(tags: Mapping[str, str]) -> tuple[Optional[RoadAttrs], Optional
             surface=classify_surface(tags.get("surface")),
             oneway=classify_oneway(tags, highway),
             name=road_name(tags),
+            ref=normalize_ref(tags.get("ref")),
         ),
         None,
     )

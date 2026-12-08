@@ -4,8 +4,10 @@
  * keys to move, Enter to choose, Escape to close. Until a name is typed the
  * list offers «Миний байршил» (the device's position).
  *
- * Nothing under the field moves while typing: «no match» and «still loading»
- * are written as rows inside the open list, not as a note below the input.
+ * Nothing under the field moves while typing: «no match», «still loading» and
+ * the hint are written in the open popup, under the list, not as a note below
+ * the input. Only places (and «Миний байршил») are options; the written lines
+ * sit outside the listbox and describe the input while they show.
  */
 
 import type { ComponentChildren } from 'preact';
@@ -20,6 +22,7 @@ import {
   MY_POSITION,
   OUTSIDE_POINT,
   PLACES_ERROR,
+  PLACES_FAILED,
   PLACES_LOADING,
   UNKNOWN_PLACE,
   matchesFound,
@@ -83,7 +86,7 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
   }, [results, showGeo]);
   const firstPlace = showGeo ? 1 : 0;
 
-  // Written rows inside the list (never selectable).
+  // Written lines in the popup, under the list (never options).
   let info: string[] = [];
   if (typed && placesStatus === 'loading') info = [PLACES_LOADING];
   else if (typed && placesStatus === 'error') info = [PLACES_ERROR];
@@ -92,6 +95,8 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
   const noMatch = typed && placesStatus === 'ready' && results.length === 0;
 
   const expanded = open && editing;
+  const listShown = expanded && options.length > 0;
+  const subtitle = (place: Place) => index?.subtitle?.(place) ?? placeSubtitle(place);
 
   // Screen readers: how many places matched, or that none did, once typing pauses.
   useEffect(() => {
@@ -103,6 +108,7 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
 
   const listId = `${id}-list`;
   const noteId = `${id}-note`;
+  const infoId = `${id}-info`;
   const optionId = (i: number) => `${id}-opt-${i}`;
 
   const close = () => {
@@ -133,7 +139,8 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
           return;
         }
         setGeo({ status: 'idle' });
-        const at = index?.locate?.({ lat, lon }, 30000);
+        // What the field can tell; the planner names the position itself when it can.
+        const at = index?.pointNames?.({ lat, lon }, 30000)[0] ?? index?.locate?.({ lat, lon }, 30000);
         const nearby = at ? (at.inside ? at.place.name : nearLabel(at.place.name)) : '';
         setEditing(false);
         onSelect(pointRef(lat, lon), { nearby });
@@ -227,7 +234,9 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
   let note: { text: string; tone: 'meta' | 'error' } | null = null;
   if (geo.status === 'locating') note = { text: LOCATING, tone: 'meta' };
   else if (geo.status === 'error') note = { text: GEO_ERROR[geo.kind], tone: 'error' };
-  else if (!editing && state.status === 'pending') note = { text: PLACES_LOADING, tone: 'meta' };
+  else if (!editing && state.status === 'pending') {
+    note = placesStatus === 'error' ? { text: PLACES_FAILED, tone: 'error' } : { text: PLACES_LOADING, tone: 'meta' };
+  }
   else if (!editing && state.status === 'unknown') note = { text: UNKNOWN_PLACE, tone: 'error' };
   else if (!editing && state.status === 'outside') note = { text: OUTSIDE_POINT, tone: 'error' };
   else if (!editing && state.status === 'ok' && state.endpoint.sublabel) {
@@ -250,10 +259,10 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
           type="text"
           role="combobox"
           aria-autocomplete="list"
-          aria-expanded={expanded}
+          aria-expanded={listShown}
           aria-controls={listId}
-          aria-activedescendant={expanded && active >= 0 ? optionId(active) : undefined}
-          aria-describedby={note ? noteId : undefined}
+          aria-activedescendant={listShown && active >= 0 ? optionId(active) : undefined}
+          aria-describedby={[expanded && info.length > 0 ? infoId : '', note ? noteId : ''].filter(Boolean).join(' ') || undefined}
           aria-invalid={note?.tone === 'error' ? true : undefined}
           autocomplete="off"
           autocapitalize="words"
@@ -285,55 +294,45 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
           }}
           onKeyDown={onKeyDown}
         />
-        <ul
-          id={listId}
-          role="listbox"
-          aria-label={`${label}: санал болгох газрууд`}
-          class="combo__list"
-          hidden={!expanded}
-        >
-          {options.map((opt, i) => (
-            <li
-              key={opt.kind === 'geo' ? 'geo' : opt.place.id}
-              id={optionId(i)}
-              role="option"
-              aria-selected={i === active}
-              class={`combo__opt${i === active ? ' is-active' : ''}${opt.kind === 'geo' ? ' combo__opt--geo' : ''}`}
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseMove={() => {
-                if (active !== i) setActive(i);
-              }}
-              onClick={() => choose(opt)}
-            >
-              {opt.kind === 'geo' ? (
-                <>
-                  <span class="combo__name">{MY_POSITION}</span>
-                  <span class="combo__sub">Одоогийн байршлаа ашиглах</span>
-                </>
-              ) : (
-                <>
-                  <span class="combo__name">{opt.place.name}</span>
-                  <span class="combo__sub">{placeSubtitle(opt.place)}</span>
-                </>
-              )}
-            </li>
-          ))}
+        {/* The popup: the listbox, then the written lines. Pressing anywhere in it keeps focus in the input. */}
+        <div class="combo__list" hidden={!expanded} onMouseDown={(e) => e.preventDefault()}>
+          <ul id={listId} role="listbox" aria-label={`${label}: санал болгох газрууд`} hidden={options.length === 0}>
+            {options.map((opt, i) => (
+              <li
+                key={opt.kind === 'geo' ? 'geo' : opt.place.id}
+                id={optionId(i)}
+                role="option"
+                aria-selected={i === active}
+                class={`combo__opt${i === active ? ' is-active' : ''}${opt.kind === 'geo' ? ' combo__opt--geo' : ''}`}
+                onMouseMove={() => {
+                  if (active !== i) setActive(i);
+                }}
+                onClick={() => choose(opt)}
+              >
+                {opt.kind === 'geo' ? (
+                  <>
+                    <span class="combo__name">{MY_POSITION}</span>
+                    <span class="combo__sub">Одоогийн байршлаа ашиглах</span>
+                  </>
+                ) : (
+                  <>
+                    <span class="combo__name">{opt.place.name}</span>
+                    <span class="combo__sub">{subtitle(opt.place)}</span>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
           {info.length > 0 && (
-            <li
-              role="option"
-              aria-disabled="true"
-              aria-selected="false"
-              class={`combo__info${noMatch ? ' combo__info--none' : ''}`}
-              onMouseDown={(e) => e.preventDefault()}
-            >
+            <p id={infoId} class={`combo__info${noMatch ? ' combo__info--none' : ''}`}>
               {info.map((line, i) => (
                 <span key={i} class={i === 0 ? 'combo__info-main' : 'combo__info-sub'}>
                   {line}
                 </span>
               ))}
-            </li>
+            </p>
           )}
-        </ul>
+        </div>
       </div>
       <p id={noteId} class={`field__note${note?.tone === 'error' ? ' is-error' : ''}`} hidden={!note}>
         {note?.text ?? ''}

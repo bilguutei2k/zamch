@@ -1,6 +1,7 @@
 /*
  * The trip results: summary, trip strip, departures, timeline, profile, fuel,
- * share and notes. Imported by Results.tsx.
+ * share and notes. Imported by Summary.tsx (main chunk), so the lazily loaded
+ * results never draw unstyled.
  */
 
 .sec + .sec {
@@ -66,86 +67,9 @@
   background: var(--severe);
 }
 
-/* Summary: the arrival leads; distance and time follow; then the forecast. */
-.summary__arrive {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--s3);
-}
-
-.summary__label {
-  flex-basis: 100%;
-  font: 500 var(--t-s) var(--font);
-  color: var(--ink-2);
-}
-
-.summary__time {
-  font: 600 2.75rem/1.1 var(--font);
-}
-
-.summary__day {
-  font: 500 var(--t-l) var(--font);
-  color: var(--ink-2);
-}
-
-.summary__west {
-  font: 400 var(--t-s) var(--font);
-  color: var(--ink-2);
-}
-
-.summary__nums {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2) var(--s6);
-  margin-top: var(--s3);
-}
-
-.summary__nums dt {
-  font: 400 var(--t-s) var(--font);
-  color: var(--ink-2);
-}
-
-.summary__nums dd {
-  margin: 0;
-  font: 600 var(--t-l) var(--font);
-}
-
+/* Summary: its layout and held slots are in summary.css; the forecast's lines here. */
 .summary__paved {
   margin-top: var(--s2);
-}
-
-.summary__long {
-  margin-top: var(--s2);
-  font: 400 var(--t-s) var(--font);
-  color: var(--ink-2);
-}
-
-.summary__dep {
-  margin-top: var(--s3);
-  font: 400 var(--t-s) var(--font);
-  color: var(--ink-2);
-}
-
-.summary__surface {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px var(--s4);
-  margin-top: var(--s1);
-  font: 400 var(--t-s) var(--font);
-  color: var(--ink-2);
-}
-
-.summary__surface li {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.summary__wx {
-  margin-top: var(--s4);
-  min-height: 72px;
 }
 
 .summary__headline {
@@ -177,10 +101,6 @@
 
 .summary__also {
   font: 400 var(--t-m) var(--font);
-}
-
-.summary__wx .meta {
-  margin-top: var(--s1);
 }
 
 /* Trip strip */
@@ -236,7 +156,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
+  /* A key moves to the next line whole; only one wider than the column
+     (large text on a phone) wraps inside, never pushing the page sideways. */
+  max-width: 100%;
 }
 
 .strip__text {
@@ -270,6 +192,48 @@
   font: 400 var(--t-s) var(--font);
 }
 
+/* «Хучилт»: a plain label where the other rows have a chip. */
+.strip__key {
+  padding-top: 1px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+/* Side by side with the map: a stretch pointed at (or focused in the text) is marked on the route. */
+.strip__hit {
+  fill: transparent;
+}
+
+/* The road line, ticks and labels let the pointer through to the stretch under them. */
+.strip__road,
+.strip__tick,
+.strip__lane,
+.strip__label {
+  pointer-events: none;
+}
+
+.strip__figure.is-linked .strip__hit:hover {
+  fill: var(--line);
+}
+
+.strip__figure.is-linked .strip__span:hover {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+
+.strip__text.is-linked [data-from],
+.fuel__linked.is-linked [data-from] {
+  border-radius: 2px;
+  transition: background-color var(--fast);
+}
+
+.strip__text.is-linked [data-from]:hover,
+.strip__text.is-linked [data-from]:focus-visible,
+.fuel__linked.is-linked [data-from]:hover,
+.fuel__linked.is-linked [data-from]:focus-visible {
+  background: var(--surface);
+}
+
 /* When to leave */
 .dep__pending {
   min-height: 280px;
@@ -297,9 +261,18 @@
   border-bottom: 1px solid var(--line);
 }
 
+/*
+ * Number, the time line with a slot that always holds «сонгосон» (so choosing
+ * never reflows the list), and the reason under both at full width.
+ */
 .best__btn {
-  display: flex;
-  gap: var(--s3);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'n when mark'
+    '. why why';
+  gap: 2px var(--s3);
+  align-items: start;
   width: 100%;
   min-height: var(--hit);
   padding: var(--s2) 0 var(--s2) var(--s3);
@@ -324,20 +297,15 @@
 }
 
 .best__n {
-  flex: none;
+  grid-area: n;
   min-width: 1em;
   font: 600 var(--t-m) var(--font);
   color: var(--ink-2);
 }
 
-.best__body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
-  min-width: 0;
-}
-
 .best__when {
+  grid-area: when;
+  min-width: 0;
   font: 600 var(--t-m) var(--font);
 }
 
@@ -348,30 +316,52 @@
 }
 
 .best__mark {
+  grid-area: mark;
+  padding-top: 3px;
   font: 500 var(--t-xs) var(--font);
-  color: var(--ink-2);
-  white-space: nowrap;
+  color: var(--ink);
+  visibility: hidden;
+}
+
+.best__btn.is-current .best__mark {
+  visibility: visible;
 }
 
 .best__why {
+  grid-area: why;
   font: 400 var(--t-s) var(--font);
   color: var(--ink-2);
 }
 
-.best__current {
-  margin-top: var(--s2);
-  font: 400 var(--t-s) var(--font);
-  color: var(--ink-2);
-}
-
-.best__current-h {
-  font-weight: 600;
-  color: var(--ink);
-}
-
-/* Hour grid: 24 columns that always fit the column, no sideways scrolling. */
+/*
+ * Hour grid. Three absolute steps; the good hours carry the most ink in light
+ * and the most light in dark, so the eye goes to them and the bad hours never
+ * look highlighted. tokens.css names the steps by prominence (--score-2 is the
+ * most prominent in both themes), hence good = --score-2.
+ * Each row is framed once; cells have no outline of their own.
+ */
 .hours {
+  --hours-good: var(--score-2);
+  --hours-mid: var(--score-1);
+  --hours-bad: var(--score-0);
+  /* Text on each step, ≥ 4.5:1 in both themes. */
+  --hours-on-good: var(--paper);
+  --hours-on-mid: var(--ink);
+  --hours-gap: 2px;
+  --hours-half: 22px;
+
+  position: relative;
   margin-top: var(--s5);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .hours {
+    --hours-on-mid: #fff; /* --ink on the dark middle step is 4.2:1; white is 5:1 */
+  }
+}
+
+:root[data-theme='dark'] .hours {
+  --hours-on-mid: #fff;
 }
 
 .hours__cap {
@@ -379,29 +369,89 @@
   font: 600 var(--t-s) var(--font);
 }
 
+/* «Цагийн хүснэгтийг алгасах»: over the caption when focused, never in the flow. */
+.hours__skip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  padding: 0 var(--s3);
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--paper);
+  font: 500 var(--t-s) var(--font);
+  text-decoration: none;
+}
+
+.hours__skip:not(:focus) {
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .hours__grid {
   width: 100%;
   font: 400 var(--t-xs) var(--font);
 }
 
+/* Wide: day label, then 24 hours as two halves drawn as one framed band. */
 .hours__row {
   display: grid;
-  grid-template-columns: 4.75em repeat(24, minmax(0, 1fr));
-  column-gap: 1px;
-  margin-bottom: 2px;
-}
-
-.hours__row--head {
+  grid-template-columns: 4.75em minmax(0, 1fr) minmax(0, 1fr);
   margin-bottom: 4px;
 }
 
 .hours__day {
   display: flex;
   align-items: center;
+  min-width: 0;
   padding-right: 6px;
   color: var(--ink-2);
   white-space: nowrap;
   overflow: hidden;
+}
+
+.hours__band {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--hours-gap);
+  min-width: 0;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+}
+
+.hours__band:first-of-type {
+  padding-right: calc(var(--hours-gap) / 2);
+  border-right: 0;
+  border-radius: 3px 0 0 3px;
+}
+
+.hours__band:last-of-type {
+  padding-left: calc(var(--hours-gap) / 2);
+  border-left: 0;
+  border-radius: 0 3px 3px 0;
+}
+
+.hours__half {
+  display: none;
+}
+
+.hours__row--head {
+  margin-bottom: 0;
+}
+
+.hours__row--head .hours__band {
+  border-color: transparent;
+  padding-top: 0;
+  padding-bottom: 4px;
 }
 
 .hours__h {
@@ -428,9 +478,13 @@
 
 .hours__cell {
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-width: 0;
   height: 28px;
   border-radius: 2px;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -438,46 +492,38 @@
   cursor: default;
 }
 
-.lv-0 {
-  background: var(--score-0);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
+.hours .lv-0 {
+  background: var(--hours-good);
+  color: var(--hours-on-good);
 }
 
-.lv-1 {
-  background: var(--score-1);
+.hours .lv-1 {
+  background: var(--hours-mid);
+  color: var(--hours-on-mid);
 }
 
-.lv-2 {
-  background: var(--score-2);
+.hours .lv-2 {
+  background: var(--hours-bad);
+  color: var(--ink);
 }
 
-.is-uncovered {
+.hours .is-uncovered {
   border: 1px dashed var(--ink-3); /* ≥ 3:1 against paper in both themes */
   background: transparent;
 }
 
+/* The chosen hour: a paper line inside (seen on the darker steps) and an ink ring outside (seen on the lighter). */
 .hours__cell.is-selected {
   z-index: 1;
-  outline: 2px solid var(--ink);
-  outline-offset: 1px;
+  box-shadow:
+    inset 0 0 0 2px var(--paper),
+    0 0 0 2px var(--ink);
 }
 
 .hours__cell:focus-visible {
   z-index: 2;
   outline: 3px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.is-best::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 4px;
-  height: 4px;
-  margin: -2px 0 0 -2px;
-  border-radius: 50%;
-  background: var(--ink);
+  outline-offset: 3px;
 }
 
 @media (pointer: coarse) {
@@ -486,11 +532,74 @@
   }
 }
 
-@media (min-width: 760px) {
-  .is-best::after {
-    width: 6px;
-    height: 6px;
-    margin: -3px 0 0 -3px;
+/* Narrow: each day is a label over two framed rows of 12 (00–11, 12–23), each row labelled at its left. */
+@media (max-width: 479.98px), (pointer: coarse) and (max-width: 679.98px) {
+  .hours__row {
+    grid-template-columns: var(--hours-half) minmax(0, 1fr);
+    row-gap: 4px;
+    margin-bottom: var(--s3);
+  }
+
+  .hours__day {
+    grid-column: 1 / -1;
+    padding: 0;
+  }
+
+  .hours__band,
+  .hours__band:first-of-type,
+  .hours__band:last-of-type {
+    grid-column: 2;
+    padding: 2px;
+    border: 1px solid var(--line-strong);
+    border-radius: 3px;
+  }
+
+  .hours__half {
+    display: block;
+    position: absolute;
+    top: 50%;
+    right: 100%;
+    margin-right: 5px;
+    transform: translateY(-50%);
+    color: var(--ink-3);
+  }
+
+  .hours__cell {
+    height: 36px;
+  }
+
+  /* The hours are in each row's own label; the column headers stay for screen readers. */
+  .hours__row--head {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+/*
+ * Below 352 px the row labels would push a cell under 22 px: the row takes the
+ * whole width. The list drops its «сонгосон» slot too (the ink edge and the
+ * grid's ring still show the choice), so the time line keeps its width.
+ */
+@media (max-width: 351.98px) {
+  .best__mark {
+    display: none;
+  }
+
+  .hours {
+    --hours-half: 0px;
+  }
+
+  .hours__half {
+    display: none !important;
+  }
+
+  .hours__band,
+  .hours__band:first-of-type,
+  .hours__band:last-of-type {
+    padding: 0;
   }
 }
 
@@ -498,6 +607,12 @@
   min-height: 60px;
   margin-top: var(--s2);
   font: 400 var(--t-s) var(--font);
+}
+
+@media (max-width: 759.98px) {
+  .hours__detail {
+    min-height: 80px;
+  }
 }
 
 .hours__detail-when {
@@ -509,7 +624,7 @@
 }
 
 .hours__legend > p {
-  margin-top: var(--s1);
+  margin-top: var(--s2);
   font: 400 var(--t-xs) var(--font);
   color: var(--ink-2);
 }
@@ -523,7 +638,41 @@
   border-radius: 2px;
 }
 
+.hours__swatch.lv-2 {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.hours__swatch.is-rank {
+  width: 16px;
+  height: 16px;
+  background: var(--hours-good);
+  color: var(--hours-on-good);
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
+.hours__swatch.is-selected {
+  margin: 2px;
+  background: var(--hours-bad);
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
 /* Timeline */
+.tl-sec {
+  /* The time column in rem, so text a reader enlarges widens it and the rail moves with it. */
+  --tl-time: 2.875rem;
+  --tl-rail: 20px;
+}
+
+.tl__long {
+  margin-bottom: var(--s2);
+  padding-left: var(--s3);
+  border-left: 2px solid var(--line-strong);
+  font: 400 var(--t-s) var(--font);
+  color: var(--ink-2);
+}
+
 .tl__intro {
   margin-bottom: var(--s2);
 }
@@ -535,7 +684,7 @@
 
 .tl__row {
   display: grid;
-  grid-template-columns: 44px 20px minmax(0, 1fr);
+  grid-template-columns: var(--tl-time) var(--tl-rail) minmax(0, 1fr);
   column-gap: var(--s2);
   padding: 6px 0;
 }
@@ -544,7 +693,7 @@
 .tl__day::before {
   content: '';
   position: absolute;
-  left: calc(44px + var(--s2) + 9px);
+  left: calc(var(--tl-time) + var(--s2) + 9px);
   top: 0;
   bottom: 0;
   width: 2px;
@@ -562,6 +711,12 @@
 .tl__time {
   padding-top: 2px;
   font: 500 var(--t-s) var(--font);
+}
+
+/* A short line that spreads over more than a few kilometres: until when. */
+.tl__until {
+  display: block;
+  color: var(--ink-3);
 }
 
 .tl__mark {
@@ -630,12 +785,27 @@
   padding: 3px 0;
 }
 
+/* Name and kilometre on one line; the kilometre takes a line of its own only when text is enlarged. */
 .tl__name {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: var(--s2);
+  column-gap: var(--s2);
   font: 500 var(--t-m) var(--font);
+}
+
+.tl__what {
+  flex: 1 1 0;
+  min-width: min(7em, 100%);
+  /* A long one-word name at large text sizes breaks rather than overflows. */
+  overflow-wrap: anywhere;
+}
+
+/* One fact never breaks inside; lines break between facts. */
+.tl__fact {
+  display: inline-block;
+  max-width: 100%;
 }
 
 .tl__sub {
@@ -645,6 +815,7 @@
 
 .tl__km {
   flex: none;
+  margin-left: auto;
   font: 400 var(--t-s) var(--font);
   color: var(--ink-3);
 }
@@ -659,14 +830,16 @@
   vertical-align: 1px;
 }
 
-.tl__wx {
+.tl__wx,
+.tl__more,
+.tl__note {
   margin-top: 2px;
   font: 400 var(--t-s) var(--font);
   color: var(--ink-2);
 }
 
 .tl__temp {
-  margin-right: 2px;
+  margin-right: 6px;
   font: 600 var(--t-m) var(--font);
   color: var(--ink);
 }
@@ -678,27 +851,23 @@
   margin-top: var(--s1);
 }
 
-.tl__fuel {
-  font: 400 var(--t-s) var(--font);
-  color: var(--ink-2);
-}
-
-p.tl__fuel {
-  margin-top: 2px;
-}
-
 .tl__fuel-mark {
   display: inline-block;
   width: 8px;
   height: 8px;
-  margin-right: var(--s2);
+  margin-right: 6px;
   border-radius: 1px;
   background: var(--ink);
   vertical-align: 1px;
 }
 
+/* After a village's name in the same line. */
+.tl__fact + .tl__fuel {
+  margin-left: 4px;
+}
+
 .tl__day {
-  padding: var(--s3) 0 var(--s1) calc(44px + 20px + 2 * var(--s2));
+  padding: var(--s3) 0 var(--s1) calc(var(--tl-time) + var(--tl-rail) + 2 * var(--s2));
   font: 600 var(--t-s) var(--font);
 }
 
@@ -707,9 +876,30 @@ p.tl__fuel {
   color: var(--ink-3);
 }
 
+/*
+ * Side by side with the map: a row marks its place on the route while it is
+ * pointed at or focused, and a row found from the map is marked for a second.
+ */
+.tl.is-linked > .tl__row {
+  transition: background-color var(--fast);
+}
+
+.tl.is-linked > .tl__row:hover,
+.tl.is-linked > .tl__row:focus-visible {
+  background: var(--surface);
+}
+
+.tl > .tl__row:focus-visible {
+  outline-offset: -2px;
+}
+
+.tl > .tl__row.is-revealed {
+  background: var(--line);
+}
+
 /* Profile: two charts on one distance axis. */
 .profile__pending {
-  min-height: 236px;
+  min-height: 300px;
 }
 
 .profile__figure {
@@ -799,6 +989,50 @@ p.tl__fuel {
   stroke-dasharray: 2 2;
 }
 
+/* A pass on the ground line: the timeline's pass diamond. */
+.profile__pass-mark {
+  fill: var(--paper);
+  stroke: var(--ink);
+  stroke-width: 1.25;
+}
+
+.profile__pass-num {
+  fill: var(--ink);
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--paper);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.profile__passes-h {
+  margin-top: var(--s3);
+  font: 600 var(--t-s) var(--font);
+}
+
+.profile__passes {
+  margin-top: var(--s1);
+}
+
+.profile__passes li {
+  display: grid;
+  grid-template-columns: 1.5em minmax(0, 1fr);
+  padding: 2px 0;
+}
+
+.profile__pass-n {
+  font-weight: 600;
+}
+
+.profile__pass-at {
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.profile__passes + .meta {
+  margin-top: var(--s2);
+}
+
 .profile__text {
   margin-top: var(--s3);
   font: 400 var(--t-s) var(--font);
@@ -884,6 +1118,10 @@ p.tl__fuel {
 
 .fuel__brands {
   color: var(--ink-3);
+}
+
+.fuel__linked.is-linked .fuel__list li:focus-visible {
+  outline-offset: -2px;
 }
 
 /* Share */

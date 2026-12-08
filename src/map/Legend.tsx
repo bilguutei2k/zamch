@@ -1,9 +1,13 @@
 /**
- * The map's key: only what is drawn on the map at the moment, with swatches
- * drawn the same way as the map draws them (and as the trip strip's legend).
+ * The map's key, in the strip under the map (never over it): only what the
+ * trip puts on the map, with swatches drawn the same way as the map draws
+ * them (and as the trip strip's legend). Fuel stations are listed whenever
+ * the detail map has some on the route, also below zoom 8 where they are not
+ * drawn yet: an entry that came and went with the zoom would change the
+ * strip's height, and the map's with it, in the middle of a pinch.
  */
 
-import type { ComponentChildren, Ref } from 'preact';
+import type { ComponentChildren } from 'preact';
 import type { HazardKind, Surface } from '../contracts';
 import { hazardNameLower, hazardTone } from '../lib/format';
 import type { LegendFacts } from './data';
@@ -34,20 +38,22 @@ export function SurfaceSwatch({ surface, color = 'var(--m-ink)' }: { surface: Su
   );
 }
 
+/** Darkness: the neutral band under the route's paper casing, the line on top. */
 function DarkSwatch() {
   return (
     <Swatch>
-      <line x1="1" x2="23" y1="6" y2="6" stroke="var(--m-night)" stroke-width="11" stroke-dasharray="2.4 3.4" />
-      <line x1="2.5" x2="21.5" y1="6" y2="6" stroke="var(--m-paper)" stroke-width="5" />
-      <line x1="2.5" x2="21.5" y1="6" y2="6" stroke="var(--m-ink)" stroke-width="3" stroke-linecap="round" />
+      <line x1="0" x2="24" y1="6" y2="6" stroke="var(--m-night-band)" stroke-width="12" />
+      <line x1="2" x2="22" y1="6" y2="6" stroke="var(--m-paper)" stroke-width="6" stroke-linecap="round" />
+      <line x1="3.5" x2="20.5" y1="6" y2="6" stroke="var(--m-ink)" stroke-width="2.5" stroke-linecap="round" />
     </Swatch>
   );
 }
 
+/** A fuel station: an open square. */
 function FuelSwatch() {
   return (
     <Swatch>
-      <rect x="8.5" y="2.5" width="7" height="7" fill="var(--m-ink)" stroke="var(--m-paper)" stroke-width="1.5" paint-order="stroke" />
+      <rect x="8.75" y="2.75" width="6.5" height="6.5" fill="var(--m-surface)" stroke="var(--m-ink2)" stroke-width="1.5" />
     </Swatch>
   );
 }
@@ -63,9 +69,15 @@ function HazardItem({ kind, severe }: { kind: HazardKind; severe: boolean }) {
   );
 }
 
-export function Legend({ facts, fuel, legendRef }: { facts: LegendFacts; fuel: boolean; legendRef?: Ref<HTMLUListElement> }) {
+interface Props {
+  facts: LegendFacts;
+  /** The trip has fuel stations and the detail map is shown. */
+  fuel: boolean;
+}
+
+export function Legend({ facts, fuel }: Props) {
   return (
-    <ul class="map-key" ref={legendRef} aria-label="Газрын зургийн тайлбар">
+    <ul class="map-key" aria-label="Газрын зургийн тайлбар">
       {facts.surfaces.map((s) => (
         <li key={s}>
           <SurfaceSwatch surface={s} />

@@ -1,5 +1,6 @@
 /**
- * On-device forecast cache, one entry per 0.1° cell, in localStorage.
+ * On-device forecast cache, one entry per 0.1° cell or named stop, in
+ * localStorage.
  *
  * Open-Meteo counts one call per location against a per-IP quota that
  * people behind the same mobile-carrier address share. Re-planning the same
@@ -11,6 +12,11 @@
  * Scheme
  * - Cell: floor(lat × 10), floor(lon × 10), about 11 × 7.5 km in Mongolia,
  *   no larger than the forecast models' own grid. Key «zamch.fc1.<y>_<x>».
+ *   A named stop (a point with a stopId: a route end, an aimag centre, a
+ *   town, a pass) is keyed by its own coordinates rounded to 0.001°
+ *   (about 110 × 75 m), «zamch.fc1.p<y>_<x>», so its row is always that
+ *   place's own forecast, and planning another trip through the same town
+ *   reuses it.
  * - Value: JSON `{"t":fetchedAt,"lat","lon","ele","t0","s":{series}}`. The
  *   location is the point that was actually requested; `ele` is Open-Meteo's
  *   elevation for it (its 90 m elevation model), which the temperature is
@@ -28,8 +34,9 @@
  *   service worker's copy) are used instead and the forecast is marked
  *   `fromCache`, with fetchedAt the oldest entry's time.
  * - Housekeeping on every write: entries older than CACHE_STALE_S go, and at
- *   most CACHE_MAX_ENTRIES are kept, the oldest removed first. An entry is
- *   about 6 KB, so the cache stays under about 0.6 MB.
+ *   most CACHE_MAX_ENTRIES are kept (four plans of FORECAST_MAX_LOCATIONS),
+ *   the oldest removed first. An entry is about 5–6 KB, so the cache stays
+ *   under about 1 MB.
  *
  * Every storage access is guarded: in a private window, with storage
  * blocked or full, the cache does nothing and every forecast comes from the
@@ -42,7 +49,7 @@ export const CACHE_KEY_PREFIX = 'zamch.fc1.';
 export const CACHE_FRESH_S = 3600;
 /** Used when a request fails, when younger than this; removed after. */
 export const CACHE_STALE_S = 6 * 3600;
-export const CACHE_MAX_ENTRIES = 96;
+export const CACHE_MAX_ENTRIES = 160;
 
 export type SeriesKey = Exclude<keyof HourlySeries, 'time'>;
 export const SERIES_KEYS: readonly SeriesKey[] = [
@@ -93,6 +100,11 @@ export function deviceStorage(): ForecastStorage | null {
   } catch {
     return null;
   }
+}
+
+/** A named stop's own key suffix: its position rounded to 0.001°. */
+export function pointKey(lat: number, lon: number): string {
+  return `p${Math.round(lat * 1000)}_${Math.round(lon * 1000)}`;
 }
 
 /** The 0.1° cell of a position, as a key suffix. */

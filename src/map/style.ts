@@ -14,7 +14,12 @@
  *   page's own IBM Plex Sans (no `glyphs` URL), so they cost no download.
  * - The trip: ink on a paper casing; unpaved stretches dashed, unknown
  *   surface dotted; a stretch with a weather condition is drawn in that
- *   condition's colour; darkness as ticks across the route.
+ *   condition's colour; darkness as a neutral band under the casing, so the
+ *   line's own pattern stays readable at night.
+ * - Trip labels never cross the route or cover another stop's ring: invisible
+ *   collision symbols along the route and on every ring are placed first
+ *   (they are the topmost layers), and a label that finds no free position
+ *   beside its own ring is dropped while the ring stays.
  *
  * Theme switches update paint properties in place (paintUpdates).
  */
@@ -43,9 +48,16 @@ export const SRC_ROUTE = 'trip-route';
 export const SRC_DARK = 'trip-dark';
 export const SRC_STOPS = 'trip-stops';
 export const SRC_FUEL = 'trip-fuel';
+/** Dashed connectors from a route end to a chosen place the road network does not reach. */
+export const SRC_SNAP = 'trip-snap';
+/** The point or stretch the results column is pointing at (desktop). */
+export const SRC_FOCUS = 'trip-focus';
 
 export const IMG_DOT = 'dot';
 export const IMG_FUEL = 'fuel';
+/** A transparent square, BLANK_PX across: the footprint of the collision-only symbols. */
+export const IMG_BLANK = 'blank';
+export const BLANK_PX = 8;
 
 /** Layers drawn from the outline below TILES_MINZOOM; kept at every zoom if the tiles fail. */
 export const OUTLINE_STANDIN_LAYERS = ['outline-lakes', 'outline-aimags', 'outline-country-halo', 'outline-country'];
@@ -159,7 +171,8 @@ function landcover(id: string, cls: string, color: string, minzoom: number, opac
   };
 }
 
-const HALO = 2.5;
+/** Label halo, px: enough to lift a label off the roads under it, too thin to cut a line. */
+const HALO = 1;
 
 function placeLabelLayer(
   id: string,
@@ -200,16 +213,35 @@ function placeLabelLayer(
   };
 }
 
+/** Extra room in the collision boxes of a trip label, px. */
+export const LABEL_PAD = 1;
+/** How far another trip label keeps from a ring, px (on top of LABEL_PAD). */
+export const RING_KEEP = 1.5;
+/** A diagonal position's offset as a share of the straight one's, on each axis. */
+export const DIAGONAL = 0.85;
+
+/** Each trip mark's ring: outer radius in px (circle radius plus half the stroke), and its label. */
+export const MARKS = {
+  end: { radius: 6, stroke: 3, labelSize: z(3, 13, 10, 15), minLabelPx: 13, offsetEm: 1 },
+  main: { radius: 3.75, stroke: 1.75, labelSize: z(3, 12, 10, 14), minLabelPx: 12, offsetEm: 0.8 },
+  stop: { radius: z(6, 2.5, 10, 3.25), stroke: 1.5, labelSize: z(7, 11.5, 12, 13), minLabelPx: 11.5, offsetEm: 0.8 },
+} as const;
+/** The largest outer radius of a stop ring (at zoom 10 and over). */
+export const STOP_RING_MAX = 3.25 + 1.5 / 2;
+
+/** The route's paper casing; the collision corridor along the route has the same width. */
+export const CASING_WIDTH = z(3, 6.5, 10, 8.5, 14, 11);
+export const CASING_STOPS = [3, 6.5, 10, 8.5, 14, 11];
+
 /**
  * Candidate label positions for a trip mark, by its `place` (data.ts,
  * labelPlace): across the route first (above or below a horizontal stretch,
- * beside a vertical one), on the side towards the middle of the route, so a
- * label neither sits on the line nor runs off the map. `r` is the gap from
- * the mark in ems. (The route fit leaves room for half an end label at each
- * side, so a label centred under a trip end stays on the map.)
+ * beside a vertical one), on the side towards the middle of the route, then
+ * the diagonals, so that one of them clears a bend. `r` is the gap from the
+ * mark in ems; every position clears the mark's own ring (see MARKS).
  */
 export function tripAnchorOffsets(r: number): ExpressionSpecification {
-  const d = Math.round(r * 0.75 * 100) / 100;
+  const d = Math.round(r * DIAGONAL * 100) / 100;
   type Pair = [string, [number, number]];
   const at: Record<string, Pair> = {
     above: ['bottom', [0, -r]],
@@ -226,16 +258,17 @@ export function tripAnchorOffsets(r: number): ExpressionSpecification {
     'match',
     ['get', 'place'],
     'he',
-    list('below', 'above', 'sw', 'nw', 'west'),
+    list('below', 'above', 'sw', 'nw', 'west', 'se', 'ne'),
     'hw',
-    list('below', 'above', 'se', 'ne', 'east'),
+    list('below', 'above', 'se', 'ne', 'east', 'sw', 'nw'),
     've',
-    list('west', 'nw', 'sw', 'east', 'below', 'above'),
-    list('east', 'ne', 'se', 'west', 'below', 'above'),
+    list('west', 'nw', 'sw', 'east', 'ne', 'se', 'below', 'above'),
+    list('east', 'ne', 'se', 'west', 'nw', 'sw', 'below', 'above'),
   ] as unknown as ExpressionSpecification;
 }
 
-function tripLabelLayer(id: string, role: string, minzoom: number, size: Zoomed | number, p: MapPalette): LayerSpecification {
+function tripLabelLayer(id: string, role: keyof typeof MARKS, minzoom: number, p: MapPalette): LayerSpecification {
+  const m = MARKS[role];
   return {
     id,
     type: 'symbol',
@@ -246,11 +279,11 @@ function tripLabelLayer(id: string, role: string, minzoom: number, size: Zoomed 
       'symbol-sort-key': ['get', 'sort'],
       'text-field': ['get', 'label'],
       'text-font': [FONT],
-      'text-size': size,
-      'text-variable-anchor-offset': tripAnchorOffsets(role === 'end' ? 0.9 : 0.6),
+      'text-size': m.labelSize,
+      'text-variable-anchor-offset': tripAnchorOffsets(m.offsetEm),
       'text-justify': 'auto',
       'text-max-width': 12,
-      'text-padding': 3,
+      'text-padding': LABEL_PAD,
     },
     paint: {
       'text-color': role === 'stop' ? p.labelMinor : p.label,
@@ -260,7 +293,41 @@ function tripLabelLayer(id: string, role: string, minzoom: number, size: Zoomed 
   };
 }
 
+/** Icon size that makes the blank square `px` across. */
+const blankSize = (px: number) => Math.round((px / BLANK_PX) * 1000) / 1000;
+
+/**
+ * An invisible square on each ring of one role, as wide as the ring: always
+ * placed, and placed before any label (it is higher in the stack), so no
+ * label covers a ring, its own included (the label's offset clears it).
+ */
+function ringCollisionLayer(role: keyof typeof MARKS, minzoom: number): LayerSpecification {
+  const m = MARKS[role];
+  const size =
+    typeof m.radius === 'number'
+      ? blankSize(2 * (m.radius + m.stroke / 2))
+      : z(6, blankSize(2 * (2.5 + m.stroke / 2)), 10, blankSize(2 * STOP_RING_MAX));
+  return {
+    id: `trip-rings-${role}`,
+    type: 'symbol',
+    source: SRC_STOPS,
+    minzoom,
+    filter: ['==', ['get', 'role'], role],
+    layout: {
+      'icon-image': IMG_BLANK,
+      'icon-size': size,
+      'icon-overlap': 'always',
+      'icon-ignore-placement': false,
+      'icon-padding': RING_KEEP,
+      'icon-rotation-alignment': 'viewport',
+    },
+    paint: { 'icon-opacity': 0 },
+  };
+}
+
 const ROUTE_WIDTH = z(3, 2.5, 10, 3.5, 14, 5);
+/** Gap between the route's collision squares, px: smaller than a square, so the corridor has no holes. */
+export const CORRIDOR_SPACING = 4;
 
 function routeColor(p: MapPalette): ExpressionSpecification {
   return ['match', ['get', 'tone'], 'cold', p.cold, 'caution', p.caution, 'severe', p.severe, p.ink];
@@ -319,7 +386,18 @@ export function buildStyle(theme: Theme): StyleSpecification {
       'source-layer': 'transportation',
       minzoom: 6,
       filter: ['all', ['==', ['get', 'class'], 'rail'], ['!=', ['get', 'brunnel'], 'tunnel']],
-      paint: { 'line-color': p.rail, 'line-width': z(6, 0.6, 12, 1.4), 'line-dasharray': [5, 2] },
+      paint: { 'line-color': p.rail, 'line-width': z(6, 0.6, 12, 1) },
+    },
+    {
+      // Short ticks across the line: the atlas sign for a railway, unlike any road or the route.
+      id: 'rail-ticks',
+      type: 'line',
+      source: SRC_TILES,
+      'source-layer': 'transportation',
+      minzoom: 8,
+      filter: ['all', ['==', ['get', 'class'], 'rail'], ['!=', ['get', 'brunnel'], 'tunnel']],
+      layout: { 'line-cap': 'butt', 'line-join': 'bevel' },
+      paint: { 'line-color': p.rail, 'line-width': z(8, 3.5, 12, 5), 'line-dasharray': [0.25, 3] },
     },
     {
       id: 'border-aimag',
@@ -396,21 +474,56 @@ export function buildStyle(theme: Theme): StyleSpecification {
     },
     ...graphRoadLayers(p),
 
-    /* The trip */
+    /* The trip, from the bottom: darkness, what the results point at, casing, connectors, stations, the line. */
+    {
+      // Darkness: a continuous neutral band under the casing, wider than it.
+      id: 'trip-dark',
+      type: 'line',
+      source: SRC_DARK,
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': p.nightBand, 'line-width': z(3, 12, 10, 15, 14, 19) },
+    },
+    {
+      // A stretch the results column points at: an ink edge just outside the casing, over darkness.
+      id: 'trip-focus-band',
+      type: 'line',
+      source: SRC_FOCUS,
+      filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': p.ink, 'line-width': z(3, 11.5, 10, 13.5, 14, 16) },
+    },
     {
       id: 'trip-casing',
       type: 'line',
       source: SRC_ROUTE,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': p.paper, 'line-width': z(3, 6.5, 10, 8.5, 14, 11) },
+      paint: { 'line-color': p.paper, 'line-width': CASING_WIDTH },
     },
     {
-      // Darkness: ticks across the route, a pattern no other condition uses.
-      id: 'trip-dark',
+      id: 'trip-snap-casing',
       type: 'line',
-      source: SRC_DARK,
-      layout: { 'line-cap': 'butt', 'line-join': 'bevel' },
-      paint: { 'line-color': p.night, 'line-width': z(3, 11, 10, 14, 14, 17), 'line-dasharray': [0.22, 0.32] },
+      source: SRC_SNAP,
+      filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': p.paper, 'line-width': 4 },
+    },
+    {
+      // From the end of the road to the chosen place: not driven, not counted.
+      id: 'trip-snap',
+      type: 'line',
+      source: SRC_SNAP,
+      filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': p.ink2, 'line-width': 1.5, 'line-dasharray': [2.5, 2] },
+    },
+    {
+      // Open squares under the route line; nearby stations merge (source clustering)
+      // instead of piling up. Shown over the invisible collision symbols, but not over a label.
+      id: 'trip-fuel',
+      type: 'symbol',
+      source: SRC_FUEL,
+      minzoom: 8,
+      layout: { 'icon-image': IMG_FUEL, 'icon-overlap': 'cooperative', 'icon-padding': 2 },
     },
     {
       id: 'trip-line',
@@ -438,13 +551,26 @@ export function buildStyle(theme: Theme): StyleSpecification {
       paint: { 'line-color': routeColor(p), 'line-width': ROUTE_WIDTH, 'line-dasharray': [0, 1.8] },
     },
 
-    /* Labels from places.json */
+    /* Labels from places.json (placed after the trip's own symbols, so they keep off the route too) */
     placeLabelLayer('village', ['village'], 9, 11, 'labelMinor', p),
     placeLabelLayer('town', ['town'], 7, z(7, 11, 12, 13), 'labelMinor', p),
     placeLabelLayer('aimag', ['aimag'], 3, z(3, 11, 10, 14), 'label', p),
     placeLabelLayer('capital', ['capital'], 2, z(3, 12, 10, 16), 'label', p),
 
-    /* Markers and trip labels on top; the higher a symbol layer, the earlier it is placed. */
+    /* Rings and trip labels on top; the higher a symbol layer, the earlier it is placed. */
+    {
+      // The chosen place at the far end of a connector.
+      id: 'trip-snap-place',
+      type: 'circle',
+      source: SRC_SNAP,
+      filter: ['==', ['geometry-type'], 'Point'],
+      paint: {
+        'circle-radius': 3,
+        'circle-color': p.paper,
+        'circle-stroke-color': p.ink2,
+        'circle-stroke-width': 1.5,
+      },
+    },
     {
       id: 'trip-stops',
       type: 'circle',
@@ -452,10 +578,10 @@ export function buildStyle(theme: Theme): StyleSpecification {
       minzoom: 6,
       filter: ['==', ['get', 'role'], 'stop'],
       paint: {
-        'circle-radius': z(6, 2.5, 10, 3.25),
+        'circle-radius': MARKS.stop.radius,
         'circle-color': p.paper,
         'circle-stroke-color': p.ink,
-        'circle-stroke-width': 1.5,
+        'circle-stroke-width': MARKS.stop.stroke,
       },
     },
     {
@@ -464,37 +590,92 @@ export function buildStyle(theme: Theme): StyleSpecification {
       source: SRC_STOPS,
       filter: ['==', ['get', 'role'], 'main'],
       paint: {
-        'circle-radius': 3.75,
+        'circle-radius': MARKS.main.radius,
         'circle-color': p.paper,
         'circle-stroke-color': p.ink,
-        'circle-stroke-width': 1.75,
+        'circle-stroke-width': MARKS.main.stroke,
       },
     },
-    {
-      id: 'trip-fuel',
-      type: 'symbol',
-      source: SRC_FUEL,
-      minzoom: 8,
-      // Placed after the trip labels (which are higher in the stack): a station
-      // that would cover a label, or another station, waits for a closer zoom.
-      layout: { 'icon-image': IMG_FUEL, 'icon-allow-overlap': false, 'icon-padding': 1 },
-      paint: { 'icon-color': p.ink, 'icon-halo-color': p.paper, 'icon-halo-width': 1.5 },
-    },
-    tripLabelLayer('trip-stop-labels', 'stop', 7, z(7, 11.5, 12, 13), p),
-    tripLabelLayer('trip-main-labels', 'main', 0, z(3, 12, 10, 14), p),
     {
       id: 'trip-ends',
       type: 'circle',
       source: SRC_STOPS,
       filter: ['==', ['get', 'role'], 'end'],
       paint: {
-        'circle-radius': 6,
+        'circle-radius': MARKS.end.radius,
         'circle-color': p.paper,
         'circle-stroke-color': p.ink,
-        'circle-stroke-width': 3,
+        'circle-stroke-width': MARKS.end.stroke,
       },
     },
-    tripLabelLayer('trip-end-labels', 'end', 0, z(3, 13, 10, 15), p),
+    {
+      // A point the results column points at: an ink ring with a paper halo.
+      id: 'trip-focus-halo',
+      type: 'circle',
+      source: SRC_FOCUS,
+      filter: ['==', ['geometry-type'], 'Point'],
+      paint: {
+        'circle-radius': 11,
+        'circle-opacity': 0,
+        'circle-stroke-color': p.paper,
+        'circle-stroke-width': 5,
+      },
+    },
+    {
+      id: 'trip-focus-ring',
+      type: 'circle',
+      source: SRC_FOCUS,
+      filter: ['==', ['geometry-type'], 'Point'],
+      paint: {
+        'circle-radius': 11,
+        'circle-opacity': 0,
+        'circle-stroke-color': p.ink,
+        'circle-stroke-width': 2.5,
+      },
+    },
+    // Towns and passes are named from zoom 7; their rings show from zoom 6.
+    tripLabelLayer('trip-stop-labels', 'stop', 7, p),
+    tripLabelLayer('trip-main-labels', 'main', 0, p),
+    tripLabelLayer('trip-end-labels', 'end', 0, p),
+
+    /* Collision only (invisible, placed first): the route corridor and every ring. */
+    ringCollisionLayer('stop', 6),
+    ringCollisionLayer('main', 0),
+    ringCollisionLayer('end', 0),
+    {
+      // The connector to a place off the road keeps labels off it too (thinner: it is a thin line).
+      id: 'trip-snap-corridor',
+      type: 'symbol',
+      source: SRC_SNAP,
+      filter: ['==', ['geometry-type'], 'LineString'],
+      layout: {
+        'symbol-placement': 'line',
+        'symbol-spacing': CORRIDOR_SPACING,
+        'icon-image': IMG_BLANK,
+        'icon-size': blankSize(4),
+        'icon-overlap': 'always',
+        'icon-ignore-placement': false,
+        'icon-padding': 0,
+        'icon-rotation-alignment': 'viewport',
+      },
+      paint: { 'icon-opacity': 0 },
+    },
+    {
+      id: 'trip-corridor',
+      type: 'symbol',
+      source: SRC_ROUTE,
+      layout: {
+        'symbol-placement': 'line',
+        'symbol-spacing': CORRIDOR_SPACING,
+        'icon-image': IMG_BLANK,
+        'icon-size': z(...CASING_STOPS.map((v, i) => (i % 2 ? blankSize(v) : v))),
+        'icon-overlap': 'always',
+        'icon-ignore-placement': false,
+        'icon-padding': 0,
+        'icon-rotation-alignment': 'viewport',
+      },
+      paint: { 'icon-opacity': 0 },
+    },
   ];
 
   return {
@@ -509,7 +690,9 @@ export function buildStyle(theme: Theme): StyleSpecification {
       [SRC_ROUTE]: { type: 'geojson', data: EMPTY, maxzoom: 14, tolerance: 0.5 },
       [SRC_DARK]: { type: 'geojson', data: EMPTY, maxzoom: 14, tolerance: 0.5 },
       [SRC_STOPS]: { type: 'geojson', data: EMPTY, maxzoom: 14 },
-      [SRC_FUEL]: { type: 'geojson', data: EMPTY, maxzoom: 14 },
+      [SRC_FUEL]: { type: 'geojson', data: EMPTY, maxzoom: 14, cluster: true, clusterRadius: 9, clusterMaxZoom: 13 },
+      [SRC_SNAP]: { type: 'geojson', data: EMPTY, maxzoom: 14 },
+      [SRC_FOCUS]: { type: 'geojson', data: EMPTY, maxzoom: 14, tolerance: 0.5 },
     },
     layers,
   };

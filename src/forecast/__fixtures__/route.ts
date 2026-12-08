@@ -160,16 +160,22 @@ export function syntheticForecast(
         hourly.visibility.push(v.visibility === undefined ? 20000 : v.visibility);
         hourly.snowDepth.push(v.snowDepth === undefined ? 0 : v.snowDepth);
       }
-      return { lat: pt.lat, lon: pt.lon, distM: pt.distM, elevation: 1300, hourly };
+      return { lat: pt.lat, lon: pt.lon, distM: pt.distM, elevation: 1300, hourly, ...(pt.stopId ? { stopId: pt.stopId } : {}) };
     }),
   };
 }
 
 let nextId = 1;
 
-export function place(name: string, kind: PlaceKind, distM: number, offsetM = 100): AlongItem<Place> {
+export function place(
+  name: string,
+  kind: PlaceKind,
+  distM: number,
+  offsetM = 100,
+  extra: Partial<Place> = {},
+): AlongItem<Place> {
   return {
-    item: { id: `n${nextId++}`, name, kind, lat: 48, lon: 105, rank: 1, node: 0, snapM: 0 },
+    item: { id: `n${nextId++}`, name, kind, lat: 48, lon: 105, rank: 1, node: 0, snapM: 0, ...extra },
     distM,
     offsetM,
   };

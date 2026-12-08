@@ -11,7 +11,7 @@ import {
   ubMoron,
 } from './__fixtures__/route';
 import { conditionsAt } from './conditions';
-import { nominalTimeAt, positionAt } from './sample';
+import { END_STOP_ID, START_STOP_ID, nominalTimeAt, positionAt } from './sample';
 import { ENDPOINT_MERGE_M, buildStops, longestFuelGap } from './stops';
 import { solarAltitude } from './sun';
 import { planTrip, type PlannedTrip, type PlanTripInput } from './timeline';
@@ -212,6 +212,56 @@ describe('one coldest temperature for the whole screen', () => {
     expect(cold.length).toBeGreaterThan(0);
     const through = cold.find((x) => x.fromDistM <= d6 && x.toDistM >= d6)!;
     expect(through.peak).toBeCloseTo(-30.4, 6);
+  });
+});
+
+/** A forecast point on the route at distance d. */
+function routePoint(d: number, stopId?: string) {
+  return { ...positionAt(route, d), distM: d, ...(stopId ? { stopId } : {}) };
+}
+
+describe('named stops read their own forecast', () => {
+  const town = place('Булган', 'town', 140_000, 500);
+  const village = place('Тосонцэнгэл', 'village', 190_000, 300);
+  const temps = [-20, -10, -40, -10, -5];
+  const f = syntheticForecast(
+    [routePoint(0, START_STOP_ID), routePoint(100_000), routePoint(140_000, town.item.id), routePoint(200_000), routePoint(total, END_STOP_ID)],
+    FIXTURE_T0,
+    96,
+    (p) => ({ temp: temps[p] }),
+  );
+  const p = plan({ forecast: f, places: [town, village], startLabel: 'Миний байршил', endLabel: 'Мөрөн' });
+  const stop = (label: string) => p.stops.find((s) => s.label === label)!;
+
+  it('uses the place’s own series for its row, the end points for the ends, the nearest point for the rest', () => {
+    expect(stop('Миний байршил').conditions!.temp).toBe(-20);
+    expect(stop('Булган').conditions!.temp).toBe(-40);
+    expect(stop('Тосонцэнгэл').conditions!.temp).toBe(-10);
+    expect(stop('Мөрөн').conditions!.temp).toBe(-5);
+  });
+
+  it('reads the own point even when another point is nearer along the route', () => {
+    const near = syntheticForecast(
+      [routePoint(0, START_STOP_ID), routePoint(139_000), routePoint(141_000, town.item.id), routePoint(total, END_STOP_ID)],
+      FIXTURE_T0,
+      96,
+      (i) => ({ temp: [-20, -10, -40, -5][i] }),
+    );
+    const moved = { ...town, distM: 139_000 };
+    const q = plan({ forecast: near, places: [moved] });
+    expect(q.stops.find((s) => s.label === 'Булган')!.conditions!.temp).toBe(-40);
+    // A forecast stored before named stops existed has no ids: the nearest point, as before.
+    const old = { ...near, points: near.points.map(({ lat, lon, distM, elevation, hourly }) => ({ lat, lon, distM, elevation, hourly })) };
+    expect(plan({ forecast: old, places: [moved] }).stops.find((s) => s.label === 'Булган')!.conditions!.temp).toBe(-10);
+  });
+
+  it('lets the town’s forecast feed the stretch around it, so its row and the spans agree', () => {
+    const cold = p.spans.filter((s) => s.kind === 'cold');
+    expect(cold).toHaveLength(1);
+    expect(cold[0].severe).toBe(true);
+    expect(cold[0].fromDistM).toBeLessThan(140_000);
+    expect(cold[0].toDistM).toBeGreaterThan(140_000);
+    expect(cold[0].peak).toBe(-40);
   });
 });
 

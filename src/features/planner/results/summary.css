@@ -1,0 +1,215 @@
+/*
+ * The summary and its held layout (Summary.tsx). Selectors carry `.summary`
+ * so they win over the first version of these rules in results.css whatever
+ * the order the two files load in.
+ *
+ * Below 1024 px the map sits right under the summary, so every part that
+ * varies with the trip has a slot of fixed size (in rem, so it grows with
+ * the reader's text size): the hold (SummaryHold) and the answer have the
+ * same height and the map never moves. From 1024 px the map is beside the
+ * column and nothing needs holding.
+ */
+
+/* Arrival: label, then the time with its day beside it. The day shares the
+   time's line and wraps within it (two lines of it are no taller than the
+   time); only when even 6em is not left (large text) does it go below. The
+   arrival in Ховд time sits at the end of the label's line (read after the
+   day). */
+.summary .summary__arrive {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s3);
+}
+
+.summary .summary__arrive::after {
+  content: '';
+  order: 2;
+  flex-basis: 100%;
+}
+
+.summary .summary__label {
+  order: 0;
+  font: 500 var(--t-s) var(--font);
+  color: var(--ink-2);
+}
+
+.summary .summary__west {
+  order: 1;
+  margin-left: auto;
+  font: 400 var(--t-s) var(--font);
+  color: var(--ink-2);
+  text-align: right;
+}
+
+.summary .summary__time {
+  order: 3;
+  font: 600 2.75rem/1.1 var(--font);
+}
+
+.summary .summary__day {
+  order: 4;
+  flex: 1 1 0;
+  min-width: 6em;
+  font: 500 1.25rem/1.2 var(--font);
+  color: var(--ink-2);
+}
+
+.summary .summary__nums {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s6);
+  margin-top: var(--s3);
+}
+
+.summary .summary__nums dt {
+  font: 400 var(--t-s) var(--font);
+  color: var(--ink-2);
+}
+
+.summary .summary__nums dd {
+  margin: 0;
+  font: 600 var(--t-l) var(--font);
+}
+
+/* Everything below the numbers; in the hold the state of the answer is
+   written over the empty slots (one grid cell for both). */
+.summary .summary__rest {
+  display: grid;
+}
+
+.summary .summary__rest > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.summary .summary__notes {
+  margin-top: var(--s2);
+  font: 400 var(--t-s) var(--font);
+  color: var(--ink-2);
+}
+
+.summary .summary__notes:empty {
+  display: none;
+}
+
+.summary.summary--paved .summary__notes,
+.summary.summary--snap1 .summary__notes,
+.summary.summary--snap2 .summary__notes {
+  display: block;
+}
+
+.summary .summary__notes p + p {
+  margin-top: var(--s1);
+}
+
+.summary .summary__facts {
+  margin-top: var(--s3);
+  font: 400 var(--t-s) var(--font);
+  color: var(--ink-2);
+}
+
+/* Surfaces side by side where they fit, each whole on its line. */
+.summary .summary__surface {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s4);
+  margin-top: 2px;
+}
+
+.summary .summary__surface li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.summary .summary__surface li > span {
+  min-width: 0;
+}
+
+.summary .summary__wx {
+  margin-top: var(--s4);
+  min-height: 0;
+}
+
+.summary .summary__wx .meta {
+  margin-top: var(--s1);
+}
+
+/* The hold: the same slots, numbers as dashes in the quiet ink. */
+.summary--hold .summary__time,
+.summary--hold .summary__nums dd {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.summary .summary__status {
+  align-self: start;
+  margin-top: var(--s3);
+}
+
+/*
+ * Slot sizes. A line of small text is 1.25rem, of body text 1.5rem. Phones
+ * first; then 480–759 px, 760–1023 px (the 680 px measure) and the column
+ * beside the map from 1024 px (440 px, 520 px from 1280 px). Held at every
+ * width: on phones so the map does not move, beside the map so the results
+ * below the summary do not move when the forecast arrives.
+ */
+.summary {
+  /* Paved comparison: three lines. */
+  --sum-paved: 3.75rem;
+  /* One snap note, with the gap before it: two lines. */
+  --sum-snap: calc(2.5rem + var(--s1));
+  /* Surfaces, each whole: three lines when all three are there. */
+  --sum-surface: 3.75rem;
+  /* The forecast's finding: up to three lines of headline, one of other
+     conditions and one of extremes; or a failure with its button. */
+  --sum-wx: 8.5rem;
+}
+
+.summary .summary__notes {
+  min-height: calc(var(--sum-paved-on, 0rem) + var(--sum-snap-on, 0rem));
+}
+
+.summary--paved {
+  --sum-paved-on: var(--sum-paved);
+}
+
+.summary--snap1 {
+  --sum-snap-on: var(--sum-snap);
+}
+
+.summary--snap2 {
+  --sum-snap-on: calc(2 * var(--sum-snap));
+}
+
+.summary .summary__facts {
+  min-height: calc(1.25rem + 2px + var(--sum-surface));
+}
+
+.summary .summary__wx {
+  /* Room the finding does not use stays below it, before the map. */
+  min-height: calc(var(--sum-wx) + var(--sum-coverage-on, 0rem));
+}
+
+/* What the forecast does not cover: three lines. */
+.summary--coverage {
+  --sum-coverage-on: calc(3.75rem + var(--s1));
+}
+
+@media (min-width: 480px) {
+  .summary {
+    --sum-paved: 2.5rem;
+    --sum-surface: 2.5rem;
+  }
+}
+
+@media (min-width: 760px) and (max-width: 1023.98px) {
+  .summary {
+    --sum-snap: calc(1.25rem + var(--s1));
+    --sum-surface: 1.25rem;
+    --sum-wx: 7rem;
+  }
+}

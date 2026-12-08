@@ -10,6 +10,7 @@ import type {
   TripPlan,
 } from '../../../contracts';
 import {
+  bestCaption,
   brandList,
   coverage,
   departureGrid,
@@ -18,13 +19,18 @@ import {
   distAtNominal,
   extremesLine,
   fuelGroups,
+  groundAt,
+  groundLine,
   headline,
+  layoutPassMarks,
+  levelRule,
   mergeSpans,
   nearestSettlement,
+  optionLevel,
   pavedComparison,
+  ratingWord,
   profilePoints,
   rankSpans,
-  scoreLevels,
   seriesAt,
   shareText,
   stationsOnRoute,
@@ -267,22 +273,52 @@ describe('departures', () => {
     expect(departureReason(option({ covered: false }))).toBe('Аяллын сүүлийн хэсгийг урьдчилсан мэдээ хамрахгүй.');
   });
 
-  it('shades covered options in three steps, best = 0', () => {
-    const levels = scoreLevels([
-      option({ departure: 1, score: 0 }),
-      option({ departure: 2, score: 50 }),
-      option({ departure: 3, score: 100 }),
-      option({ departure: 4, score: 5, covered: false }),
-    ]);
-    expect([levels.get(1), levels.get(2), levels.get(3), levels.get(4)]).toEqual([0, 1, 2, undefined]);
-    expect(scoreLevels([option({ departure: 1, score: 7 }), option({ departure: 2, score: 7 })]).get(2)).toBe(0);
+  it('names a severe condition and a night start, so the reason explains the rating', () => {
+    expect(plain(departureReason(option({ severeS: 40 * 60, hazardS: { cold: 2 * H }, darkS: H, minTemp: -39 })))).toBe(
+      'Аюултай нөхцөлд 40 мин, их хүйтэнд 2 цаг, харанхуйд 1 цаг, хамгийн хүйтэн -39°.',
+    );
+    // 04:00 is a night start; a condition under a minute still shows as a minute, never «0 мин».
+    expect(plain(departureReason(option({ departure: DAY0 + 4 * H, hazardS: { wind: 20 }, darkS: 2 * H })))).toBe(
+      'Хүчтэй салхинд 1 мин, шөнө гарна, харанхуйд 2 цаг.',
+    );
+  });
+
+  it('rates with the absolute level, and falls back to the same rule', () => {
+    expect(optionLevel(option({ level: 2 }))).toBe(2);
+    expect(optionLevel(option({ level: 0, covered: false }))).toBeNull();
+    expect(optionLevel(option({ severeS: 60 }))).toBe(2);
+    expect(optionLevel(option({ hazardS: { cold: 120 } }))).toBe(1);
+    expect(optionLevel(option({ departure: DAY0 + 23 * H, arrival: DAY0 + 33 * H }))).toBe(1);
+    // More than half of a 10-hour trip in the dark; a long trip leaves darkness out.
+    expect(optionLevel(option({ darkS: 6 * H }))).toBe(1);
+    expect(optionLevel(option({ darkS: 12 * H, arrival: DAY0 + 30 * H }))).toBe(0);
+    expect(optionLevel(option({ darkS: H }))).toBe(0);
+    expect(ratingWord(option({ level: 1 }))).toBe('дунд зэрэг');
+    expect(ratingWord(option({ covered: false }))).toBe('урьдчилсан мэдээ хамрахгүй');
+  });
+
+  it('says so when no hour is suitable', () => {
+    expect(bestCaption([option({ level: 0 }), option({ level: 1 }), option({ level: 1 })])).toBe(
+      'Ойрын өдрүүдэд гарахад хамгийн тохиромжтой 3 хувилбар:',
+    );
+    expect(bestCaption([option({ level: 1 }), option({ level: 2 })])).toBe(
+      'Ойрын өдрүүдэд тохиромжтой цаг алга. Харьцангуй дээр 2 хувилбар:',
+    );
+  });
+
+  it('states the rule, without darkness for a long trip', () => {
+    expect(levelRule(10 * H)).toBe(
+      'Замд аюултай нөхцөл таарвал тохиромжгүй. Анхаарах нөхцөл таарах, шөнийн 23:00–05:00 цагийн хооронд гарах, эсвэл замын талаас илүүг харанхуйд явах бол дунд зэрэг. Бусад үед тохиромжтой.',
+    );
+    expect(levelRule(20 * H)).not.toContain('харанхуй');
   });
 
   it('describes a cell with the rating and the arrival day', () => {
     const o = option({ departure: DAY0 + 38 * H, arrival: DAY0 + 48.5 * H, darkS: 43 * 60 });
-    expect(plain(describeOption(o, 'хамгийн тохиромжтой', now))).toBe(
-      'Маргааш 14:00. Хамгийн тохиромжтой. Лхагва 00:30 цагт хүрнэ. Анхаарах цаг агаар байхгүй, харанхуйд 43 мин.',
+    expect(plain(describeOption(o, now))).toBe(
+      'Маргааш 14:00. Тохиромжтой. Лхагва гарагийн 00:30 цагт хүрнэ. Анхаарах цаг агаар байхгүй, харанхуйд 43 мин.',
     );
+    expect(plain(describeOption({ ...o, level: 1 }, now, 2))).toContain('Дунд зэрэг. Дээрх жагсаалтын 2-р цаг. Лхагва');
   });
 
   it('lays options out as days by hour and drops days with nothing covered', () => {
@@ -472,6 +508,59 @@ describe('profile', () => {
       [75, -15],
       [100, -20],
     ]);
+  });
+});
+
+describe('elevation chart', () => {
+  it('merges each pass into the ground line so the line goes through its marker', () => {
+    const line = groundLine({
+      distM: [0, 4000, 8000],
+      elevation: [1300, 1500, 1400],
+      passes: [
+        { distM: 6000, elevation: 1900 },
+        { distM: 8000, elevation: 1450 },
+      ],
+    });
+    expect(line.map((p) => [p.distM, p.elevation])).toEqual([
+      [0, 1300],
+      [4000, 1500],
+      [6000, 1900],
+      [8000, 1450],
+    ]);
+    expect(groundAt(line, 5000)).toBe(1700);
+    expect(groundAt(line, -1)).toBe(1300);
+    expect(groundAt(line, 9000)).toBe(1450);
+    expect(groundAt([], 0)).toBeNull();
+  });
+
+  it('names the highest passes that fit, with numbers for the rest, never a leader without a name', () => {
+    const box = { left: 40, right: 340, bandBottom: 22, plotBottom: 140, font: 12, lineH: 17 };
+    const marks = layoutPassMarks(
+      [
+        { x: 100, y: 80, labelW: 90, numW: 9, prio: 1360 },
+        { x: 120, y: 90, labelW: 90, numW: 9, prio: 1210 },
+        { x: 300, y: 40, labelW: 70, numW: 9, prio: 2630 },
+      ],
+      box,
+    );
+    expect(marks[2].labelX).not.toBeNull();
+    expect(marks[2].num).toBeNull();
+    expect(marks[0].labelX).not.toBeNull();
+    // The second pass's name would touch the first one's: it gets its number beside its marker.
+    expect(marks[1].labelX).toBeNull();
+    expect(marks[1].num).not.toBeNull();
+    // Kept inside the chart.
+    expect(marks[2].labelX! + 35).toBeLessThanOrEqual(box.right);
+    // Two unnamed passes side by side: the second number goes below its marker rather than over the first.
+    const pair = layoutPassMarks(
+      [
+        { x: 100, y: 80, labelW: 400, numW: 9, prio: 2 },
+        { x: 104, y: 82, labelW: 400, numW: 9, prio: 1 },
+      ],
+      box,
+    );
+    expect(pair[0].num).toEqual({ x: 100, y: 74 });
+    expect(pair[1].num).toEqual({ x: 104, y: 100 });
   });
 });
 

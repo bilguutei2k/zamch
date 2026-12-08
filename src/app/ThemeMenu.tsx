@@ -1,8 +1,10 @@
 /**
  * Theme control: a disclosure button that says what it is and what is chosen
- * («Харагдац: Автомат»), opening a small radio group (Автомат / Цайвар /
- * Бараан). Arrow keys move between the radios and apply at once; a click or
- * tap chooses and closes; Escape or a press outside closes.
+ * («Харагдац: Автомат»; below 480 px only «Харагдац», the choice is then seen
+ * in the popover and still read out), opening a small radio group (Автомат /
+ * Цайвар / Бараан). The group's name is the button's word, so it is not
+ * printed a second time. Arrow keys move between the radios and apply at
+ * once; a click or tap chooses and closes; Escape or a press outside closes.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -77,7 +79,7 @@ export function ThemeMenu({ pref, setPref }: { pref: ThemePref; setPref: (p: The
         // focus to nothing used to close the menu before the click landed.
         onMouseDown={(e) => e.preventDefault()}
       >
-        <legend class="theme__legend">{THEME_TITLE}</legend>
+        <legend class="vh">{THEME_TITLE}</legend>
         {ORDER.map((p) => (
           <label
             key={p}

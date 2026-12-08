@@ -94,6 +94,19 @@ NAME_OVERRIDES: dict[str, tuple[str, Optional[str]]] = {
     "n725122490": ("Сургуупиин Твв", None),
 }
 
+# Other names people search a settlement by that OSM does not carry as alt_name, keyed by
+# (display name, aimag); each entry cites the OSM tags it rests on. Cyrillic only (Place.alt);
+# search folds Latin input onto them («karakorum», «kharkhorum»).
+EXTRA_ALT: dict[tuple[str, str], tuple[str, ...]] = {
+    # The town beside the ruins of the old capital. The town's own name:ru is «Каракорум»
+    # (n690895589); the ruins are «Хар Хорум» (n295710117: alt_name Каракорум, name:en Karakorum)
+    # and the archaeological site «Хархорум» (w245259484: name:en Karakorum).
+    ("Хархорин", "Өвөрхангай"): ("Хархорум", "Каракорум"),
+}
+# A mountain pass farther than this from every road in the graph is not on a road anyone can
+# route over (review finding qa-6); it is left out of places.json.
+PASS_MAX_ROAD_M = 2000.0
+
 _TRAILING_ADMIN = re.compile(r"\s+(сум|дүүрэг|аймаг)$", re.IGNORECASE)
 _ELE = re.compile(r"-?\d+(?:[.,]\d+)?")
 
@@ -116,6 +129,8 @@ class Candidate:
     aimag: Optional[str] = None
     soum: Optional[str] = None
     in_ub: bool = False
+    soum_unit: Optional[int] = None  # relation id of the soum (level-6 unit) the place lies in
+    soum_centre: bool = False  # the soum's admin_centre member is this node
     node: int = -1
     snap_m: float = math.inf
 
@@ -343,6 +358,8 @@ def assign_admin(cands: list[Candidate], admin: AdminIndex) -> None:
         c.in_ub = bool(u)
         c.aimag = UB_NAME if u else (a.name if a else None)
         c.soum = s.name if s else None
+        c.soum_unit = s.rel_id if s else None
+        c.soum_centre = bool(s and s.admin_centre is not None and c.id == f"n{s.admin_centre}")
 
 
 def ub_districts(admin: AdminIndex, settlements: list[Candidate]) -> list[Candidate]:
@@ -437,6 +454,46 @@ def refine_kinds(cands: list[Candidate], report: dict) -> None:
     report["suburbs_outside_towns_as_village"] = demoted
 
 
+def promote_soum_centres(cands: list[Candidate], report: dict) -> None:
+    """The centre of a soum is a town (a full timeline row with its weather), even when OSM tags it
+    place=village: the soum's admin_centre node, else a settlement named like its soum.
+
+    A soum has one centre. When a town or aimag centre already qualifies, nothing is promoted (Эрдэнэ,
+    Төв keeps the town Эрдэнэ and the village Эрдэнэ 8 km from it). Among villages the admin_centre
+    wins, then place=village over hamlet, population, a node over an area. Copies of the chosen one
+    (same name, same soum, within DEDUPE_AREA_SAME_SOUM_M; dedupe() merges them) follow it."""
+    by_soum: dict[int, list[Candidate]] = collections.defaultdict(list)
+    for c in cands:
+        if c.kind in ("aimag", "town", "village") and c.soum_unit is not None and c.soum and not c.in_ub:
+            by_soum[c.soum_unit].append(c)
+    promoted: list[str] = []
+    via_admin_centre = 0
+    soums = 0
+    for members in by_soum.values():
+        soum_key = fold(members[0].soum or "")
+        hits = [c for c in members if c.soum_centre or fold(c.name) == soum_key]
+        if not hits or any(c.kind != "village" for c in hits):
+            continue
+        others = [c.name for c in members if c.kind != "village"]
+        best = max(
+            hits,
+            key=lambda c: (c.soum_centre, c.osm_place == "village", c.population, c.source == 0, c.id),
+        )
+        soums += 1
+        for c in hits:
+            same = c is best or (
+                fold(c.name) == fold(best.name) and haversine_m(c.lat, c.lon, best.lat, best.lon) <= DEDUPE_AREA_SAME_SOUM_M
+            )
+            if same:
+                c.kind = "town"
+                promoted.append(f"{c.name} ({c.id}, {c.soum} soum, {c.aimag}" + (f"; soum also has {', '.join(others)}" if others else "") + ")")
+                via_admin_centre += int(c.soum_centre)
+    report["soum_centres_promoted_soums"] = soums
+    report["soum_centres_promoted_to_town"] = len(promoted)
+    report["soum_centres_promoted_via_admin_centre"] = via_admin_centre
+    report["soum_centres_promoted_examples"] = promoted
+
+
 def _same_settlement_area(a: Candidate, b: Candidate) -> bool:
     return (
         a.family == "settlement"
@@ -485,6 +542,66 @@ def dedupe(cands: list[Candidate], report: dict) -> list[Candidate]:
     report["deduplicated"] = merged
     report["dedupe_examples"] = examples
     return out
+
+
+def add_extra_alt(cands: list[Candidate]) -> list[str]:
+    """Apply EXTRA_ALT; returns the names it applied to."""
+    applied = []
+    for c in cands:
+        extra = EXTRA_ALT.get((c.name, c.aimag or ""))
+        if not extra or c.family != "settlement":
+            continue
+        seen = {fold(c.name)} | {fold(a) for a in c.alt}
+        for a in extra:
+            if fold(a) not in seen:
+                c.alt.append(a)
+                seen.add(fold(a))
+        applied.append(f"{c.name} ({c.id}): {', '.join(extra)}")
+    return applied
+
+
+def road_distance_m(lat: np.ndarray, lon: np.ndarray, seg: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], window_deg: float = 0.1) -> np.ndarray:
+    """Distance from each point to the nearest road segment (lat1, lon1, lat2, lon2 in degrees),
+    on a local flat projection; inf when no segment comes within window_deg."""
+    lat1, lon1, lat2, lon2 = seg
+    lo_lat = np.minimum(lat1, lat2)
+    hi_lat = np.maximum(lat1, lat2)
+    lo_lon = np.minimum(lon1, lon2)
+    hi_lon = np.maximum(lon1, lon2)
+    out = np.full(len(lat), np.inf)
+    for i, (la, lo) in enumerate(zip(np.asarray(lat).tolist(), np.asarray(lon).tolist())):
+        w_lon = window_deg / max(0.2, math.cos(la * RAD))
+        sel = np.flatnonzero((hi_lat >= la - window_deg) & (lo_lat <= la + window_deg) & (hi_lon >= lo - w_lon) & (lo_lon <= lo + w_lon))
+        if len(sel) == 0:
+            continue
+        kx = M_PER_DEG * math.cos(la * RAD)
+        ax = (lon1[sel] - lo) * kx
+        ay = (lat1[sel] - la) * M_PER_DEG
+        bx = (lon2[sel] - lo) * kx
+        by = (lat2[sel] - la) * M_PER_DEG
+        dx = bx - ax
+        dy = by - ay
+        len2 = dx * dx + dy * dy
+        t = np.where(len2 > 0, np.clip(-(ax * dx + ay * dy) / np.where(len2 > 0, len2, 1.0), 0.0, 1.0), 0.0)
+        px = ax + t * dx
+        py = ay + t * dy
+        out[i] = float(np.sqrt(px * px + py * py).min())
+    return out
+
+
+def drop_passes_off_road(cands: list[Candidate], seg, report: dict) -> list[Candidate]:
+    """Leave out passes farther than PASS_MAX_ROAD_M from every road of the graph."""
+    passes = [c for c in cands if c.kind == "pass"]
+    if not passes:
+        return cands
+    d = road_distance_m(np.array([c.lat for c in passes]), np.array([c.lon for c in passes]), seg)
+    off = {id(c): float(x) for c, x in zip(passes, d.tolist()) if x > PASS_MAX_ROAD_M}
+    dropped = sorted((c for c in passes if id(c) in off), key=lambda c: off[id(c)])
+    report["passes_off_road_dropped"] = len(dropped)
+    report["passes_kept"] = len(passes) - len(dropped)
+    report["passes_off_road_examples"] = [f"{c.name} ({c.id}, {c.aimag}, {off[id(c)] / 1000:.1f} km from a road)" for c in dropped[:12]]
+    report["passes_kept_far_from_node"] = sum(1 for c in passes if id(c) not in off and c.snap_m > PASS_MAX_ROAD_M)
+    return [c for c in cands if id(c) not in off]
 
 
 def finish_capital(cands: list[Candidate]) -> None:

@@ -1,8 +1,12 @@
 /**
  * The trip strip: the trip as a bar its own length (distance). The road is
  * drawn solid where paved, dashed where unpaved and dotted where the surface
- * is unknown; below it one lane per condition: darkness (hatched), then each
- * kind of weather hazard. The same information follows as text.
+ * is unknown (the key is in the summary and on the map); below it one lane
+ * per condition: darkness (hatched), then each kind of weather hazard. The
+ * same information follows as text, the road surface included.
+ *
+ * Side by side with the map, pointing at a stretch (or focusing its line in
+ * the text) marks it on the route.
  */
 
 import type { HazardKind, Route, Surface, TripPlan } from '../../../contracts';
@@ -11,8 +15,9 @@ import { formatKmRange, formatTime, hazardNameLower, hazardPeak, hazardTone } fr
 import { HazardChip } from '../../../ui/HazardChip';
 import { sortedCopy } from '../../../ui/sort';
 import { mergeSpans } from './logic';
-import { HatchDefs, SURFACE_DASH, SURFACE_LABEL, SurfaceMark, Swatch, surfacesPresent, useChartBox } from './marks';
-import { etaText, timeRangeText } from './when';
+import { linkAttrs, useLinkGroup, useLinked } from './link';
+import { HatchDefs, SURFACE_DASH, SURFACE_LABEL, Swatch, useChartBox } from './marks';
+import { etaText, keepRanges, timeRangeText } from './when';
 
 const PAD = 2;
 const ROAD_Y = 12;
@@ -23,6 +28,8 @@ const LANE_GAP = 6;
 const CHAR_EM = 0.56;
 /** A stretch narrower than this is drawn as part of its neighbour. */
 const MIN_RUN_PX = 2;
+/** In the text, a surface stretch shorter than this is part of its neighbour. */
+const MIN_RUN_TEXT_M = 1000;
 
 const TONE_VAR = { cold: 'var(--cold)', caution: 'var(--caution)', severe: 'var(--severe)' };
 
@@ -58,6 +65,8 @@ function surfaceRuns(route: Route, minM: number): Run[] {
 
 export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; route: Route; forecastOk: boolean; now: number }) {
   const [ref, width, font] = useChartBox<HTMLDivElement>(328);
+  const linked = useLinked();
+  const figure = useLinkGroup<HTMLDivElement>(linked);
   const total = route.distanceM || 1;
   const inner = Math.max(10, width - PAD * 2);
   const x = (d: number) => PAD + (Math.min(Math.max(d, 0), total) / total) * inner;
@@ -103,7 +112,6 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
   }
 
   const runs = surfaceRuns(route, (MIN_RUN_PX / inner) * total);
-  const surfaces = surfacesPresent(route);
   const hatchId = 'strip-hatch';
 
   return (
@@ -113,9 +121,22 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
         <span>{formatTime(plan.departure)}</span>
         <span>{etaText(plan.arrival, plan.departure, now, true)}</span>
       </div>
-      <div ref={ref} class="strip__figure">
+      <div ref={ref} class={`strip__figure${linked ? ' is-linked' : ''}`} {...figure.props}>
         <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true" focusable="false">
           <HatchDefs id={hatchId} />
+          {/* Pointer targets for the road's stretches, taller than the line itself. */}
+          {linked &&
+            runs.map((r, i) => (
+              <rect
+                key={`h${i}`}
+                x={x(r.from)}
+                y={ROAD_Y - 8}
+                width={Math.max(1, x(r.to) - x(r.from))}
+                height={16}
+                class="strip__hit"
+                {...linkAttrs({ fromM: r.from, toM: r.to })}
+              />
+            ))}
           {placed.map((p, i) => (
             <line key={`t${i}`} x1={p.x} x2={p.x} y1={ROAD_Y - 7} y2={ROAD_Y + 7} class="strip__tick" />
           ))}
@@ -148,7 +169,8 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
                         height={LANE_H}
                         rx={2}
                         fill={tone === 'dark' ? `url(#${hatchId})` : TONE_VAR[tone]}
-                        class={tone === 'dark' ? 'hatch-edge' : undefined}
+                        class={`strip__span${tone === 'dark' ? ' hatch-edge' : ''}`}
+                        {...(linked ? linkAttrs({ fromM: s.fromDistM, toM: s.toDistM }) : {})}
                       />
                     );
                   })}
@@ -163,13 +185,9 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
         </svg>
       </div>
 
-      <ul class="strip__legend" aria-hidden="true">
-        {surfaces.map((k) => (
-          <li key={k}>
-            <SurfaceMark surface={k} /> {SURFACE_LABEL[k]}
-          </li>
-        ))}
-        {kinds.map((k) => {
+      {kinds.length > 0 && (
+        <ul class="strip__legend" aria-hidden="true">
+          {kinds.map((k) => {
           const severe = plan.spans.some((s) => s.kind === k && s.severe);
           const mild = plan.spans.some((s) => s.kind === k && !s.severe);
           return (
@@ -179,57 +197,78 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
               {hazardNameLower(k)}
             </li>
           );
-        })}
-      </ul>
+          })}
+        </ul>
+      )}
 
-      <StripText plan={plan} forecastOk={forecastOk} now={now} />
+      <StripText plan={plan} route={route} forecastOk={forecastOk} now={now} />
     </section>
   );
 }
 
-/** The strip as text: one line per condition with every stretch of it. */
-function StripText({ plan, forecastOk, now }: { plan: TripPlan; forecastOk: boolean; now: number }) {
-  if (plan.spans.length === 0) {
-    return (
-      <p class="strip__none">
-        {forecastOk
-          ? 'Замд харанхуй болон анхаарах цаг агаар таарахгүй.'
-          : 'Замд харанхуй таарахгүй. Цаг агаарыг урьдчилсан мэдээ ирсний дараа нэмнэ.'}
-      </p>
-    );
-  }
+/**
+ * The strip as text: the road surface (where it is not paved), then one line
+ * per condition with every stretch of it. Each stretch is a stop of the
+ * group's keyboard link with the map.
+ */
+function StripText({ plan, route, forecastOk, now }: { plan: TripPlan; route: Route; forecastOk: boolean; now: number }) {
+  const linked = useLinked();
+  const group = useLinkGroup<HTMLDListElement>(linked);
+  const rough = surfaceRuns(route, MIN_RUN_TEXT_M).filter((r) => r.surface !== 'paved');
   const kinds = sortedCopy(
     [...new Set(plan.spans.map((s) => s.kind))],
     (a, b) => (a === 'dark' ? -1 : b === 'dark' ? 1 : HAZARD_ORDER.indexOf(a) - HAZARD_ORDER.indexOf(b)),
   );
   return (
-    <dl class="strip__text">
-      {kinds.map((k) => {
-        const spans = sortedCopy(
-          plan.spans.filter((s) => s.kind === k),
-          (a, b) => a.fromDistM - b.fromDistM,
-        );
-        const whole = mergeSpans(spans)[0];
-        const severe = spans.some((s) => s.severe);
-        const peak = hazardPeak(k, whole.peak);
-        return (
-          <div key={k}>
-            <dt>
-              <HazardChip kind={k} severe={severe} />
-            </dt>
-            <dd>
-              {spans.map((s, i) => (
-                <span key={i} class="strip__piece">
-                  <span class="num">{formatKmRange(s.fromDistM, s.toDistM)}</span>,{' '}
-                  <span class="num">{timeRangeText(s.fromTime, s.toTime, plan.departure, now)}</span>
-                  {i < spans.length - 1 ? '; ' : ''}
-                </span>
-              ))}
-              {peak && <span class="strip__peak">{peak}</span>}
-            </dd>
-          </div>
-        );
-      })}
-    </dl>
+    <>
+      <dl ref={group.ref} class={`strip__text${linked ? ' is-linked' : ''}`} {...group.props}>
+        <div>
+          <dt class="strip__key">Хучилт</dt>
+          <dd>
+            {rough.length === 0
+              ? 'бүхэлдээ хатуу хучилттай'
+              : rough.map((r, i) => (
+                  <span key={i} class="strip__piece" {...linkAttrs({ fromM: r.from, toM: r.to })}>
+                    {SURFACE_LABEL[r.surface]} <span class="num">{keepRanges(formatKmRange(r.from, r.to))}</span>
+                    {i < rough.length - 1 ? '; ' : ''}
+                  </span>
+                ))}
+          </dd>
+        </div>
+        {kinds.map((k) => {
+          const spans = sortedCopy(
+            plan.spans.filter((s) => s.kind === k),
+            (a, b) => a.fromDistM - b.fromDistM,
+          );
+          const whole = mergeSpans(spans)[0];
+          const severe = spans.some((s) => s.severe);
+          const peak = hazardPeak(k, whole.peak);
+          return (
+            <div key={k}>
+              <dt {...linkAttrs({ fromM: whole.fromDistM, toM: whole.toDistM })}>
+                <HazardChip kind={k} severe={severe} />
+              </dt>
+              <dd>
+                {spans.map((s, i) => (
+                  <span key={i} class="strip__piece" {...linkAttrs({ fromM: s.fromDistM, toM: s.toDistM })}>
+                    <span class="num">{keepRanges(formatKmRange(s.fromDistM, s.toDistM))}</span>,{' '}
+                    <span class="num">{keepRanges(timeRangeText(s.fromTime, s.toTime, plan.departure, now))}</span>
+                    {i < spans.length - 1 ? '; ' : ''}
+                  </span>
+                ))}
+                {peak && <span class="strip__peak">{peak}</span>}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+      {plan.spans.length === 0 && (
+        <p class="strip__none">
+          {forecastOk
+            ? 'Замд харанхуй болон анхаарах цаг агаар таарахгүй.'
+            : 'Замд харанхуй таарахгүй. Цаг агаарыг урьдчилсан мэдээ ирсний дараа нэмнэ.'}
+        </p>
+      )}
+    </>
   );
 }

@@ -2,24 +2,30 @@
  * The planner screen. Inputs live in the URL; this component only reads the
  * URL and writes new hashes.
  *
- * Top to bottom: the form (on phones, once a trip is chosen, a one-line trip
+ * Top to bottom: the form (once a trip is chosen, at every width, a short trip
  * bar that opens the form in place), the head (the answer: the summary, or
- * the state that stands in for it while the road network downloads), the
- * map, then the rest of the results. The head's space is held while a trip
- * is on its way, so the map does not move when the answer arrives.
+ * the summary's own layout with dashes and the state of the answer while it
+ * is on its way), the map, then the rest of the results. The head is as tall
+ * as the answer will be, so the map does not move when the answer arrives.
  *
- * News that arrives on its own (offline) goes to the dock, never into the
- * page above the content.
+ * A new route for a changed trip keeps the previous plan on screen, dimmed
+ * and marked busy, until the new one replaces it in one go.
+ *
+ * News that arrives on its own (offline, a forecast from the stored copy)
+ * goes to the dock, never into the page above the content.
  */
 
+import type { VNode } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Profile } from '../../contracts';
 import { navigate } from '../../app/router';
 import type { Theme } from '../../app/theme';
-import { formatIsoDate, formatMB, NBSP, placeSubtitle } from '../../lib/format';
-import { nowS } from '../../lib/time';
+import { SNAP_NOTE_M, formatIsoDate, formatMB, NBSP, placeSubtitle } from '../../lib/format';
+import { DEFAULT_FORECAST_DAYS } from '../../forecast';
+import { DAY, HOUR, nowS } from '../../lib/time';
 import { MapView, type MapTrip } from '../../map/MapView';
-import { useDockMessage } from '../../ui/dock';
+import { isLowData, type ConnectionHint } from '../../pwa/config';
+import { useDockMessage, type DockMessage } from '../../ui/dock';
 import { Notice } from '../../ui/Notice';
 import {
   GRAPH_BUILDING,
@@ -30,6 +36,7 @@ import {
   OFFLINE_GENERIC,
   PLACES_ERROR,
   PLACES_ERROR_OFFLINE,
+  RESULTS_FAILED,
   RETRY,
   ROUTE_FAILURE,
   ROUTING,
@@ -38,11 +45,11 @@ import {
   graphOffline,
   graphProgress,
 } from './copy';
-import type { PlannerController, PlannerState, PlaceIndexLike } from './controller';
+import type { Endpoint, PlannerController, PlannerState, PlaceIndexLike } from './controller';
 import { loadRecent, type RecentPlan } from './recent';
 import { coverage } from './results/logic';
-import { Results } from './results/Results';
-import { Summary } from './results/Summary';
+import { useResultsModule } from './results/lazy';
+import { Summary, SummaryHold, type SummaryLayout } from './results/Summary';
 import { TripBar, TripForm } from './TripForm';
 import { usePlanner } from './usePlanner';
 import { parsePlanParams, parseRef, planHash, type EndpointRef, type PlanInputs } from './url';
@@ -52,8 +59,6 @@ interface Props {
   theme: Theme;
 }
 
-/** Phones keep the one-column layout below this width; the trip bar is used below it. */
-const NARROW_QUERY = '(max-width: 759.98px)';
 const DESKTOP_QUERY = '(min-width: 1024px)';
 
 function useMedia(query: string): boolean {
@@ -91,6 +96,15 @@ function openRecent(r: RecentPlan): void {
   if (a && b) navigate(planHash({ a, b, t: null, p: r.p }));
 }
 
+/** Data saver on, or a 2G connection: nothing is downloaded ahead of need. */
+function lowData(): boolean {
+  try {
+    return isLowData((navigator as Navigator & { connection?: ConnectionHint }).connection);
+  } catch {
+    return false;
+  }
+}
+
 function whenIdle(fn: () => void): void {
   const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number })
     .requestIdleCallback;
@@ -115,7 +129,6 @@ function graphBytes(state: PlannerState): number | null {
 export function PlannerPage({ params, theme }: Props) {
   const [state, c] = usePlanner();
   const desktop = useMedia(DESKTOP_QUERY);
-  const narrow = useMedia(NARROW_QUERY);
   const paramKey = params.toString();
   const interacted = useRef(false);
   const formArea = useRef<HTMLDivElement>(null);
@@ -133,14 +146,18 @@ export function PlannerPage({ params, theme }: Props) {
     go({ [which]: ref });
   };
 
+  // The road network starts downloading on idle after the first touch of the
+  // form, so it is often there when the trip is chosen. With data saver or on
+  // 2G it waits until both ends are chosen and the size is on screen.
   const onInteract = () => {
     if (interacted.current) return;
     interacted.current = true;
-    whenIdle(() => c.prefetchGraph());
+    if (!lowData()) whenIdle(() => c.prefetchGraph());
   };
 
   const index = c.places();
   const route = state.route.status === 'ok' ? state.route : null;
+  const stale = state.rerouting;
   const trip: MapTrip | null = useMemo(
     () =>
       route
@@ -150,15 +167,20 @@ export function PlannerPage({ params, theme }: Props) {
   );
 
   const chosen = tripChosen(state);
+  // A link's trip whose place names are still loading: what the summary holds
+  // room for (a place far from any road) is not known yet, so the map comes in
+  // under the summary once it is, rather than being pushed down then.
+  const namesPending =
+    chosen && state.places === 'loading' && (state.from.status === 'pending' || state.to.status === 'pending');
   const [editing, setEditing] = useState(false);
   const compact = chosen && !editing;
 
-  // On a phone the form folds into the trip bar as soon as both ends are
-  // chosen; if focus was in the form, it goes to the bar, not to nowhere.
-  // (A page opened from a link leaves focus where the browser put it.)
+  // The form folds into the trip bar as soon as both ends are chosen; if focus
+  // was in the form, it goes to the bar, not to nowhere. (A page opened from a
+  // link leaves focus where the browser put it.)
   const wasChosen = useRef(chosen);
   useLayoutEffect(() => {
-    if (chosen && !wasChosen.current && narrow && !editing) {
+    if (chosen && !wasChosen.current && !editing) {
       const active = document.activeElement;
       if (active && active !== document.body && formArea.current?.contains(active)) bar.current?.focus();
     }
@@ -172,6 +194,28 @@ export function PlannerPage({ params, theme }: Props) {
   }, [state.from, state.to]);
 
   useDockMessage('offline', offlineMessage(state, chosen));
+  useDockMessage('forecast-cache', cacheMessage(state, c));
+
+  // While a new route is on its way the previous results stay exactly as they
+  // were: the same element, so nothing below the map is redrawn until the new
+  // plan replaces it.
+  const lazy = useResultsModule(chosen);
+  const shown = useRef<VNode | null>(null);
+  let results: VNode | null = null;
+  if (chosen && route && state.plan) {
+    if (stale && shown.current) results = shown.current;
+    else if (lazy.mod) {
+      const { Results } = lazy.mod;
+      results = <Results state={state} route={route} plan={state.plan} c={c} onDeparture={(t) => go({ t })} />;
+    } else if (lazy.failed) {
+      results = (
+        <Notice tone="error" action={{ label: RETRY, onClick: lazy.retry }}>
+          <p>{RESULTS_FAILED}</p>
+        </Notice>
+      );
+    }
+  }
+  shown.current = results;
 
   return (
     <div class={`planner${chosen ? ' planner--trip' : ''}${compact ? ' is-compact' : ''}`}>
@@ -190,34 +234,38 @@ export function PlannerPage({ params, theme }: Props) {
       </div>
 
       {chosen && (
-        <div class="planner__head" aria-busy={answerPending(state) ? true : undefined}>
+        <div
+          class={`planner__head${stale ? ' is-stale' : ''}`}
+          aria-busy={stale || answerPending(state) ? true : undefined}
+        >
           <Head state={state} c={c} />
         </div>
       )}
 
-      <div class="planner__map">
-        <a class="skip skip--map" href="#results" onClick={skipToResults}>
-          Газрын зургийг алгасах
-        </a>
-        <MapView
-          theme={theme}
-          places={index?.all ?? null}
-          trip={trip}
-          cooperative={!desktop}
-          from={state.from.status === 'ok' ? state.from.endpoint : null}
-          to={state.to.status === 'ok' ? state.to.endpoint : null}
-          online={state.online}
-        />
-      </div>
+      {!namesPending && (
+        <div class="planner__map">
+          <a class="skip skip--map" href="#results" onClick={skipToResults}>
+            Газрын зургийг алгасах
+          </a>
+          <MapView
+            theme={theme}
+            places={index?.all ?? null}
+            trip={trip}
+            cooperative={!desktop}
+            from={state.from.status === 'ok' ? state.from.endpoint : null}
+            to={state.to.status === 'ok' ? state.to.endpoint : null}
+            online={state.online}
+          />
+        </div>
+      )}
 
-      <div id="results" class="planner__results" tabIndex={-1}>
-        {chosen ? (
-          route && state.plan ? (
-            <Results state={state} route={route} plan={state.plan} c={c} onDeparture={(t) => go({ t })} />
-          ) : null
-        ) : (
-          <Intro state={state} c={c} index={index} />
-        )}
+      <div
+        id="results"
+        class={`planner__results${stale ? ' is-stale' : ''}`}
+        tabIndex={-1}
+        aria-busy={stale ? true : undefined}
+      >
+        {chosen ? results : <Intro state={state} c={c} index={index} />}
       </div>
     </div>
   );
@@ -231,9 +279,14 @@ function answerPending(state: PlannerState): boolean {
 }
 
 /** What the dock says about the connection; null when online or when the head already says it. */
-function offlineMessage(state: PlannerState, chosen: boolean): { text: string; tone: 'quiet' } | null {
+function offlineMessage(state: PlannerState, chosen: boolean): DockMessage | null {
   if (state.online) return null;
   const g = state.graph;
+  const f = state.forecast;
+  if (chosen && f.status === 'ok' && f.forecast.fromCache) {
+    // One line says both: offline, and how old the forecast on screen is.
+    return { text: forecastFromCache(f.forecast.fetchedAt, nowS(), false), tone: 'quiet' };
+  }
   if (g.status === 'ready') return { text: OFFLINE, tone: 'quiet' };
   if (g.status === 'error' && g.kind === 'network') {
     // With a trip chosen, the head says it in the same words; once is enough.
@@ -242,44 +295,90 @@ function offlineMessage(state: PlannerState, chosen: boolean): { text: string; t
   return { text: OFFLINE_GENERIC, tone: 'quiet' };
 }
 
-/** The answer, or what stands in for it. Phones see this in the first screen. */
+/**
+ * A forecast the service worker answered from its stored copy while online
+ * (rate limit, server trouble): said in the dock with a retry, so the head
+ * does not grow when it arrives. Offline, offlineMessage says it.
+ */
+function cacheMessage(state: PlannerState, c: PlannerController): DockMessage | null {
+  const f = state.forecast;
+  if (!state.online || state.rerouting || f.status !== 'ok' || !f.forecast.fromCache) return null;
+  return {
+    text: forecastFromCache(f.forecast.fetchedAt, nowS(), true),
+    tone: 'quiet',
+    action: { label: RETRY, onClick: () => c.refreshForecast() },
+  };
+}
+
+/** A chosen place this far from any road gets a note in the summary; its line is held from the start. */
+function farFromRoad(e: Endpoint | null): boolean {
+  return !!e?.place && e.place.snapM > SNAP_NOTE_M;
+}
+
+/** Longer than any drive in Mongolia, nonstop. */
+const LONGEST_TRIP_S = 40 * HOUR;
+
+/**
+ * The trip may run past the forecast's last hour. Decided from the clock and
+ * the departure alone, never from the forecast itself, so the answer is held
+ * the same before and after the forecast arrives: the request covers
+ * DEFAULT_FORECAST_DAYS days from the last UTC midnight (src/forecast).
+ */
+export function mayOutrunForecast(departure: number, now: number): boolean {
+  const end = Math.floor(now / DAY) * DAY + DEFAULT_FORECAST_DAYS * DAY - HOUR;
+  return departure < end + HOUR && departure + LONGEST_TRIP_S > end;
+}
+
+/** What the summary holds room for, from the inputs alone (see SummaryLayout). */
+function summaryLayout(state: PlannerState, now: number): SummaryLayout {
+  const from = state.from.status === 'ok' ? state.from.endpoint : null;
+  const to = state.to.status === 'ok' ? state.to.endpoint : null;
+  return {
+    paved: state.inputs.p === 'paved',
+    snap: (farFromRoad(from) ? 1 : 0) + (farFromRoad(to) ? 1 : 0),
+    coverage: mayOutrunForecast(state.departure, now),
+  };
+}
+
+/** The answer, or the summary's layout with what stands in for it. Phones see this in the first screen. */
 function Head({ state, c }: { state: PlannerState; c: PlannerController }) {
-  const { from, to, route: r, graph: g } = state;
+  const { from, to, route: r } = state;
   const now = nowS();
+  const layout = summaryLayout(state, now);
 
-  if (from.status === 'pending' || to.status === 'pending') {
-    // While names load, the form (or the trip bar) says so; this space is only held.
-    return state.places === 'error' ? <PlacesError state={state} c={c} /> : null;
-  }
-
-  if (r.status === 'ok' && state.plan) {
+  if (r.status === 'ok' && state.plan && from.status === 'ok' && to.status === 'ok') {
     const f = state.forecast;
     const forecast = f.status === 'ok' ? f.forecast : null;
-    const dest = to.status === 'ok' ? to.endpoint : null;
     return (
-      <>
-        <Summary
-          plan={state.plan}
-          route={r.route}
-          forecast={f}
-          coverage={coverage(state.plan, r.route, forecast)}
-          destinationAimag={dest?.aimag}
-          now={now}
-          onRetryForecast={() => c.retryForecast()}
-          fastest={r.fastest}
-        />
-        {forecast?.fromCache && (
-          <div class="head__cache">
-            <Notice
-              tone="quiet"
-              action={state.online ? { label: RETRY, onClick: () => c.refreshForecast() } : undefined}
-            >
-              <p>{forecastFromCache(forecast.fetchedAt, now, state.online)}</p>
-            </Notice>
-          </div>
-        )}
-      </>
+      <Summary
+        plan={state.plan}
+        route={r.route}
+        forecast={f}
+        coverage={coverage(state.plan, r.route, forecast)}
+        layout={layout}
+        ends={{ from: from.endpoint.label, to: to.endpoint.label }}
+        destinationAimag={to.endpoint.aimag}
+        now={now}
+        onRetryForecast={() => c.retryForecast()}
+        fastest={r.fastest}
+      />
     );
+  }
+
+  return (
+    <SummaryHold layout={layout}>
+      <HeadStatus state={state} c={c} />
+    </SummaryHold>
+  );
+}
+
+/** Where the answer is: names loading, the road network downloading, routing, or what went wrong. */
+function HeadStatus({ state, c }: { state: PlannerState; c: PlannerController }) {
+  const { from, to, route: r, graph: g } = state;
+
+  if (from.status === 'pending' || to.status === 'pending') {
+    // While names load, the trip bar says so where the names will be.
+    return state.places === 'error' ? <PlacesError state={state} c={c} /> : null;
   }
 
   if (r.status === 'failed') {

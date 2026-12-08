@@ -20,7 +20,7 @@ import { MANIFEST_GLOBAL, REVISION_LENGTH, SW_FILE, type PrecacheEntry, type SwM
 
 /** Data files the app needs offline; a missing one is a warning, not an error. */
 export const EXPECTED_DATA = [
-  'data/graph.bin.gz',
+  'data/graph2.bin.gz',
   'data/places.json',
   'data/fuel.json',
   'data/meta.json',
@@ -35,7 +35,7 @@ export const EXPECTED_DATA = [
  * the device from the page's own font, so there are no glyph files.
  */
 export const LAZY_FILES: readonly RegExp[] = [
-  /^data\/graph\.bin\.gz$/,
+  /^data\/graph\d*\.bin\.gz$/, // graph2.bin.gz: the number is the format version
   /^assets\/maplibre-gl-worker[^/]*\.m?js$/, // in case the bundle does not list it as an asset of the map chunk
 ];
 

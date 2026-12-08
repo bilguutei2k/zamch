@@ -14,6 +14,7 @@ import type {
 } from '../../contracts';
 import type { PlannedTrip } from '../../forecast';
 import { PlannerController, type PlannerDeps, type PlanTripInput } from './controller';
+import { PlaceIndex } from '../../places/search';
 import type { PlanInputs } from './url';
 import { placeSubtitle } from '../../lib/format';
 
@@ -142,6 +143,14 @@ const inputs = (a: string | null, b: string | null, t: number | null = null): Pl
 });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+const pt = (lat: number, lon: number) => ({ kind: 'point' as const, lat, lon });
+
+/** [label, sublabel, plainLabel] of both ends. */
+function ends(c: PlannerController) {
+  const { from, to } = c.getState();
+  return [from, to].map((e) => (e.status === 'ok' ? [e.endpoint.label, e.endpoint.sublabel, e.endpoint.plainLabel] : e.status));
+}
 
 describe('PlannerController', () => {
   it('waits for places, then downloads the graph, routes, and fetches the forecast', async () => {
@@ -395,7 +404,7 @@ describe('PlannerController', () => {
       { item: PASS, distM: 300_000, offsetM: 100 },
       { item: DARKHAN, distM: 200_000, offsetM: 500 },
     ];
-    const sampled: (readonly number[])[] = [];
+    const sampled: (readonly string[])[] = [];
     const all = [UB, MORON, DARKHAN];
     const { c, router, plans } = setup({
       loadPlaces: async () => ({
@@ -406,7 +415,7 @@ describe('PlannerController', () => {
         locate: () => ({ place: UB, distM: 400, inside: true }),
       }),
       samplePoints: (_r, opts) => {
-        sampled.push(opts.include);
+        sampled.push((opts.places ?? []).map((a) => a.item.id));
         return [{ lat: 1, lon: 2, distM: 0 }];
       },
     });
@@ -424,8 +433,159 @@ describe('PlannerController', () => {
     await flush();
     await flush();
     expect(plans.at(-1)?.places.map((a) => a.item.id)).toEqual(['p1', 'n3']);
-    // Passes get a forecast point of their own.
-    expect(sampled.at(-1)).toEqual([300_000]);
+    // The forecast is asked for the same stops the plan lays out.
+    expect(sampled.at(-1)).toEqual(['p1', 'n3']);
+  });
+
+  describe('names for positions', () => {
+    const ub = { ...place('c', 'Улаанбаатар', 47.91847, 106.9177, 'capital'), aimag: 'Улаанбаатар', rank: 100 };
+    const quarter = (id: string, name: string, lat: number, lon: number, soum: string): Place => ({
+      ...place(id, name, lat, lon, 'district'),
+      aimag: 'Улаанбаатар',
+      soum,
+    });
+    const all: Place[] = [
+      ub,
+      quarter('q1', '1-р хороолол', 47.9144, 106.8425, 'Сонгинохайрхан'),
+      quarter('q2', 'Зайсан', 47.883, 106.9126, 'Хан-Уул'),
+      quarter('q3', 'Баянгол', 47.9092, 106.8443, 'Баянгол'),
+      { ...place('e1', 'Эрдэнэ', 47.71756, 107.80073), soum: 'Эрдэнэ' },
+      { ...place('e2', 'Эрдэнэ', 47.79425, 107.88242, 'village'), soum: 'Эрдэнэ' },
+      { ...place('e3', 'Эрдэнэ', 44.44568, 111.08373), aimag: 'Дорноговь', soum: 'Эрдэнэ' },
+    ];
+    const idx = new PlaceIndex(all);
+    const ready = async () => {
+      const t = setup({ loadPlaces: async () => idx });
+      t.router.loadResult.resolve(META);
+      t.c.start();
+      await flush();
+      return t;
+    };
+
+    it('names a point in the city after its quarter, with the quarter’s subtitle', async () => {
+      const { c } = await ready();
+      c.setInputs({ a: pt(47.9144, 106.8425), b: { kind: 'place', id: 'q2' }, t: null, p: 'fastest' });
+      expect(ends(c)[0]).toEqual(['1-р хороолол', 'Сонгинохайрхан дүүрэг, Улаанбаатар', '1-р хороолол']);
+      // The city is still the settlement the start row stands for.
+      const from = c.getState().from;
+      expect(from.status === 'ok' && from.endpoint.settlement?.id).toBe('c');
+    });
+
+    it('never gives the two ends the same label', async () => {
+      const { c } = await ready();
+      // 60 m and 260 m from 1-р хороолол: the farther one takes its next name, either way round.
+      c.setInputs({ a: pt(47.9144, 106.8433), b: pt(47.916, 106.84), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['1-р хороолол', 'Баянгол']);
+      c.setInputs({ a: pt(47.916, 106.84), b: pt(47.9144, 106.8433), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Баянгол', '1-р хороолол']);
+      // A point in the city, with no quarter within 2 km, against the city itself.
+      c.setInputs({ a: { kind: 'place', id: 'c' }, b: pt(47.86, 106.93), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Улаанбаатар', 'Зайсан орчим']);
+      c.setInputs({ a: pt(47.86, 106.93), b: { kind: 'place', id: 'c' }, t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Зайсан орчим', 'Улаанбаатар']);
+    });
+
+    it('tells two places of the same name apart', async () => {
+      const { c } = await ready();
+      c.setInputs({ a: { kind: 'place', id: 'e1' }, b: { kind: 'place', id: 'e2' }, t: null, p: 'fastest' });
+      expect(ends(c)).toEqual([
+        ['Эрдэнэ (Эрдэнэ сумын төв)', 'Эрдэнэ сумын төв, Төв аймаг', 'Эрдэнэ (Эрдэнэ сумын төв)'],
+        ['Эрдэнэ (тосгон)', 'Тосгон, Эрдэнэ сум, Төв аймаг', 'Эрдэнэ (тосгон)'],
+      ]);
+      c.setInputs({ a: { kind: 'place', id: 'e1' }, b: { kind: 'place', id: 'e3' }, t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Эрдэнэ (Төв аймаг)', 'Эрдэнэ (Дорноговь аймаг)']);
+    });
+
+    it('keeps «Миний байршил» in the form and names the place in text that leaves it', async () => {
+      const { c } = await ready();
+      const ref = pt(47.884, 106.913);
+      c.markOwnPosition(ref, 'Улаанбаатар');
+      c.setInputs({ a: ref, b: { kind: 'place', id: 'q1' }, t: null, p: 'fastest' });
+      expect(ends(c)[0]).toEqual(['Миний байршил', 'Зайсан, Хан-Уул дүүрэг, Улаанбаатар', 'Зайсан (миний байршил)']);
+      const far = pt(47.86, 106.93);
+      c.markOwnPosition(far, '');
+      c.setInputs({ a: far, b: { kind: 'place', id: 'q1' }, t: null, p: 'fastest' });
+      expect(ends(c)[0]).toEqual(['Миний байршил', 'Улаанбаатар', 'Улаанбаатар (миний байршил)']);
+    });
+  });
+
+  it('keeps the previous plan on screen, marked as rerouting, until the changed trip is routed', async () => {
+    const { c, router } = setup();
+    router.loadResult.resolve(META);
+    c.start();
+    c.setInputs(inputs('n1', 'n2'));
+    await flush();
+    await flush();
+    const first = c.getState();
+    expect(first.route.status).toBe('ok');
+    const slow = deferred<RouteResult>();
+    router.route = async () => slow.promise;
+    c.setInputs({ ...inputs('n1', 'n2'), p: 'paved' });
+    const during = c.getState();
+    expect(during.rerouting).toBe(true);
+    expect(during.route).toBe(first.route);
+    expect(during.plan).toBe(first.plan);
+    slow.resolve({ ok: true, route: { ...fakeRoute(640_000), profile: 'paved' } });
+    await flush();
+    await flush();
+    const after = c.getState();
+    expect(after.rerouting).toBe(false);
+    expect(after.route.status === 'ok' && after.route.route.distanceM).toBe(640_000);
+    expect(after.forecast.status).toBe('loading');
+  });
+
+  it('drops the previous plan when the changed trip cannot be routed', async () => {
+    const { c, router } = setup();
+    router.loadResult.resolve(META);
+    c.start();
+    c.setInputs(inputs('n1', 'n2'));
+    await flush();
+    await flush();
+    router.routeResults.push({ ok: false, reason: 'no-route' });
+    c.setInputs(inputs('n1', 'n3'));
+    expect(c.getState().rerouting).toBe(true);
+    await flush();
+    await flush();
+    const s = c.getState();
+    expect(s.route).toEqual({ status: 'failed', reason: 'no-route' });
+    expect(s.plan).toBeNull();
+    expect(s.rerouting).toBe(false);
+  });
+
+  it('says «Интернэт холболтгүй байна.» once when the download fails for it', async () => {
+    vi.useFakeTimers();
+    try {
+      let online = true;
+      const { c, router, announced } = setup({ isOnline: () => online });
+      c.start();
+      c.setInputs(inputs('n1', 'n2'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(c.getState().route.status).toBe('waiting');
+      online = false;
+      c.setOnline(false);
+      router.loadResult.reject({ kind: 'network' });
+      await vi.advanceTimersByTimeAsync(2000);
+      const said = announced.join(' ');
+      expect(said.match(/Интернэт холболтгүй байна\./g)).toHaveLength(1);
+      expect(announced.at(-1)).toContain('өмнө нь татаагүй тул');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still says the connection dropped when nothing fails for it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { c, announced } = setup();
+      c.start();
+      await vi.advanceTimersByTimeAsync(0);
+      c.setOnline(false);
+      expect(announced).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(announced.at(-1)).toMatch(/^Интернэт холболтгүй байна\./);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('checks link points again once the country outline is known', async () => {

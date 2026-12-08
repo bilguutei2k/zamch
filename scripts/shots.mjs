@@ -58,6 +58,8 @@ const PLACES = {
   // Two quarters of Улаанбаатар, about 8 km apart across the city centre.
   khoroolol1: { name: '1-р хороолол', kind: 'district', fallback: { lat: 47.91444, lon: 106.84248 } },
   zaisan: { name: 'Зайсан', kind: 'district', fallback: { lat: 47.88302, lon: 106.91262 } },
+  // A lake whose nearest road is about 16 km away: the route ends short of it.
+  khovsgolLake: { name: 'Хөвсгөл нуур', kind: 'lake', fallback: { lat: 51.08105, lon: 100.47722 } },
 };
 
 const DEVICES = {
@@ -107,8 +109,8 @@ async function serverReachable() {
 
 /**
  * Every place in PLACES from the app's own places file. Aimag centres are
- * used by coordinates (as the original plans were); quarters of the city by
- * their id, the way a person picks them from the suggestions.
+ * used by coordinates (as the original plans were); other places by their
+ * id, the way a person picks them from the suggestions.
  */
 async function findPlaces(log) {
   let list = null;
@@ -127,7 +129,7 @@ async function findPlaces(log) {
       if (list) log(`${want.name} not found in data/places.json; using its known coordinates`);
       out[key] = want.fallback;
     } else {
-      out[key] = want.kind === 'district' ? { id: hit.id } : { lat: hit.lat, lon: hit.lon };
+      out[key] = want.kind === 'aimag' ? { lat: hit.lat, lon: hit.lon } : { id: hit.id };
     }
   }
   return out;
@@ -235,7 +237,7 @@ async function waitForShell(page, notes) {
  * not on the server.
  */
 async function startSlowGraphServer() {
-  const res = await fetch(new URL('data/graph.bin.gz', BASE)).catch(() => null);
+  const res = await fetch(new URL('data/graph2.bin.gz', BASE)).catch(() => null);
   if (!res?.ok) return null;
   const body = Buffer.from(await res.arrayBuffer());
   const server = createServer((req, out) => {
@@ -260,7 +262,7 @@ async function startSlowGraphServer() {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   return {
-    url: `http://127.0.0.1:${port}/graph.bin.gz`,
+    url: `http://127.0.0.1:${port}/graph2.bin.gz`,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }
@@ -373,6 +375,27 @@ function defineStates({ planHash, places, slowGraph }) {
       },
     },
     {
+      // Letters that match no place: the field says so, and offers no options.
+      name: 'search-no-match',
+      async run(ctx) {
+        const { page, notes } = ctx;
+        await page.goto(`${BASE}#/`);
+        await waitForShell(page, notes);
+        const from = fromField(page);
+        try {
+          await from.click({ timeout: 10_000 });
+          await sleep(300);
+          await from.pressSequentially('zzzz', { delay: 60 });
+          await sleep(800);
+        } catch (err) {
+          notes.push(`could not type into «Хаанаас»: ${err.message.split('\n')[0]}`);
+        }
+        const options = await page.getByRole('listbox').getByRole('option').count();
+        if (options > 0) notes.push(`«zzzz» shows ${options} options`);
+        await ctx.shoot();
+      },
+    },
+    {
       name: 'plan-ub-moron',
       async run(ctx) {
         await showPlan(ctx, planHash);
@@ -434,6 +457,32 @@ function defineStates({ planHash, places, slowGraph }) {
           await sleep(300);
           await shootAs(`plan-section-${String(i + 1).padStart(2, '0')}-${slug(text)}`, `section «${text}»`);
         }
+      },
+    },
+    {
+      // The nearest road ends about 16 km short of the lake: the summary, the
+      // end row and the map say so.
+      name: 'plan-snap',
+      async run(ctx) {
+        await showPlan(ctx, planOf(UB, places.khovsgolLake));
+      },
+    },
+    {
+      // Data saver on: no road graph download until both ends are chosen, and
+      // the detail map only on request. The browser's connection hint is
+      // set before the page loads (Chrome cannot emulate data saver itself).
+      name: 'low-data',
+      async run(ctx) {
+        const { page, notes } = ctx;
+        await page.addInitScript(() => {
+          const c = navigator.connection;
+          if (c) Object.defineProperty(c, 'saveData', { get: () => true });
+        });
+        await page.goto(BASE + planHash);
+        await waitForShell(page, notes);
+        await waitForPlan(page, notes);
+        await sleep(1500);
+        await ctx.shoot();
       },
     },
     {
@@ -520,14 +569,14 @@ function defineStates({ planHash, places, slowGraph }) {
       name: 'graph-loading',
       async run({ page, context, notes, shoot }) {
         if (!slowGraph) {
-          notes.push('data/graph.bin.gz is not on the server; cannot show its download');
+          notes.push('data/graph2.bin.gz is not on the server; cannot show its download');
           await page.goto(BASE + planHash);
           await waitForShell(page, notes);
           await sleep(2000);
           await shoot();
           return;
         }
-        await context.route('**/data/graph.bin.gz', (route) => route.continue({ url: slowGraph.url }));
+        await context.route('**/data/graph2.bin.gz', (route) => route.continue({ url: slowGraph.url }));
         await page.goto(BASE + planHash);
         await waitForShell(page, notes);
         const progress = page.locator('[role=progressbar], progress').first();
@@ -546,7 +595,7 @@ function defineStates({ planHash, places, slowGraph }) {
       name: 'graph-stalled',
       variants: 'viewport',
       async run({ page, context, notes, shootAs }) {
-        await context.route('**/data/graph.bin.gz', () => {
+        await context.route('**/data/graph2.bin.gz', () => {
           // Never answered; the context closing ends it.
         });
         const started = Date.now();
@@ -740,7 +789,7 @@ async function main() {
   const places = await findPlaces((m) => runLog.push(m));
   const planHash = planOf(UB, places.moron);
   const slowGraph = await startSlowGraphServer();
-  if (!slowGraph) runLog.push('data/graph.bin.gz not on the server: graph-loading will show no download');
+  if (!slowGraph) runLog.push('data/graph2.bin.gz not on the server: graph-loading will show no download');
 
   const only = args.only?.split(',').map((s) => s.trim()).filter(Boolean);
   const states = defineStates({ planHash, places, slowGraph }).filter((s) => !only || only.includes(s.name));

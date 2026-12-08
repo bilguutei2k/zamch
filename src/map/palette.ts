@@ -39,7 +39,17 @@ export interface MapPalette {
   /** Route */
   paper: string;
   ink: string;
+  /** Secondary ink: the outline of a fuel station, the connector to a place off the road. */
+  ink2: string;
+  /** Popover and fuel-station fill. */
+  surface: string;
   night: string;
+  /**
+   * Darkness on the map: a neutral band under the route's casing, wider than
+   * it. Never a hue (it must not read as cold), and light enough that the
+   * route's own solid / dashed / dotted line stays the strongest mark.
+   */
+  nightBand: string;
   cold: string;
   caution: string;
   severe: string;
@@ -73,7 +83,10 @@ export const PALETTES: Record<Theme, MapPalette> = {
     dot: '#4a5059',
     paper: '#f5f4f0',
     ink: '#15171a',
+    ink2: '#4a5059',
+    surface: '#ffffff',
     night: '#34363c',
+    nightBand: '#b9bbc1',
     cold: '#0a5fb4',
     caution: '#8a4b00',
     severe: '#a61b1b',
@@ -105,7 +118,10 @@ export const PALETTES: Record<Theme, MapPalette> = {
     dot: '#b4b8bf',
     paper: '#111316',
     ink: '#ecedee',
+    ink2: '#b4b8bf',
+    surface: '#1a1d21',
     night: '#c9ccd3',
+    nightBand: '#454a53',
     cold: '#7db8f5',
     caution: '#f2b85c',
     severe: '#ff8a7a',

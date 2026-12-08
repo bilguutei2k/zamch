@@ -87,10 +87,11 @@
 .ov__aimags,
 .ov__road,
 .ov__border,
-.ov__border-halo,
 .ov__casing,
 .ov__dark,
-.ov__route {
+.ov__route,
+.ov__focus-band,
+.ov__focus circle {
   fill: none;
   stroke-linejoin: round;
 }
@@ -114,14 +115,10 @@
   stroke-width: 0.8;
 }
 
-.ov__border-halo {
-  stroke: var(--m-border-country-halo);
-  stroke-width: 3.5;
-}
-
+/* One crisp line, no halo: on dark land a halo reads as a glow. */
 .ov__border {
   stroke: var(--m-border-country);
-  stroke-width: 1.1;
+  stroke-width: 1.25;
 }
 
 .ov__casing {
@@ -130,11 +127,32 @@
   stroke-linecap: round;
 }
 
-/* Darkness: ticks across the route (the same pattern as the detail map and the legend). */
+/*
+ * Darkness: a continuous neutral band under the casing, 3 px wider than it on
+ * each side (as on the detail map and in the legend), so the surface code on
+ * the line stays readable at night. Never ticks, never a hue.
+ */
 .ov__dark {
-  stroke: var(--m-night);
-  stroke-width: 11;
-  stroke-dasharray: 2.4 3.4;
+  stroke: var(--m-night-band);
+  stroke-width: 13;
+  stroke-linecap: butt;
+}
+
+/* Desktop: the stretch or point the results column points at, as on the detail map. */
+.ov__focus-band {
+  stroke: var(--m-ink);
+  stroke-width: 17;
+  stroke-linecap: round;
+}
+
+.ov__focus-halo {
+  stroke: var(--m-paper);
+  stroke-width: 5;
+}
+
+.ov__focus-ring {
+  stroke: var(--m-ink);
+  stroke-width: 2.5;
 }
 
 .ov__route {
@@ -165,11 +183,6 @@
 
 .ov__route--severe {
   stroke: var(--m-severe);
-}
-
-.ov__leader {
-  stroke: var(--m-dot);
-  stroke-width: 0.8;
 }
 
 .ov__dot {
@@ -205,24 +218,51 @@
 /* Legend, note, attribution                                           */
 /* ------------------------------------------------------------------ */
 
+/* The strip under the map: the legend, then the credits; it wraps, and never covers the map. */
+.map__foot {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 var(--s3);
+  padding: 0 var(--s1) 0 var(--s2);
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  font: 400 var(--t-xs) var(--font);
+  line-height: 2; /* 24 px rows at 12 px, growing with enlarged text */
+  color: var(--ink-2);
+}
+
 .map-key {
-  position: absolute;
-  top: var(--s2);
-  left: var(--s2);
-  z-index: 2;
-  /* Clear of the zoom buttons on the right. */
-  max-width: calc(100% - 16px - 64px);
   display: flex;
   flex-wrap: wrap;
   gap: 0 var(--s3);
   margin: 0;
-  padding: 2px var(--s2);
+  padding: 0;
   list-style: none;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--paper);
-  font: 400 var(--t-xs) var(--font);
-  color: var(--ink-2);
+}
+
+/*
+ * With a legend, the credits sit at the right end of its last row: the list
+ * ends in a blank as wide as the credits (measured into --attr-w by
+ * MapView), which wraps to a row of its own only when the row is full.
+ */
+.map__foot--keyed .map-key {
+  flex: 1 1 100%;
+}
+
+.map__foot--keyed .map-key::after {
+  content: '';
+  flex: 0 0 var(--attr-w, 18rem);
+  height: 2em;
+  margin-left: auto;
+}
+
+.map__foot--keyed .map__attr {
+  position: absolute;
+  right: var(--s1);
+  bottom: 0;
 }
 
 .map-key li {
@@ -236,12 +276,36 @@
   flex: none;
 }
 
+.map__attr {
+  margin: 0 0 0 auto;
+  text-align: right;
+}
+
+/* Each link a 24 px tall target (WCAG 2.5.8). */
+.map__attr a {
+  display: inline-block;
+  min-height: 24px;
+  padding: 0 2px;
+  color: var(--ink-2);
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.map__attr a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* Why the detail map is not shown, or the offer to fetch it: bottom left, over the overview. */
 .map__note {
   position: absolute;
   left: var(--s2);
   bottom: var(--s2);
   z-index: 2;
   max-width: calc(100% - 16px);
+}
+
+.map__note p {
   margin: 0;
   padding: var(--s1) var(--s2);
   border: 1px solid var(--line);
@@ -251,32 +315,53 @@
   color: var(--ink-2);
 }
 
-.map__attr {
-  flex: none;
+/* «Дэлгэрэнгүй газрын зураг харах» and «Замыг бүтнээр нь харах»: plain text buttons on the map. */
+.map__more,
+.map__refit {
+  min-height: 36px;
   margin: 0;
-  padding: 0 var(--s1);
-  text-align: right;
-  border-top: 1px solid var(--line);
+  padding: 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 var(--t-s) var(--font);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--fast);
+}
+
+.map__refit {
+  position: absolute;
+  right: var(--s2);
+  bottom: var(--s2);
+  z-index: 2;
+  max-width: calc(100% - 16px);
+}
+
+.map__more:hover,
+.map__refit:hover {
   background: var(--paper);
-  font: 400 var(--t-xs) var(--font);
-  line-height: 2; /* 24 px at 12 px, grows with enlarged text */
-  color: var(--ink-2);
 }
 
-/* Each link a 24 px tall target (WCAG 2.5.8). */
-.map__attr a {
-  display: inline-block;
-  min-height: 24px;
-  padding: 0 var(--s1);
-  line-height: 2; /* 24 px at 12 px, grows with enlarged text */
-  color: var(--ink-2);
-  text-underline-offset: 2px;
-  white-space: nowrap;
-}
-
-.map__attr a:focus-visible {
+.map__more:focus-visible,
+.map__refit:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: -2px;
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .map__more,
+  .map__refit {
+    min-height: var(--hit);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map__more,
+  .map__refit {
+    transition: none;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -330,12 +415,6 @@
 .map .maplibregl-ctrl.maplibregl-ctrl-group button:not(:disabled):hover,
 .map .maplibregl-ctrl.maplibregl-ctrl-group button:not(:disabled):active {
   background-color: var(--paper);
-}
-
-.map .map__refit button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .map .maplibregl-ctrl-top-right .maplibregl-ctrl {

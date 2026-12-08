@@ -2,14 +2,22 @@ import { RoutingError } from './errors';
 import type { UrbanArea } from './speeds';
 
 /**
- * Decoder for graph.bin format v1 (see docs/ARCHITECTURE.md). The typed arrays
- * are zero-copy views into the buffer on little-endian platforms (all real
- * ones); a byte-swapping copy is made otherwise.
+ * Decoder for graph.bin format v2 (see docs/ARCHITECTURE.md). The file stores
+ * the arrays compactly (differences, whole metres, byte-shuffled planes); the
+ * decoder rebuilds the plain arrays of `Graph`, reading bytes one at a time,
+ * so it is independent of the host's byte order.
  */
 
 export const GRAPH_MAGIC = 'ZMCH';
-export const GRAPH_VERSION = 1;
+export const GRAPH_VERSION = 2;
+/**
+ * The graph's file next to meta.json. The name carries the format version, so
+ * a file of another version (an old cached copy) can never reach this decoder.
+ */
+export const GRAPH_FILE = 'graph2.bin.gz';
 export const GRAPH_HEADER_BYTES = 64;
+/** edgeLen value that sends the reader to the overflow table. */
+export const LEN_ESCAPE = 0xffff;
 /** Highest RoadClassId defined in contracts.ts. */
 const MAX_ROAD_CLASS = 10;
 
@@ -41,7 +49,7 @@ export interface Graph {
   nodeLon: Int32Array;
   edgeA: Uint32Array;
   edgeB: Uint32Array;
-  /** Metres along the full-resolution OSM geometry. */
+  /** Metres along the full-resolution OSM geometry (whole metres). */
   edgeLen: Float32Array;
   /** 0 = unnamed, else index into `names`. */
   edgeName: Uint32Array;
@@ -56,7 +64,38 @@ export interface Graph {
   names: string[];
 }
 
-const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+/** Header fields of a v2 file. */
+export interface GraphHeader {
+  version: number;
+  nodes: number;
+  edges: number;
+  shapes: number;
+  names: number;
+  blobBytes: number;
+  coordScale: number;
+  mainComponentNodes: number;
+  /** Entries in the edgeLen overflow table. */
+  lenOverflow: number;
+}
+
+/** Sections of a v2 file in order; `width` is the value size in bytes (planes when shuffled). */
+export const GRAPH_SECTIONS = [
+  'nodeLat',
+  'nodeLon',
+  'edgeA',
+  'edgeB',
+  'edgeLen',
+  'edgeLenOverflow',
+  'edgeName',
+  'edgeShapeCount',
+  'shapeDLat',
+  'shapeDLon',
+  'edgeClass',
+  'edgeFlags',
+  'nameLength',
+  'names',
+] as const;
+export type GraphSection = (typeof GRAPH_SECTIONS)[number];
 
 function corrupt(message: string): RoutingError {
   return new RoutingError('corrupt', `graph.bin: ${message}`);
@@ -66,13 +105,8 @@ function align4(n: number): number {
   return (n + 3) & ~3;
 }
 
-type TypedCtor<T> = {
-  new (buffer: ArrayBuffer, byteOffset: number, length: number): T;
-  new (length: number): T;
-  readonly BYTES_PER_ELEMENT: number;
-};
-
-export function decodeGraph(buf: ArrayBuffer): Graph {
+/** Reads and checks the header (magic, version). */
+export function readGraphHeader(buf: ArrayBuffer): GraphHeader {
   if (buf.byteLength < GRAPH_HEADER_BYTES) throw corrupt(`too short (${buf.byteLength} bytes)`);
   const dv = new DataView(buf);
   const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
@@ -81,77 +115,160 @@ export function decodeGraph(buf: ArrayBuffer): Graph {
   if (version !== GRAPH_VERSION) {
     throw new RoutingError('unsupported', `graph.bin: format version ${version}, expected ${GRAPH_VERSION}`);
   }
-  const N = dv.getUint32(8, true);
-  const E = dv.getUint32(12, true);
-  const G = dv.getUint32(16, true);
-  const K = dv.getUint32(20, true);
-  const blobLen = dv.getUint32(24, true);
-  const coordScale = dv.getUint32(28, true);
-  const mainComponentNodes = dv.getUint32(32, true);
+  return {
+    version,
+    nodes: dv.getUint32(8, true),
+    edges: dv.getUint32(12, true),
+    shapes: dv.getUint32(16, true),
+    names: dv.getUint32(20, true),
+    blobBytes: dv.getUint32(24, true),
+    coordScale: dv.getUint32(28, true),
+    mainComponentNodes: dv.getUint32(32, true),
+    lenOverflow: dv.getUint32(36, true),
+  };
+}
+
+/** Byte offset of every section and the end of the data (before trailing padding). */
+export function graphLayout(h: GraphHeader): { offsets: Record<GraphSection, number>; end: number } {
+  const { nodes: N, edges: E, shapes: G, names: K } = h;
+  const sizes: Record<GraphSection, number> = {
+    nodeLat: 4 * N,
+    nodeLon: 4 * N,
+    edgeA: 4 * E,
+    edgeB: 4 * E,
+    edgeLen: 2 * E,
+    edgeLenOverflow: 4 * h.lenOverflow,
+    edgeName: 2 * E,
+    edgeShapeCount: 4 * E,
+    shapeDLat: 2 * G,
+    shapeDLon: 2 * G,
+    edgeClass: E,
+    edgeFlags: E,
+    nameLength: 4 * K,
+    names: h.blobBytes,
+  };
+  const offsets = {} as Record<GraphSection, number>;
+  let off = GRAPH_HEADER_BYTES;
+  let end = off;
+  for (const s of GRAPH_SECTIONS) {
+    off = align4(off);
+    offsets[s] = off;
+    off += sizes[s];
+    end = off;
+  }
+  return { offsets, end };
+}
+
+/** Value i of a section of 4-byte values stored as 4 byte planes of n bytes. */
+function u32At(b: Uint8Array, off: number, n: number, i: number): number {
+  return (b[off + i] | (b[off + n + i] << 8) | (b[off + 2 * n + i] << 16) | (b[off + 3 * n + i] << 24)) >>> 0;
+}
+
+export function decodeGraph(buf: ArrayBuffer): Graph {
+  const h = readGraphHeader(buf);
+  const { nodes: N, edges: E, shapes: G, names: K, blobBytes, coordScale, lenOverflow: L } = h;
   if (coordScale === 0) throw corrupt('coordScale is 0');
   if (E > 0x7fffffff) throw corrupt('too many edges');
-
-  // Section layout; every section starts at a 4-byte-aligned offset.
-  let off = GRAPH_HEADER_BYTES;
-  const sections: number[] = [];
-  const sizes = [N * 4, N * 4, E * 4, E * 4, E * 4, E * 4, (E + 1) * 4, G * 2, G * 2, E, E, (K + 1) * 4, blobLen];
-  for (const size of sizes) {
-    sections.push(off);
-    off = align4(off + size);
-  }
-  const end = sections[sections.length - 1] + blobLen;
+  const { offsets: o, end } = graphLayout(h);
   if (buf.byteLength < end) throw corrupt(`truncated: ${buf.byteLength} bytes, header says ${end}`);
   if (buf.byteLength > align4(end)) throw corrupt(`${buf.byteLength - end} unexpected trailing bytes`);
+  const b = new Uint8Array(buf);
 
-  const view = <T extends ArrayLike<number>>(ctor: TypedCtor<T>, offset: number, count: number): T => {
-    if (LITTLE_ENDIAN || ctor.BYTES_PER_ELEMENT === 1) return new ctor(buf, offset, count);
-    return swapCopy(dv, ctor, offset, count);
-  };
-
-  const nodeLat = view(Int32Array, sections[0], N);
-  const nodeLon = view(Int32Array, sections[1], N);
-  const edgeA = view(Uint32Array, sections[2], E);
-  const edgeB = view(Uint32Array, sections[3], E);
-  const edgeLen = view(Float32Array, sections[4], E);
-  const edgeName = view(Uint32Array, sections[5], E);
-  const edgeGeom = view(Uint32Array, sections[6], E + 1);
-  const shapeDLat = view(Int16Array, sections[7], G);
-  const shapeDLon = view(Int16Array, sections[8], G);
-  const edgeClass = view(Uint8Array, sections[9], E);
-  const edgeFlags = view(Uint8Array, sections[10], E);
-  const nameOffsets = view(Uint32Array, sections[11], K + 1);
-  const blob = new Uint8Array(buf, sections[12], blobLen);
-
-  // Structural validation: O(E + K), cheap next to the download.
-  if (edgeGeom[0] !== 0 || edgeGeom[E] !== G) throw corrupt('edgeGeom does not span the shape arrays');
-  for (let e = 0; e < E; e++) {
-    if (edgeA[e] >= N || edgeB[e] >= N) throw corrupt(`edge ${e} references a missing node`);
-    if (edgeGeom[e + 1] < edgeGeom[e]) throw corrupt(`edgeGeom not monotone at edge ${e}`);
-    const len = edgeLen[e];
-    if (!(len >= 0) || !Number.isFinite(len)) throw corrupt(`edge ${e} has length ${len}`);
-    if (edgeName[e] > K) throw corrupt(`edge ${e} has name index ${edgeName[e]} of ${K}`);
-    if (edgeClass[e] > MAX_ROAD_CLASS) throw corrupt(`edge ${e} has road class ${edgeClass[e]}`);
+  // Nodes: zigzag differences from the previous node (the first from 0), 4 planes.
+  const nodeLat = new Int32Array(N);
+  const nodeLon = new Int32Array(N);
+  for (const [out, off] of [
+    [nodeLat, o.nodeLat],
+    [nodeLon, o.nodeLon],
+  ] as const) {
+    const p1 = off + N;
+    const p2 = off + 2 * N;
+    const p3 = off + 3 * N;
+    let acc = 0;
+    for (let i = 0; i < N; i++) {
+      const z = b[off + i] | (b[p1 + i] << 8) | (b[p2 + i] << 16) | (b[p3 + i] << 24);
+      acc = (acc + ((z >>> 1) ^ -(z & 1))) | 0;
+      out[i] = acc;
+    }
   }
-  if (nameOffsets[0] !== 0 || nameOffsets[K] !== blobLen) throw corrupt('name offsets do not span the blob');
+
+  // Edges: A as the difference from the previous edge's A, B as B − A, both mod 2^32.
+  const edgeA = new Uint32Array(E);
+  const edgeB = new Uint32Array(E);
+  const edgeLen = new Float32Array(E);
+  const edgeName = new Uint32Array(E);
+  const edgeGeom = new Uint32Array(E + 1);
+  const edgeClass = b.slice(o.edgeClass, o.edgeClass + E);
+  const edgeFlags = b.slice(o.edgeFlags, o.edgeFlags + E);
+  {
+    const a0 = o.edgeA;
+    const b0 = o.edgeB;
+    const l0 = o.edgeLen;
+    const l1 = l0 + E;
+    const n0 = o.edgeName;
+    let a = 0;
+    let geom = 0;
+    let escapes = 0;
+    for (let e = 0; e < E; e++) {
+      a = (a + u32At(b, a0, E, e)) >>> 0;
+      const bb = (a + u32At(b, b0, E, e)) >>> 0;
+      if (a >= N || bb >= N) throw corrupt(`edge ${e} references a missing node`);
+      edgeA[e] = a;
+      edgeB[e] = bb;
+      const len = b[l0 + e] | (b[l1 + e] << 8);
+      if (len === LEN_ESCAPE) {
+        if (escapes >= L) throw corrupt(`more long edges than the ${L} in the overflow table`);
+        edgeLen[e] = u32At(b, o.edgeLenOverflow, L, escapes++);
+      } else edgeLen[e] = len;
+      const name = b[n0 + 2 * e] | (b[n0 + 2 * e + 1] << 8);
+      if (name > K) throw corrupt(`edge ${e} has name index ${name} of ${K}`);
+      edgeName[e] = name;
+      if (edgeClass[e] > MAX_ROAD_CLASS) throw corrupt(`edge ${e} has road class ${edgeClass[e]}`);
+      geom += u32At(b, o.edgeShapeCount, E, e);
+      if (geom > G) throw corrupt(`shape counts pass ${G} at edge ${e}`);
+      edgeGeom[e + 1] = geom;
+    }
+    if (geom !== G) throw corrupt(`shape counts add up to ${geom}, header says ${G}`);
+    if (escapes !== L) throw corrupt(`${escapes} long edges, overflow table has ${L}`);
+  }
+
+  // Shapes: zigzag i16 differences, 2 planes each.
+  const shapeDLat = new Int16Array(G);
+  const shapeDLon = new Int16Array(G);
+  for (const [out, off] of [
+    [shapeDLat, o.shapeDLat],
+    [shapeDLon, o.shapeDLon],
+  ] as const) {
+    const p1 = off + G;
+    for (let i = 0; i < G; i++) {
+      const z = b[off + i] | (b[p1 + i] << 8);
+      out[i] = (z >>> 1) ^ -(z & 1);
+    }
+  }
+
+  // Names: byte lengths, then the UTF-8 blob.
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const names: string[] = [''];
+  let at = o.names;
+  const blobEnd = o.names + blobBytes;
   for (let i = 0; i < K; i++) {
-    const a = nameOffsets[i];
-    const b = nameOffsets[i + 1];
-    if (b < a) throw corrupt(`name offsets not monotone at ${i}`);
+    const len = u32At(b, o.nameLength, K, i);
+    if (len === 0 || at + len > blobEnd) throw corrupt(`name ${i} does not fit the blob`);
     try {
-      names.push(decoder.decode(blob.subarray(a, b)));
+      names.push(decoder.decode(b.subarray(at, at + len)));
     } catch (cause) {
       throw new RoutingError('corrupt', `graph.bin: name ${i} is not valid UTF-8`, { cause });
     }
+    at += len;
   }
+  if (at !== blobEnd) throw corrupt('name lengths do not span the blob');
 
   return {
     nodeCount: N,
     edgeCount: E,
     shapeCount: G,
     coordScale,
-    mainComponentNodes,
+    mainComponentNodes: h.mainComponentNodes,
     nodeLat,
     nodeLon,
     edgeA,
@@ -165,20 +282,4 @@ export function decodeGraph(buf: ArrayBuffer): Graph {
     edgeFlags,
     names,
   };
-}
-
-/** Big-endian hosts only: copy a little-endian section into native order. */
-function swapCopy<T extends ArrayLike<number>>(dv: DataView, ctor: TypedCtor<T>, offset: number, count: number): T {
-  const out = new ctor(count) as unknown as { [i: number]: number };
-  const size = ctor.BYTES_PER_ELEMENT;
-  const read =
-    (ctor as unknown) === Int32Array
-      ? (o: number) => dv.getInt32(o, true)
-      : (ctor as unknown) === Uint32Array
-        ? (o: number) => dv.getUint32(o, true)
-        : (ctor as unknown) === Float32Array
-          ? (o: number) => dv.getFloat32(o, true)
-          : (o: number) => dv.getInt16(o, true);
-  for (let i = 0; i < count; i++) out[i] = read(offset + i * size);
-  return out as unknown as T;
 }

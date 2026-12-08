@@ -1,7 +1,7 @@
 import type { DataMeta, FuelFile, FuelStation, Place, PlacesFile } from '../contracts';
 import { RoutingEngine } from './engine';
 import { RoutingError } from './errors';
-import { decodeGraph } from './format';
+import { decodeGraph, GRAPH_FILE } from './format';
 import { type FetchOptions, fetchBytes, fetchJson, gunzip } from './load';
 import type { RoutingLoadProgress, WorkerRequest, WorkerResponse } from './protocol';
 
@@ -39,7 +39,7 @@ function checkFuel(v: unknown): FuelStation[] {
 }
 
 /**
- * Downloads meta.json, graph.bin.gz, places.json and fuel.json in parallel and
+ * Downloads meta.json, the graph (GRAPH_FILE), places.json and fuel.json in parallel and
  * builds the engine. Progress counts the graph download (the only large
  * file); when the server sends no Content-Length, the size recorded in
  * meta.json is used as the total. The phase turns 'stalled' while any of the
@@ -75,7 +75,7 @@ export async function loadRoutingData(
     if (typeof bytes === 'number' && bytes > 0) metaBytes = bytes;
     return meta;
   });
-  const graphP = fetchBytes(baseUrl + 'graph.bin.gz', {
+  const graphP = fetchBytes(baseUrl + GRAPH_FILE, {
     ...common(),
     onProgress: (l, len) => {
       loaded = l;

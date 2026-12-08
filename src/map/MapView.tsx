@@ -9,16 +9,26 @@
  *   drawn; if its WebGL context is lost, the overview comes back.
  *
  * The panel's space is reserved by CSS from the first paint, so nothing moves
- * when either map arrives.
+ * when either map arrives. The legend and the credits sit in a strip under
+ * the picture, never over it; the only control over the detail map is
+ * «Замыг бүтнээр нь харах», once the view has left the whole route (and the
+ * zoom buttons where there is a mouse).
+ *
+ * With the browser's data saver on or on 2G, the detail map (about
+ * MAP_DOWNLOAD_BYTES of code, plus its tiles) is not fetched on its own: the
+ * overview carries the route, with a button to fetch the detail map.
  */
 
 import type { RefObject } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { OutlineFile, Place } from '../contracts';
+import { LINKED_QUERY, revealStop, useRouteFocus } from '../app/focus';
 import { getRouter } from '../app/services';
 import type { Theme } from '../app/theme';
 import { HAZARD_ORDER } from '../forecast';
-import type { EngineStatus, MapEngine } from './engine';
+import { formatMB } from '../lib/format';
+import { isLowData, type ConnectionHint } from '../pwa/config';
+import type { EngineStatus, MapEngine, ViewState } from './engine';
 import { legendFacts } from './data';
 import type { Box } from './labels';
 import { Legend } from './Legend';
@@ -48,8 +58,48 @@ type Detail = 'off' | 'loading' | 'ready' | 'lost' | 'failed' | 'no-webgl';
 /** Hazard kinds in the trip strip's order (darkness first). */
 const KIND_ORDER = ['dark' as const, ...HAZARD_ORDER.filter((k) => k !== 'dark')];
 
-/** Fuel stations are drawn from this zoom of the detail map (style.ts, trip-fuel). */
-const FUEL_MINZOOM = 8;
+/**
+ * What the detail map's code costs to fetch, in bytes as transferred
+ * (gzip): the engine chunk 302 KB, MapLibre's worker 151 KB and the
+ * engine's stylesheet 10 KB. Measured on the production build of
+ * 2026-12-08 (vite build; gzip -9 of assets/engine-*.js,
+ * maplibre-gl-worker-*.mjs, engine-*.css). Tiles come on top.
+ */
+export const MAP_DOWNLOAD_BYTES = 463_000;
+
+/** The button that brings the whole route back into view once the view has left it. */
+export const REFIT_LABEL = 'Замыг бүтнээр нь харах';
+
+function lowData(): boolean {
+  try {
+    return isLowData((navigator as Navigator & { connection?: ConnectionHint }).connection);
+  } catch {
+    return false;
+  }
+}
+
+function useMedia(query: string): boolean {
+  const [on, setOn] = useState(() => {
+    try {
+      return matchMedia(query).matches;
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    let mq: MediaQueryList;
+    try {
+      mq = matchMedia(query);
+    } catch {
+      return;
+    }
+    const update = () => setOn(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, [query]);
+  return on;
+}
 
 export function hasWebGL2(): boolean {
   try {
@@ -122,6 +172,27 @@ function useOverlayBox<T extends HTMLElement>(dep: unknown): [RefObject<T | null
   return [ref, box];
 }
 
+/**
+ * The credits' width as a CSS length, for the room the legend keeps for them
+ * at the end of its last row (map.css, .map-key::after), so the credits share
+ * that row whenever it has space instead of always taking one of their own.
+ */
+function useWidthVar<T extends HTMLElement>(dep: unknown): [RefObject<T | null>, string | undefined] {
+  const ref = useRef<T>(null);
+  const [w, setW] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => setW(Math.ceil(el.getBoundingClientRect().width));
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [dep]);
+  return [ref, w === null ? undefined : `${w}px`];
+}
+
 function useFontsReady(): boolean {
   const [ready, setReady] = useState(() => typeof document === 'undefined' || document.fonts?.status === 'loaded');
   useEffect(() => {
@@ -154,12 +225,18 @@ export function MapView({ theme, places, trip, cooperative, from = null, to = nu
   const canvas = useRef<HTMLDivElement>(null);
   const engine = useRef<MapEngine | null>(null);
   const [detail, setDetail] = useState<Detail>('off');
-  const [zoom, setZoom] = useState(0);
+  const [view, setView] = useState<ViewState>({ zoom: 0, whole: true });
   const [outline, setOutline] = useState<OutlineFile | null>(null);
   const [outlineFailed, setOutlineFailed] = useState(false);
+  // Data saver or 2G: the detail map waits to be asked for.
+  const [asked, setAsked] = useState(() => !lowData());
+  const linked = useMedia(LINKED_QUERY);
+  const linkedRef = useRef(linked);
+  linkedRef.current = linked;
+  const focus = useRouteFocus();
   const fontsReady = useFontsReady();
-  const latest = useRef({ theme, places, trip, outline });
-  latest.current = { theme, places, trip, outline };
+  const latest = useRef({ theme, places, trip, outline, from, to });
+  latest.current = { theme, places, trip, outline, from, to };
 
   // The outline: once, again after a failure when the connection returns.
   useEffect(() => {
@@ -196,7 +273,7 @@ export function MapView({ theme, places, trip, cooperative, from = null, to = nu
     },
     [],
   );
-  const wantDetail = !!trip && online && detail === 'off';
+  const wantDetail = !!trip && online && asked && detail === 'off';
   useEffect(() => {
     if (!wantDetail) return;
     if (!hasWebGL2()) {
@@ -207,16 +284,20 @@ export function MapView({ theme, places, trip, cooperative, from = null, to = nu
     import('./engine')
       .then(({ createMapEngine }) => {
         if (!mounted.current || !canvas.current) return;
-        const { theme: t, places: p, trip: tr, outline: o } = latest.current;
+        const { theme: t, places: p, trip: tr, outline: o, from: f, to: d } = latest.current;
         const e = createMapEngine(canvas.current, {
           theme: t,
           cooperative,
           roads: (bbox, classes) => getRouter().roads(bbox, classes),
           onStatus: (s: EngineStatus) => setDetail(s === 'ready' ? 'ready' : 'lost'),
-          onZoom: setZoom,
+          onView: setView,
+          onStop: (distM) => {
+            if (linkedRef.current) revealStop(distM);
+          },
         });
         e.setOutline(o);
         e.setPlaces(p);
+        e.setEnds(f, d);
         e.setTrip(tr);
         engine.current = e;
       })
@@ -245,29 +326,30 @@ export function MapView({ theme, places, trip, cooperative, from = null, to = nu
   useEffect(() => engine.current?.setPlaces(places), [places, detail]);
   useEffect(() => engine.current?.setOutline(outline), [outline, detail]);
   useEffect(() => engine.current?.setVisible(showDetail), [showDetail]);
+  useEffect(() => engine.current?.setEnds(from, to), [from, to, detail]);
   useEffect(() => engine.current?.setTrip(trip), [trip, detail]);
+  useEffect(() => engine.current?.setFocus(linked && showDetail ? focus : null), [focus, linked, showDetail]);
 
   const vars = useMemo(() => paletteVars(theme), [theme]);
   const overview = !showDetail && !!outline && size.w > 0 && size.h > 0;
   const facts = useMemo(() => (trip ? legendFacts(trip.route, trip.spans, KIND_ORDER) : null), [trip]);
   const legendShown = !!facts && (showDetail || overview);
+  const offer = !!trip && online && !asked && detail === 'off';
   const note = trip && !showDetail ? (!online && detail === 'off' ? NOTE.offline : NOTE[detail]) : undefined;
   const noteShown = note && (overview || outlineFailed) ? note : null;
-  const [legendRef, legendBox] = useOverlayBox<HTMLUListElement>(legendShown);
-  const [noteRef, noteBox] = useOverlayBox<HTMLParagraphElement>(noteShown);
+  const [noteRef, noteBox] = useOverlayBox<HTMLDivElement>(noteShown ?? offer);
 
-  const insetTop = legendBox ? Math.ceil(legendBox.y1) : 0;
   const insetBottom = noteBox ? size.h - noteBox.y0 : 0;
-  useEffect(() => {
-    engine.current?.setInsets({
-      top: insetTop,
-      right: 0,
-      bottom: insetBottom,
-      left: 0,
-    });
-  }, [insetTop, insetBottom, detail]);
 
-  const obstacles = useMemo(() => [legendBox, noteBox].filter((b): b is Box => !!b), [legendBox, noteBox]);
+  const obstacles = useMemo(() => (noteBox ? [noteBox] : []), [noteBox]);
+  const [attrRef, attrWidth] = useWidthVar<HTMLParagraphElement>(showDetail);
+  const refitShown = showDetail && !view.whole;
+
+  const refit = () => {
+    engine.current?.fitTrip();
+    // The button goes once the route is back in view; focus stays on the map, not on nothing.
+    canvas.current?.querySelector<HTMLElement>('.maplibregl-canvas')?.focus();
+  };
 
   return (
     <div class="map" style={vars} data-detail={detail}>
@@ -284,7 +366,7 @@ export function MapView({ theme, places, trip, cooperative, from = null, to = nu
               width={size.w}
               height={size.h}
               obstacles={obstacles}
-              insetTop={insetTop}
+              insetTop={0}
               insetBottom={insetBottom}
               fontsReady={fontsReady}
             />
@@ -295,38 +377,48 @@ export function MapView({ theme, places, trip, cooperative, from = null, to = nu
             {online ? 'Газрын зургийг татаж чадсангүй.' : 'Газрын зургийг интернэтгүй үед харуулах боломжгүй.'}
           </p>
         )}
-        {legendShown && (
-          <Legend
-            facts={facts!}
-            fuel={showDetail && trip!.fuel.length > 0 && zoom >= FUEL_MINZOOM}
-            legendRef={legendRef}
-          />
+        {(noteShown || offer) && (
+          <div class="map__note" ref={noteRef}>
+            {noteShown ? (
+              <p>{noteShown}</p>
+            ) : (
+              <button type="button" class="map__more" onClick={() => setAsked(true)}>
+                Дэлгэрэнгүй газрын зураг харах ({formatMB(MAP_DOWNLOAD_BYTES)})
+              </button>
+            )}
+          </div>
         )}
-        {noteShown && (
-          <p class="map__note" ref={noteRef}>
-            {noteShown}
-          </p>
+        {refitShown && (
+          <button type="button" class="map__refit" onClick={refit}>
+            {REFIT_LABEL}
+          </button>
         )}
       </div>
-      <p class="map__attr">
-        ©{' '}
-        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">
-          OpenStreetMap
-        </a>
-        {showDetail && (
-          <>
-            {' '}
-            ·{' '}
-            <a href="https://openfreemap.org" target="_blank" rel="noopener">
-              OpenFreeMap
-            </a>{' '}
-            ·{' '}
-            <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">
-              OpenMapTiles
-            </a>
-          </>
-        )}
-      </p>
+      <div
+        class={legendShown ? 'map__foot map__foot--keyed' : 'map__foot'}
+        style={attrWidth ? { '--attr-w': attrWidth } : undefined}
+      >
+        {legendShown && <Legend facts={facts!} fuel={showDetail && trip!.fuel.length > 0} />}
+        <p class="map__attr" ref={attrRef}>
+          ©{' '}
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">
+            OpenStreetMap
+          </a>
+          {showDetail && (
+            <>
+              {' '}
+              ·{' '}
+              <a href="https://openfreemap.org" target="_blank" rel="noopener">
+                OpenFreeMap
+              </a>{' '}
+              ·{' '}
+              <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">
+                OpenMapTiles
+              </a>
+            </>
+          )}
+        </p>
+      </div>
     </div>
   );
 }

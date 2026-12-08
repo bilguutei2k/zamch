@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DepartureOption } from '../contracts';
-import { fromLocal } from '../lib/time';
+import { fromLocal, localParts } from '../lib/time';
 import { FIXTURE_HORIZON, FIXTURE_T0, makeRoute, syntheticForecast, ubMoron } from './__fixtures__/route';
 import fixture from './__fixtures__/open-meteo-ub-moron.json';
 import {
@@ -8,8 +8,11 @@ import {
   DEPARTURE_SCORE,
   LONG_TRIP_S,
   bestDepartures,
+  departureKey,
+  departureLevel,
+  isLongTrip,
+  isNightStart,
   rankDepartures,
-  scoreOf,
 } from './departures';
 import type { TripTotals } from './evaluate';
 import { parseForecast } from './openMeteo';
@@ -97,11 +100,26 @@ describe('rankDepartures', () => {
     expect(covered.length).toBeGreaterThan(10);
     // Darkness still differs between departures and is still reported…
     expect(new Set(covered.map((o) => Math.round(o.darkS / 600))).size).toBeGreaterThan(1);
-    // …but with calm weather only the night-departure penalty separates them.
-    for (const o of covered) expect([0, DEPARTURE_SCORE.nightDeparture]).toContain(o.score);
+    // …but with calm weather only the night start separates them: two scores, two levels.
+    for (const o of covered) {
+      expect(o.level).toBe(isNightStart(o.departure) ? 1 : 0);
+      expect(o.score).toBe(isNightStart(o.departure) ? 1 : 0);
+    }
     // A short trip on the same forecast is still ranked by darkness.
     const fast = rankDepartures({ route, forecast: syntheticForecast(points, FIXTURE_T0, 96), from: FIXTURE_T0, to: FIXTURE_T0 + 30 * HOUR, speedFactor: 1 });
-    expect(fast.some((o) => o.covered && o.score > 0 && o.score !== DEPARTURE_SCORE.nightDeparture)).toBe(true);
+    expect(new Set(fast.filter((o) => o.covered && !isNightStart(o.departure)).map((o) => o.score)).size).toBeGreaterThan(2);
+  });
+
+  it('rates every option absolutely, from the same numbers it reports', () => {
+    for (const o of options) {
+      const other = Object.values(o.hazardS).reduce((a, s) => a + s, 0);
+      const expected =
+        o.severeS > 0 ? 2 : other > 0 || isNightStart(o.departure) || o.darkS > (o.arrival - o.departure) / 2 ? 1 : 0;
+      expect(o.level).toBe(expected);
+    }
+    // The recorded forecast has −30° and fog: some hours are rated 1, and the best is not rated 2.
+    expect(options.some((o) => o.level === 1)).toBe(true);
+    expect(bestDepartures(options)[0].level).not.toBe(2);
   });
 
   it('returns nothing for an empty window and rejects a bad step', () => {
@@ -112,7 +130,13 @@ describe('rankDepartures', () => {
   });
 });
 
-describe('scoring', () => {
+/** Negative when key a sorts before (is better than) key b. */
+function cmp(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
+describe('level and order', () => {
   const zero: TripTotals = {
     darkS: 0,
     coldS: 0,
@@ -127,27 +151,59 @@ describe('scoring', () => {
     maxGustK: -1,
     covered: true,
   };
-  const min = (over: Partial<TripTotals>) => scoreOf({ ...zero, ...over }, false);
+  const NINE_H = 9 * HOUR;
+  const t = (over: Partial<TripTotals>): TripTotals => ({ ...zero, ...over });
+  const level = (over: Partial<TripTotals>, night = false, durationS = NINE_H) => departureLevel(t(over), durationS, night);
+  const key = (over: Partial<TripTotals>, night = false, durationS = NINE_H) => departureKey(t(over), durationS, night);
 
-  it('weighs severe time most, then hazards by kind, then darkness', () => {
-    expect(min({ severeS: 60, coldS: 60 })).toBeGreaterThan(min({ blizzardS: 60 }));
-    expect(min({ blizzardS: 60 })).toBeGreaterThan(min({ visibilityS: 60 }));
-    expect(min({ visibilityS: 60 })).toBeGreaterThan(min({ snowS: 60 }));
-    expect(min({ snowS: 60 })).toBeGreaterThan(min({ windS: 60 }));
-    expect(min({ windS: 60 })).toBeGreaterThan(min({ coldS: 60 }));
-    expect(min({ coldS: 60 })).toBeGreaterThan(min({ darkS: 60 }));
-    expect(min({ darkS: 60 })).toBeGreaterThan(0);
+  it('rates a departure absolutely: severe 2, any other condition or a night start 1, else 0', () => {
+    expect(level({})).toBe(0);
+    expect(level({ severeS: 60, coldS: 60 })).toBe(2);
+    for (const k of ['coldS', 'windS', 'snowS', 'blizzardS', 'visibilityS'] as const) expect(level({ [k]: 60 })).toBe(1);
+    expect(level({}, true)).toBe(1);
+    expect(level({ severeS: 60 }, true)).toBe(2);
   });
 
-  it('leaves darkness out when asked (long trips)', () => {
-    expect(scoreOf({ ...zero, darkS: 3600 }, false, false)).toBe(0);
-    expect(scoreOf({ ...zero, darkS: 3600, coldS: 60 }, false, false)).toBe(min({ coldS: 60 }));
-    expect(scoreOf({ ...zero, darkS: 3600 }, true, false)).toBe(DEPARTURE_SCORE.nightDeparture);
+  it('counts darkness in the level only when it is most of a short trip', () => {
+    expect(level({ darkS: NINE_H / 2 })).toBe(0);
+    expect(level({ darkS: NINE_H / 2 + 60 })).toBe(1);
+    const long = LONG_TRIP_S + HOUR;
+    expect(level({ darkS: long * 0.9 }, false, long)).toBe(0);
+    expect(level({ darkS: long * 0.9 }, true, long)).toBe(1);
   });
 
-  it('adds a mild penalty for leaving between 23:00 and 05:00', () => {
-    expect(scoreOf(zero, true) - scoreOf(zero, false)).toBe(DEPARTURE_SCORE.nightDeparture);
-    // Same weather and the same darkness, different hour: a short trip before dawn.
+  it('orders strictly: level, then severe time, then other conditions, then darkness', () => {
+    // The review's case: 25 min of extreme cold never beats an hour of darkness alone.
+    expect(cmp(key({ darkS: HOUR }), key({ coldS: 25 * 60 }))).toBeLessThan(0);
+    // An hour with a condition never beats one without, however dark.
+    expect(cmp(key({ darkS: NINE_H / 2 }), key({ windS: 60 }))).toBeLessThan(0);
+    // Within a level: less severe time first, whatever else.
+    expect(cmp(key({ severeS: 60, coldS: 5 * HOUR, darkS: 5 * HOUR }), key({ severeS: 120 }))).toBeLessThan(0);
+    // Then less time in the other conditions, the kinds added up.
+    expect(cmp(key({ coldS: 30 * 60, windS: 30 * 60 }), key({ blizzardS: 61 * 60 }))).toBeLessThan(0);
+    expect(cmp(key({ coldS: 60, darkS: 5 * HOUR }), key({ coldS: 120 }))).toBeLessThan(0);
+    // Then darkness.
+    expect(cmp(key({ coldS: 60, darkS: 60 }), key({ coldS: 60, darkS: 120 }))).toBeLessThan(0);
+    // Rounding noise does not separate equal trips.
+    expect(cmp(key({ darkS: 600 }), key({ darkS: 600 + 1e-9 }))).toBe(0);
+  });
+
+  it('counts a night start as an hour more in the dark, and leaves darkness out for long trips', () => {
+    expect(key({ darkS: 600 }, true)).toEqual([1, 0, 0, 600 + DEPARTURE_SCORE.nightDarkS]);
+    const long = LONG_TRIP_S + HOUR;
+    expect(key({ darkS: 5 * HOUR }, false, long)).toEqual([0, 0, 0, 0]);
+    expect(key({ darkS: 5 * HOUR }, true, long)).toEqual([1, 0, 0, DEPARTURE_SCORE.nightDarkS]);
+    expect(isLongTrip(LONG_TRIP_S)).toBe(false);
+    expect(isLongTrip(LONG_TRIP_S + 1)).toBe(true);
+  });
+
+  it('treats 23:00–04:59 Ulaanbaatar time as a night start', () => {
+    expect([22, 23, 0, 4, 5].map((h) => isNightStart(at(h)))).toEqual([false, true, true, true, false]);
+    expect(isNightStart(at(5), 7 * HOUR)).toBe(true); // 05:00 UB is 04:00 in Ховд
+  });
+
+  it('gives rankDepartures scores in exactly that order, equal trips sharing one', () => {
+    // The same calm weather all day on a 2 km trip: only the hour differs.
     const short = makeRoute([[47.9, 106.9], [47.9, 106.92]]).route;
     const f = syntheticForecast(
       [
@@ -157,11 +213,22 @@ describe('scoring', () => {
       FIXTURE_T0,
       96,
     );
-    const opts = rankDepartures({ route: short, forecast: f, from: at(4), to: at(5), speedFactor: 1 });
-    expect(opts[0].darkS).toBeCloseTo(opts[1].darkS, 6);
-    expect(opts[0].score - opts[1].score).toBeCloseTo(DEPARTURE_SCORE.nightDeparture, 6);
+    const opts = rankDepartures({ route: short, forecast: f, from: at(3), to: at(14), speedFactor: 1 });
+    const byHour = new Map(opts.map((o) => [localParts(o.departure, 8 * HOUR).hour, o]));
+    // 04:00 and 05:00 are both in the dark; only 04:00 is a night start.
+    expect(byHour.get(4)!.darkS).toBeCloseTo(byHour.get(5)!.darkS, 6);
+    expect(byHour.get(4)!.level).toBe(1);
+    expect(byHour.get(5)!.level).toBe(1); // the whole short trip in the dark
+    expect(byHour.get(4)!.score).toBeGreaterThan(byHour.get(5)!.score);
+    // Daylight hours without weather tie for the best.
+    expect(byHour.get(11)!.level).toBe(0);
+    expect(byHour.get(11)!.score).toBe(0);
+    expect(byHour.get(12)!.score).toBe(0);
+    // Scores are dense ranks from 0.
+    const scores = [...new Set(opts.map((o) => o.score))].toSorted((a, b) => a - b);
+    expect(scores).toEqual(scores.map((_, i) => i));
     const hovd = rankDepartures({ route: short, forecast: f, from: at(5), to: at(5), speedFactor: 1, utcOffsetS: 7 * HOUR });
-    expect(hovd[0].score).toBeCloseTo(opts[0].score, 6); // 05:00 UB is 04:00 in Ховд
+    expect(hovd[0].level).toBe(1);
   });
 });
 

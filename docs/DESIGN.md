@@ -21,12 +21,18 @@ like a well-made road atlas with a forecast in it, not like an app template.
 
 ## Typeface
 
-**IBM Plex Sans Variable** (self-hosted via `@fontsource-variable/ibm-plex-sans`),
-for everything. Import only the `latin`, `cyrillic` and `cyrillic-ext`
-subsets (Ө, ө, Ү, ү live in `cyrillic-ext`). Its figures are tabular by
+**IBM Plex Sans Variable**, for everything, self-hosted as one subset file
+(`src/assets/fonts/zamch-sans-wght.woff2`, about 36 KB, preloaded): every
+character the app renders (ASCII, Cyrillic with Ё Ө Ү, the punctuation and
+signs it uses, Ö Ü for Latin search), the weight axis cut to 400–600, built
+by `src/assets/fonts/subset.py` from Google Fonts' `IBMPlexSans[wdth,wght]`
+(its internal name is «Zamch Sans», as the OFL asks of a modified font; the
+CSS family keeps the Plex name). `@fontsource-variable/ibm-plex-sans` is
+used only to draw the app icons at build time. Its figures are tabular by
 default, so times and distances line up in the timeline without extra
 features. Weights: 400 text, 500 labels and controls, 600 headings and key
-numbers. No all-caps Cyrillic; no letter-spaced labels.
+numbers (a request for 700 gets 600, never a faked bold). No all-caps
+Cyrillic; no letter-spaced labels.
 
 Sizes are in rem with unitless line heights (`--t-s: 0.875rem/1.4286`), so
 text a reader enlarges keeps its spacing; the table gives the px values at the
@@ -79,8 +85,10 @@ you use against WCAG AA (4.5:1 for text, 3:1 for graphics) in both themes.
 
 Dark mode is a real theme: its own map style, its own tints, no inverted
 images. It follows the system setting, with a three-way control in the header
-(«Харагдац: Автомат», options Автомат / Цайвар / Бараан) stored in
-`localStorage` and applied before first paint to avoid a flash.
+(«Харагдац: Автомат»; below 480 px the button reads «Харагдац» alone; options
+Автомат / Цайвар / Бараан as drawn radios) stored in `localStorage` and
+applied before first paint to avoid a flash. A selected segment of a
+segmented control is solid ink in both themes (light ink in dark mode).
 
 ## Map
 
@@ -110,13 +118,21 @@ Two layers of map, so there is never a blank box:
   map's version of the strip's hatched band), so the surface code on the line
   stays readable at night; never ticks (they read as a railway), never blue.
   The legend lists only what is on the map and sits in the strip under the
-  map, not over it. Stop labels never cross the route line or a hazard
+  map, not over it, with the credits at the end of its last row when there
+  is room. One exception: «ШТС» is listed whenever the detail map has
+  stations on the route, also below zoom 8 where they are not drawn yet, so
+  the strip (and the map) does not change height in the middle of a pinch. Stop labels never cross the route line or a hazard
   stretch: at the fitted view the trip ends and aimag centres are named with
-  their time; towns and passes from zoom 7; tapping a stop opens a small
-  popover with its conditions. Fuel stations from zoom 8 as open squares,
+  their time; towns and passes from zoom 7 (their rings from zoom 6 on touch
+  screens); tapping a stop opens a small popover with its conditions. A
+  place the route ends short of (more than `SNAP_NOTE_M` from the road) is
+  joined to the route's end by a dashed connector with a small ring, and is
+  in the fitted view. Fuel stations from zoom 8 as open squares,
   under the route. A text button «Замыг бүтнээр нь харах» appears once the
   view has moved away from the whole route. On touch screens there are no
   +/− buttons (pinch zooms); with a mouse they stay.
+- With data saver on or on 2G the overview stays, with a button
+  «Дэлгэрэнгүй газрын зураг харах (0.5 МБ)» that loads the detail map.
 - Desktop (≥ 1024 px): the results and the map are linked. Hovering or
   focusing a timeline row, strip segment, hazard chip or fuel row marks that
   point or stretch on the route and brings it into view; activating a stop on
@@ -133,7 +149,12 @@ Two layers of map, so there is never a blank box:
   answer's space is held while it loads, filled with the summary's own layout
   in placeholder form (no blank paper, no shimmer), and its height does not
   depend on the trip (nothing trip-specific is added to the summary after
-  routing). Nothing is fixed over the content
+  routing; the parts that vary have slots sized in rem from the inputs
+  alone: the paved comparison, a snap note, forecast coverage; the arrival
+  in Ховд time sits at the end of the «Хүрэх» line). Short trips leave some
+  space under the summary; that is the price of a map that never moves.
+  A forecast answered from the stored copy is said in the dock, not in the
+  summary. Nothing is fixed over the content
   except the search suggestions while typing and the status strip at the
   bottom for news that arrives on its own (offline, a new version).
 - **Desktop (≥ 1024 px)**: a 440 px left column (520 px from 1280 px) that
@@ -162,8 +183,12 @@ Two layers of map, so there is never a blank box:
 3. **When to leave** («Хэзээ гарвал дээр вэ?»): the best few departure times
    as a numbered list with a one-line reason each, and an hour grid for the
    forecast days (rows = days with a covered hour; 24 columns that fit the
-   width, or below 480 px two rows of 12 per day so a cell is ≥ 22 px wide)
-   in three steps, arrow keys to move. The steps are absolute, not relative:
+   width, or two rows of 12 per day, labelled «00» and «12», below 480 px and
+   on touch screens below 680 px, so a cell is ≥ 22 px wide; below 352 px
+   the row labels and the list's «сонгосон» mark are hidden and the choice
+   shows by the ring alone) in three steps, arrow keys to move (up and down
+   follow what is drawn; screen readers get one row of 24 per day, and a
+   link skips the grid). The steps are absolute, not relative:
    «тохиромжгүй» = a severe condition on the road; «дунд зэрэг» = any other
    condition, a night start, or most of a short trip in the dark;
    «тохиромжтой» = none of these. Choosing
@@ -199,6 +224,10 @@ transitions on hover/focus. Nothing else moves.
 
 - First paint without the map: ≤ 60 KB of JS gzipped.
 - MapLibre is loaded in a separate chunk after first paint.
-- The graph (≤ 3 MB gzipped) is downloaded only when it is needed, or on idle
-  after the first interaction, with visible progress, and is cached.
+- The results below the summary are a separate chunk, asked for once a trip
+  is chosen (about 14 KB gzipped).
+- The graph (≤ 3 MB gzipped; 1.95 MB now) is downloaded only when it is
+  needed, or on idle after the first interaction (not with data saver or on
+  2G: then only once both ends are chosen), with visible progress, and is
+  cached.
 - No layout shift: reserve space for the map and for results that are loading.

@@ -28,7 +28,7 @@
  * context.route() so the check does not depend on third-party servers. The
  * browser talks to the app through a small proxy started by this script, so
  * a deploy can be simulated the way it happens: the same sw.js URL starts
- * returning new bytes (and data/graph.bin.gz a new graph), whichever way the
+ * returning new bytes (and data/graph2.bin.gz a new graph), whichever way the
  * browser fetches it. Exits 1 if any check fails.
  */
 import { createHash } from 'node:crypto';
@@ -53,7 +53,7 @@ const TILE_URL = 'https://tiles.openfreemap.org/planet/check-offline/0/0/0.pbf';
 const FORECAST_URL =
   'https://api.open-meteo.com/v1/forecast?latitude=47.9186&longitude=106.9176&hourly=temperature_2m&timeformat=unixtime&forecast_days=1';
 const FORECAST_CACHE = 'zamch-forecast-v1';
-const GRAPH = 'data/graph.bin.gz';
+const GRAPH = 'data/graph2.bin.gz';
 
 const results = [];
 function check(name, ok, detail = '') {

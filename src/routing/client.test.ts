@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ROAD_CLASS, type DataMeta, type FuelFile, type LoadProgress, type PlacesFile } from '../contracts';
 import { encodeGraph, gzipGraph, type FxEdge, type FxNode } from './__fixtures__/encode';
 import { RoutingClient, RoutingError, type RoutingLoadProgress } from './client';
+import { GRAPH_FILE } from './format';
 import { createRoutingHandler, type LoadOptions } from './handler';
 import type { WorkerRequest } from './protocol';
 
@@ -56,7 +57,7 @@ function meta(graphBytes: number): DataMeta {
     builtAt: '2026-12-02T00:00:00Z',
     counts: { nodes: 3, edges: 2, shapePoints: 0, places: 3, fuel: 1, roadKm: 60 },
     files: {
-      graph: { path: 'graph.bin.gz', bytes: graphBytes, sha256: '' },
+      graph: { path: GRAPH_FILE, bytes: graphBytes, sha256: '' },
       places: { path: 'places.json', bytes: 0, sha256: '' },
       fuel: { path: 'fuel.json', bytes: 0, sha256: '' },
     },
@@ -97,7 +98,7 @@ function serve(files: Record<string, Served>, chunk = 64, hangAfter: Record<stri
 function standardFiles(opts: { contentLength?: boolean; graph?: Uint8Array } = {}): Record<string, Served> {
   const gz = opts.graph ?? gzipGraph(encodeGraph(nodes, edges));
   return {
-    'graph.bin.gz': {
+    [GRAPH_FILE]: {
       body: gz,
       headers: opts.contentLength === false ? {} : { 'content-length': String(gz.length) },
     },
@@ -135,7 +136,7 @@ describe('RoutingClient', () => {
     expect(router.load()).toBe(p1);
     const m = await p1;
     expect(m.counts.edges).toBe(2);
-    const total = (files['graph.bin.gz'].body as Uint8Array).length;
+    const total = (files[GRAPH_FILE].body as Uint8Array).length;
     expect(progress.length).toBeGreaterThan(2);
     expect(progress.every((p) => p.totalBytes === total)).toBe(true);
     for (let i = 1; i < progress.length; i++) {
@@ -186,7 +187,7 @@ describe('RoutingClient', () => {
     const progress: LoadProgress[] = [];
     await router.load((p) => progress.push(p));
     const last = progress[progress.length - 1];
-    expect(last.loadedBytes).toBe((files['graph.bin.gz'].body as Uint8Array).length);
+    expect(last.loadedBytes).toBe((files[GRAPH_FILE].body as Uint8Array).length);
     expect(last.totalBytes === null || last.totalBytes === last.loadedBytes).toBe(true);
   });
 
@@ -214,7 +215,7 @@ describe('RoutingClient', () => {
   it('rejects with a network error on HTTP failures, and can retry', async () => {
     const files = standardFiles();
     const missing = { ...files };
-    delete missing['graph.bin.gz'];
+    delete missing[GRAPH_FILE];
     serve(missing);
     const router = client();
     const err = await rejection(router.load());
@@ -246,7 +247,7 @@ describe('RoutingClient', () => {
   });
 
   it('rejects newer data formats as unsupported', async () => {
-    serve(standardFiles({ graph: gzipGraph(encodeGraph(nodes, edges, { version: 2 })) }));
+    serve(standardFiles({ graph: gzipGraph(encodeGraph(nodes, edges, { version: 3 })) }));
     expect((await rejection(client().load())).kind).toBe('unsupported');
     serve({ ...standardFiles(), 'meta.json': { body: JSON.stringify({ ...meta(1), version: 2 }) } });
     expect((await rejection(client().load())).kind).toBe('unsupported');
@@ -274,7 +275,7 @@ describe('RoutingClient', () => {
 
   it('fails a stalled download as a network error with detail, then retries cleanly', async () => {
     const files = standardFiles();
-    serve(files, 32, { 'graph.bin.gz': 64 });
+    serve(files, 32, { [GRAPH_FILE]: 64 });
     const router = client({ stallWarnMs: 30, stallTimeoutMs: 120 });
     const progress: RoutingLoadProgress[] = [];
     const err = await rejection(router.load((p) => progress.push(p)));
@@ -283,7 +284,7 @@ describe('RoutingClient', () => {
     const stalled = progress.filter((p) => p.phase === 'stalled');
     expect(stalled).toHaveLength(1);
     expect(stalled[0].loadedBytes).toBe(64);
-    expect(stalled[0].totalBytes).toBe((files['graph.bin.gz'].body as Uint8Array).length);
+    expect(stalled[0].totalBytes).toBe((files[GRAPH_FILE].body as Uint8Array).length);
     // The other files were downloaded or cancelled; nothing is left waiting.
     expect(await router.route(nodes[0], nodes[2], 'fastest')).toEqual({ ok: false, reason: 'not-loaded' });
 

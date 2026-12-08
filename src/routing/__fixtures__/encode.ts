@@ -1,5 +1,5 @@
 /**
- * Test helper: encodes a small road graph in the exact graph.bin v1 layout
+ * Test helper: encodes a small road graph in the exact graph.bin v2 layout
  * (docs/ARCHITECTURE.md), the way the Python pipeline writes it.
  */
 import { gzipSync } from 'fflate';
@@ -78,6 +78,24 @@ export function polylineLengthM(nodes: FxNode[], edge: FxEdge, scale = 100000): 
   return len;
 }
 
+/** Byte planes of unsigned values `width` bytes wide (byte 0 of every value, then byte 1, ...). */
+function planes(values: ArrayLike<number>, width: number): Uint8Array {
+  const n = values.length;
+  const out = new Uint8Array(n * width);
+  for (let i = 0; i < n; i++) {
+    const v = values[i] >>> 0;
+    for (let k = 0; k < width; k++) out[k * n + i] = (v >>> (8 * k)) & 0xff;
+  }
+  return out;
+}
+
+const zigzag = (d: number) => ((d << 1) ^ (d >> 31)) >>> 0;
+
+/**
+ * Encodes nodes and edges as given, in their order and orientation: v2
+ * stores differences modulo 2^32, so it needs no sorting (the pipeline sorts
+ * for size, not for correctness). Lengths are rounded to whole metres.
+ */
 export function encodeGraph(nodes: FxNode[], edges: FxEdge[], opts: EncodeOptions = {}): ArrayBuffer {
   const scale = opts.coordScale ?? 100000;
   const N = nodes.length;
@@ -97,19 +115,70 @@ export function encodeGraph(nodes: FxNode[], edges: FxEdge[], opts: EncodeOption
   const K = nameList.length;
   const blobLen = nameBytes.reduce((s, b) => s + b.length, 0);
 
-  const sizes = [N * 4, N * 4, E * 4, E * 4, E * 4, E * 4, (E + 1) * 4, G * 2, G * 2, E, E, (K + 1) * 4, blobLen];
-  const offsets: number[] = [];
-  let off = 64;
-  for (const size of sizes) {
-    offsets.push(off);
-    off = align4(off + size);
+  const lat = nodes.map((n) => Math.round(n.lat * scale));
+  const lon = nodes.map((n) => Math.round(n.lon * scale));
+  const lengths = edges.map((e) => Math.round(e.len ?? polylineLengthM(nodes, e, scale)));
+  const overflow = lengths.filter((l) => l >= 0xffff);
+  const dLat: number[] = [];
+  const dLon: number[] = [];
+  edges.forEach((e, i) => {
+    let pLat = lat[e.a];
+    let pLon = lon[e.a];
+    for (const [la, lo] of shapes[i]) {
+      dLat.push(zigzag(la - pLat) & 0xffff);
+      dLon.push(zigzag(lo - pLon) & 0xffff);
+      pLat = la;
+      pLon = lo;
+    }
+  });
+  const flags = edges.map(
+    (e) =>
+      SURFACE_CODE[e.surface ?? 'unknown'] |
+      (e.oneway === 'ab' ? 0b100 : 0) |
+      (e.oneway === 'ba' ? 0b1000 : 0) |
+      (e.area === 'builtUp' ? 0b1_0000 : e.area === 'capital' ? 0b11_0000 : 0),
+  );
+  const names16 = new Uint8Array(2 * E);
+  edges.forEach((e, i) => {
+    const k = e.name ? nameIndex.get(e.name)! : 0;
+    names16[2 * i] = k & 0xff;
+    names16[2 * i + 1] = k >>> 8;
+  });
+  const blob = new Uint8Array(blobLen);
+  let at = 0;
+  for (const nb of nameBytes) {
+    blob.set(nb, at);
+    at += nb.length;
   }
-  const total = offsets[offsets.length - 1] + blobLen;
+  // Sections in file order (docs/ARCHITECTURE.md, "graph.bin format v2").
+  const sections: Uint8Array[] = [
+    planes(lat.map((v, i) => zigzag(v - (i ? lat[i - 1] : 0))), 4),
+    planes(lon.map((v, i) => zigzag(v - (i ? lon[i - 1] : 0))), 4),
+    planes(edges.map((e, i) => e.a - (i ? edges[i - 1].a : 0)), 4),
+    planes(edges.map((e) => e.b - e.a), 4),
+    planes(lengths.map((l) => Math.min(l, 0xffff)), 2),
+    planes(overflow, 4),
+    names16,
+    planes(shapes.map((s) => s.length), 4),
+    planes(dLat, 2),
+    planes(dLon, 2),
+    Uint8Array.from(edges.map((e) => e.cls ?? ROAD_CLASS.track)),
+    Uint8Array.from(flags),
+    planes(nameBytes.map((nb) => nb.length), 4),
+    blob,
+  ];
+  let total = 64;
+  const offsets = sections.map((s) => {
+    const off = align4(total);
+    total = off + s.length;
+    return off;
+  });
   const buf = new ArrayBuffer(total);
+  const bytes = new Uint8Array(buf);
   const dv = new DataView(buf);
   const magic = opts.magic ?? 'ZMCH';
   for (let i = 0; i < 4; i++) dv.setUint8(i, magic.charCodeAt(i));
-  dv.setUint32(4, opts.version ?? 1, true);
+  dv.setUint32(4, opts.version ?? 2, true);
   dv.setUint32(8, N, true);
   dv.setUint32(12, E, true);
   dv.setUint32(16, G, true);
@@ -117,43 +186,8 @@ export function encodeGraph(nodes: FxNode[], edges: FxEdge[], opts: EncodeOption
   dv.setUint32(24, blobLen, true);
   dv.setUint32(28, scale, true);
   dv.setUint32(32, opts.mainComponentNodes ?? N, true);
-
-  nodes.forEach((n, i) => {
-    dv.setInt32(offsets[0] + 4 * i, Math.round(n.lat * scale), true);
-    dv.setInt32(offsets[1] + 4 * i, Math.round(n.lon * scale), true);
-  });
-  let g = 0;
-  edges.forEach((e, i) => {
-    dv.setUint32(offsets[2] + 4 * i, e.a, true);
-    dv.setUint32(offsets[3] + 4 * i, e.b, true);
-    dv.setFloat32(offsets[4] + 4 * i, e.len ?? polylineLengthM(nodes, e, scale), true);
-    dv.setUint32(offsets[5] + 4 * i, e.name ? nameIndex.get(e.name)! : 0, true);
-    dv.setUint32(offsets[6] + 4 * i, g, true);
-    let pLat = Math.round(nodes[e.a].lat * scale);
-    let pLon = Math.round(nodes[e.a].lon * scale);
-    for (const [lat, lon] of shapes[i]) {
-      dv.setInt16(offsets[7] + 2 * g, lat - pLat, true);
-      dv.setInt16(offsets[8] + 2 * g, lon - pLon, true);
-      pLat = lat;
-      pLon = lon;
-      g++;
-    }
-    dv.setUint8(offsets[9] + i, e.cls ?? ROAD_CLASS.track);
-    const flags =
-      SURFACE_CODE[e.surface ?? 'unknown'] |
-      (e.oneway === 'ab' ? 0b100 : 0) |
-      (e.oneway === 'ba' ? 0b1000 : 0) |
-      (e.area === 'builtUp' ? 0b1_0000 : e.area === 'capital' ? 0b11_0000 : 0);
-    dv.setUint8(offsets[10] + i, flags);
-  });
-  dv.setUint32(offsets[6] + 4 * E, G, true);
-  let nameOff = 0;
-  dv.setUint32(offsets[11], 0, true);
-  nameBytes.forEach((b, i) => {
-    new Uint8Array(buf, offsets[12] + nameOff, b.length).set(b);
-    nameOff += b.length;
-    dv.setUint32(offsets[11] + 4 * (i + 1), nameOff, true);
-  });
+  dv.setUint32(36, overflow.length, true);
+  sections.forEach((s, i) => bytes.set(s, offsets[i]));
   return buf;
 }
 

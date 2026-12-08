@@ -16,7 +16,7 @@ import type {
 import { conditionsAt } from './conditions';
 import { createTripContext, evaluateTrip, sampleDetail, sunTableFor, type SampleDetail, type TripContext } from './evaluate';
 import { HAZARD_BIT, HAZARD_ORDER } from './hazards';
-import { nominalTimeAt, positionAt, routeLengthM } from './sample';
+import { END_STOP_ID, START_STOP_ID, nominalTimeAt, positionAt, routeLengthM } from './sample';
 import { buildStops, longestFuelGap } from './stops';
 
 export interface PlanTripInput {
@@ -78,7 +78,9 @@ export function planTrip(input: PlanTripInput): PlannedTrip {
     const eta = departure + nominalTimeAt(route, s.distM) / speedFactor;
     const stop: TimelineStop = { ...s, eta };
     if (forecast) {
-      const c = conditionsAt(forecast, s.distM, eta, positionAt(route, s.distM));
+      // A named stop reads its own point (its place, else the route end it is), others the nearest.
+      const own = [s.place?.id, s.kind === 'start' ? START_STOP_ID : s.kind === 'end' ? END_STOP_ID : undefined];
+      const c = conditionsAt(forecast, s.distM, eta, positionAt(route, s.distM), own);
       if (c) stop.conditions = c;
     }
     return stop;

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ROAD_CLASS } from '../contracts';
 import { encodeGraph, type FxEdge, type FxNode } from './__fixtures__/encode';
 import { RoutingError } from './errors';
-import { decodeGraph, FLAG_ONEWAY_AB, FLAG_ONEWAY_BA } from './format';
+import { decodeGraph, FLAG_ONEWAY_AB, FLAG_ONEWAY_BA, graphLayout, readGraphHeader } from './format';
 
 const nodes: FxNode[] = [
   { lat: 47.91843, lon: 106.91758 },
@@ -52,7 +52,7 @@ describe('decodeGraph', () => {
     expect(g.edgeFlags[1] & 3).toBe(2);
     expect(g.edgeFlags[1] & FLAG_ONEWAY_AB).toBeTruthy();
     expect(g.edgeFlags[2] & FLAG_ONEWAY_BA).toBeTruthy();
-    expect(g.edgeLen[2]).toBeCloseTo(123.5, 3);
+    expect(g.edgeLen[2]).toBe(124); // whole metres
     expect(g.names).toEqual(['', 'Улаанбаатар – Дархан', 'Мөрөн зам']);
     expect(g.names[g.edgeName[0]]).toBe('Улаанбаатар – Дархан');
     expect(g.edgeName[1]).toBe(0);
@@ -95,8 +95,30 @@ describe('decodeGraph', () => {
     expect(decodeError(encodeGraph(nodes, edges, { magic: 'ZMCX' })).kind).toBe('corrupt');
   });
 
-  it('rejects a newer format version as unsupported', () => {
-    expect(decodeError(encodeGraph(nodes, edges, { version: 2 })).kind).toBe('unsupported');
+  it('rejects other format versions as unsupported', () => {
+    expect(decodeError(encodeGraph(nodes, edges, { version: 1 })).kind).toBe('unsupported');
+    expect(decodeError(encodeGraph(nodes, edges, { version: 3 })).kind).toBe('unsupported');
+  });
+
+  it('keeps lengths of 65 535 m and more in the overflow table', () => {
+    const far: FxEdge[] = [
+      { a: 0, b: 1, len: 70_000 },
+      { a: 1, b: 2, len: 65_535 },
+      { a: 2, b: 0, len: 65_534 },
+    ];
+    const buf = encodeGraph(nodes, far);
+    expect(readGraphHeader(buf).lenOverflow).toBe(2);
+    expect(Array.from(decodeGraph(buf).edgeLen)).toEqual([70_000, 65_535, 65_534]);
+    // An escape without a table entry is corrupt.
+    const short = new Uint8Array(encodeGraph(nodes, far));
+    new DataView(short.buffer).setUint32(36, 1, true);
+    expect(decodeError(short.buffer.slice(0, short.byteLength - 4)).kind).toBe('corrupt');
+  });
+
+  it('decodes edges in any order and orientation (differences are mod 2^32)', () => {
+    const g = decodeGraph(encodeGraph(nodes, [edges[2], edges[0], { a: 2, b: 1 }]));
+    expect(Array.from(g.edgeA)).toEqual([2, 0, 2]);
+    expect(Array.from(g.edgeB)).toEqual([0, 1, 1]);
   });
 
   it('rejects truncated data and short headers', () => {
@@ -124,21 +146,22 @@ describe('decodeGraph', () => {
 
   it('rejects edges that point at missing nodes', () => {
     const buf = encodeGraph(nodes, edges);
-    const dv = new DataView(buf);
-    dv.setUint32(64 + 3 * 4 * 2, 99, true); // edgeA[0], after nodeLat and nodeLon (N = 3)
+    const { offsets } = graphLayout(readGraphHeader(buf));
+    new Uint8Array(buf)[offsets.edgeA] = 99; // low byte of edgeA[0]
     expect(decodeError(buf).message).toMatch(/missing node/);
   });
 
-  it('rejects unknown road classes and inconsistent geometry offsets', () => {
+  it('rejects unknown road classes, name indexes and shape counts that do not add up', () => {
     const buf = encodeGraph(nodes, edges);
-    const g = decodeGraph(buf.slice(0));
-    const classOffset = g.edgeClass.byteOffset;
-    const geomOffset = g.edgeGeom.byteOffset;
+    const { offsets } = graphLayout(readGraphHeader(buf));
     const badClass = buf.slice(0);
-    new DataView(badClass).setUint8(classOffset, 42);
+    new Uint8Array(badClass)[offsets.edgeClass] = 42;
     expect(decodeError(badClass).message).toMatch(/road class/);
+    const badName = buf.slice(0);
+    new Uint8Array(badName)[offsets.edgeName] = 9;
+    expect(decodeError(badName).message).toMatch(/name index/);
     const badGeom = buf.slice(0);
-    new DataView(badGeom).setUint32(geomOffset + 4 * 3, 1, true); // edgeGeom[E] != G
+    new Uint8Array(badGeom)[offsets.edgeShapeCount + 2] += 1; // one shape point more than G
     expect(decodeError(badGeom).kind).toBe('corrupt');
   });
 

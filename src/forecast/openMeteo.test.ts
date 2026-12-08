@@ -465,6 +465,27 @@ describe('fetchForecast device cache', () => {
     expect(f.points[0]).toMatchObject({ lat: 47.91, lon: 106.91, distM: 0 });
   });
 
+  it('asks for a named stop at its own coordinates, never answers it with its cell, and reuses it by place', async () => {
+    const storage = new MemoryStorage();
+    const a = api();
+    // A route point and a town in the same 0.1° cell, 4 km apart.
+    const sample: SamplePoint = { lat: 48.81, lon: 103.51, distM: 300_000 };
+    const town: SamplePoint = { lat: 48.8124, lon: 103.5345, distM: 302_000, stopId: 'n123' };
+    expect(cellKey(sample.lat, sample.lon)).toBe(cellKey(town.lat, town.lon));
+    const f = await fetchForecast([sample, town], { now: () => NOW, storage, fetchImpl: a.fetchImpl });
+    expect(a.calls[0].lat).toEqual([48.81, 48.8124]);
+    expect(f.points[1]).toMatchObject({ lat: 48.8124, lon: 103.5345, distM: 302_000, stopId: 'n123' });
+    expect(f.points[0].stopId).toBeUndefined();
+    expectSeriesOf(f.points[1], town.lat, town.lon, HOUR_NOW - H);
+    // Another route through the same town: no request for it, and the cell copy never stands in for it.
+    const g = await fetchForecast([{ ...town, distM: 5000 }], { now: () => NOW + 600, storage, fetchImpl: a.fetchImpl });
+    expect(a.calls).toHaveLength(1);
+    expect(g.points[0]).toMatchObject({ lat: 48.8124, lon: 103.5345, stopId: 'n123' });
+    const other: SamplePoint = { lat: 48.83, lon: 103.55, distM: 0, stopId: 'n9' };
+    await fetchForecast([other], { now: () => NOW + 600, storage, fetchImpl: a.fetchImpl });
+    expect(a.calls[1].lat).toEqual([48.83]);
+  });
+
   it('does not reuse a copy that would cut the look-ahead short', async () => {
     const storage = new MemoryStorage();
     const short = api({ hours: 80 });

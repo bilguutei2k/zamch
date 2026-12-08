@@ -13,14 +13,17 @@ country (or your own position) and it tells you:
 - which stretches you will drive in the dark (sunset and civil twilight
   worked out on the device for each point and time);
 - every known fuel station along the way and the longest stretch without one;
-- the best hours to leave over the next few days, scored on cold, wind, snow
-  and darkness on the road;
-- elevation and the temperature you will meet along the route;
+- the best hours to leave over the next few days: every hour rated
+  тохиромжтой / дунд зэрэг / тохиромжгүй by what the road would bring
+  (severe weather, other conditions, a night start, darkness), and the best
+  three in order;
+- ground height along the route (about every 4 km, passes at their own
+  height) and the temperature you will meet;
 - a link that opens the same trip, with the forecast recalculated when it is
   opened.
 
 Routing runs on the phone. The whole Mongolian road network (about 180,000 km
-from OpenStreetMap, 2.8 MB compressed) downloads once and is searched in a
+from OpenStreetMap, 1.9 MB compressed) downloads once and is searched in a
 Web Worker, so routes keep working with no signal. Only the forecast and the
 detail map need the network. There are no accounts, no server and no API keys.
 
@@ -29,14 +32,18 @@ detail map need the network. There are no accounts, no server and no API keys.
 | What | Source | Refreshed |
 | --- | --- | --- |
 | Roads, places, fuel stations, borders | [OpenStreetMap](https://www.openstreetmap.org/copyright) via the [Geofabrik](https://download.geofabrik.de/asia/mongolia.html) extract (ODbL) | weekly, by CI |
-| Hourly forecast, elevation | [Open-Meteo](https://open-meteo.com/) (CC BY 4.0) | when a trip is planned; cached for an hour |
+| Hourly forecast, each aimag centre, town and pass at its own coordinates | [Open-Meteo](https://open-meteo.com/) (CC BY 4.0) | when a trip is planned; cached for an hour |
+| Ground height | Open-Meteo elevation API (Copernicus DEM GLO-90) | once per route, kept on the device |
 | Detail map tiles | [OpenFreeMap](https://openfreemap.org/), [OpenMapTiles](https://openmaptiles.org/) | on demand |
 
 `pipeline/` turns the OSM extract into `public/data/`: a binary road graph
 with surface, one-way and built-up flags, a place index with Latin spellings,
 fuel stations with normalised brand names, and an outline map for the
-overview. `pipeline/validate.py` checks it (connectivity, known distances,
-file budgets) and writes `pipeline/REPORT.md`.
+overview. Where OSM leaves the surface of a short stretch of a main road
+untagged between two paved stretches of the same road (at most 25 km), it
+counts as paved; soum centres tagged as villages count as towns.
+`pipeline/validate.py` checks it (connectivity, known distances, file
+budgets) and writes `pipeline/REPORT.md`.
 
 Driving times are estimates from road class and surface, with lower speeds in
 built-up areas. They assume no stops. The forecast covers the next 4–5 days;

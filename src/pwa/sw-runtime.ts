@@ -26,6 +26,7 @@ import {
   FALLBACK_HEADER,
   FORECAST_CACHE,
   FORECAST_HOST,
+  FORECAST_PATH,
   FORECAST_MAX_AGE_S,
   MAX_FORECAST_ENTRIES,
   MAX_TILE_ENTRIES,
@@ -450,7 +451,7 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
         ? cacheFirst(request, ctx)
         : staleWhileRevalidate(request, ctx);
     }
-    if (url.hostname === FORECAST_HOST) return forecast(request, ctx);
+    if (url.hostname === FORECAST_HOST && url.pathname === FORECAST_PATH) return forecast(request, ctx);
     return null;
   }
 

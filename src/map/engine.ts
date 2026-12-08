@@ -12,7 +12,6 @@ import {
   setWorkerUrl,
   type ErrorEvent,
   type GeoJSONSource,
-  type IControl,
   type MapSourceDataEvent,
 } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -23,23 +22,31 @@ import type { OutlineFile, Place, RoadClassId, RoadLines } from '../contracts';
 import type { Theme } from '../app/theme';
 import { MONGOLIA_BBOX } from '../lib/geo';
 import {
+  boxWith,
   EMPTY_COLLECTION,
   darkFeatures,
+  focusFeatures,
   fuelFeatures,
   hiddenPlaces,
   placeFeatures,
   routeEnds,
   routeFeatures,
+  snapLinks,
   stopFeatures,
   stopLabel,
   stopMarks,
   stopSummary,
+  type Along,
+  type PlaceAt,
 } from './data';
-import { pointAtDist } from './geometry';
+import { pointAtDist, type LonLat } from './geometry';
 import { maskFeature, outlineFeatures, withinPolygon } from './outline';
+import { PALETTES } from './palette';
 import { classesForZoom, containsBBox, degreesPerPixel, grow, roadFeatures, ROADS_MINZOOM, type BBox } from './roads';
 import {
+  BLANK_PX,
   buildStyle,
+  IMG_BLANK,
   IMG_DOT,
   IMG_FUEL,
   OMT_ROAD_LAYERS,
@@ -47,12 +54,14 @@ import {
   OUTLINE_STANDIN_LAYERS,
   paintUpdates,
   SRC_DARK,
+  SRC_FOCUS,
   SRC_FUEL,
   SRC_MASK,
   SRC_OUTLINE,
   SRC_PLACES,
   SRC_ROADS,
   SRC_ROUTE,
+  SRC_SNAP,
   SRC_STOPS,
   SRC_TILES,
 } from './style';
@@ -67,15 +76,27 @@ export interface Insets {
   left: number;
 }
 
+/** What the map is showing, after each move. */
+export interface ViewState {
+  zoom: number;
+  /** The whole route is in view, at about its fitted size (no need for «Замыг бүтнээр нь харах»). */
+  whole: boolean;
+}
+
 export interface MapEngine {
   setTheme(theme: Theme): void;
   setPlaces(places: readonly Place[] | null): void;
   setOutline(outline: OutlineFile | null): void;
   setTrip(trip: MapTrip | null): void;
-  /** Room taken by the legend and the attribution, kept clear when fitting the route. */
+  /** The chosen places, for the connectors drawn where the road ends short of one. */
+  setEnds(from: PlaceAt | null, to: PlaceAt | null): void;
+  /** Room taken by overlays, kept clear when fitting the route. */
   setInsets(insets: Insets): void;
   /** Whether the map is on screen (fits are instant while it is hidden). */
   setVisible(visible: boolean): void;
+  /** Mark a point or stretch of the route (from the results column) and bring it into view. */
+  setFocus(focus: Along | null): void;
+  /** Fit the whole route again (the «Замыг бүтнээр нь харах» button). */
   fitTrip(): void;
   destroy(): void;
 }
@@ -93,8 +114,10 @@ export interface MapEngineOptions {
    * and again after a lost WebGL context is restored; 'lost' when the context is lost.
    */
   onStatus?: (status: EngineStatus) => void;
-  /** The zoom after each move (the legend lists fuel stations only where they are drawn). */
-  onZoom?: (zoom: number) => void;
+  /** After each move: the zoom (the legend lists fuel stations only where they are drawn) and whether the whole route is in view. */
+  onView?: (view: ViewState) => void;
+  /** A stop on the map was activated: its distance from the start of the route. */
+  onStop?: (distM: number) => void;
 }
 
 const LOCALE = {
@@ -113,7 +136,8 @@ const STOP_LAYERS = ['trip-ends', 'trip-stops-main', 'trip-stops'];
 /** How far from a mark a tap still finds it, px (the rings themselves are a few pixels). */
 const TAP_SLOP = 14;
 
-export const REFIT_LABEL = 'Замыг бүтнээр нь харах';
+/** A zoom this far below the fitted one counts as having left the route's view (it is a speck). */
+const WHOLE_ZOOM_SLACK = 0.75;
 
 /**
  * A small signed-distance image, so icon-color and icon-halo can theme it.
@@ -135,21 +159,49 @@ function sdfImage(size: number, dist: (x: number, y: number) => number) {
 
 const PIXEL_RATIO = 2;
 
-function addImages(map: MLMap): void {
-  // Dot: 5 px across at 1×. Fuel: a 7 px square.
+/** «#4a5059» → [74, 80, 89]. */
+const hex = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+
+/**
+ * A fuel station: an open 8 px square (surface fill, 1.5 px ink-2 edge) with
+ * a 2 px paper halo, 14 px in all, drawn on whole device pixels so it stays crisp.
+ */
+function fuelImage(theme: Theme) {
+  const p = PALETTES[theme];
+  const size = 14 * PIXEL_RATIO;
+  const data = new Uint8Array(size * size * 4);
+  // Insets from the image's edge, device px: 2 clear, 4 of halo, 3 of edge, then the fill.
+  const layers: [number, number[]][] = [
+    [2, hex(p.paper)],
+    [6, hex(p.ink2)],
+    [9, hex(p.surface)],
+  ];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const edge = Math.min(x, y, size - 1 - x, size - 1 - y);
+      let rgb: number[] | null = null;
+      for (const [inset, c] of layers) if (edge >= inset) rgb = c;
+      if (!rgb) continue;
+      const i = (y * size + x) * 4;
+      data[i] = rgb[0];
+      data[i + 1] = rgb[1];
+      data[i + 2] = rgb[2];
+      data[i + 3] = 255;
+    }
+  }
+  return { width: size, height: size, data };
+}
+
+function addImages(map: MLMap, theme: Theme): void {
+  // Dot: 5 px across at 1×.
   const dotSize = 24;
   const c = dotSize / 2;
   const dot = sdfImage(dotSize, (x, y) => Math.hypot(x - c, y - c) - 2.5 * PIXEL_RATIO);
-  const fuelSize = 32;
-  const f = fuelSize / 2;
-  const half = 3.5 * PIXEL_RATIO;
-  const fuel = sdfImage(fuelSize, (x, y) => {
-    const dx = Math.abs(x - f) - half;
-    const dy = Math.abs(y - f) - half;
-    return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0);
-  });
+  const blankSize = BLANK_PX * PIXEL_RATIO;
+  const blank = { width: blankSize, height: blankSize, data: new Uint8Array(blankSize * blankSize * 4) };
   if (!map.hasImage(IMG_DOT)) map.addImage(IMG_DOT, dot, { sdf: true, pixelRatio: PIXEL_RATIO });
-  if (!map.hasImage(IMG_FUEL)) map.addImage(IMG_FUEL, fuel, { sdf: true, pixelRatio: PIXEL_RATIO });
+  if (!map.hasImage(IMG_BLANK)) map.addImage(IMG_BLANK, blank, { pixelRatio: PIXEL_RATIO });
+  if (!map.hasImage(IMG_FUEL)) map.addImage(IMG_FUEL, fuelImage(theme), { pixelRatio: PIXEL_RATIO });
 }
 
 export function reducedMotion(): boolean {
@@ -157,6 +209,15 @@ export function reducedMotion(): boolean {
     return matchMedia('(prefers-reduced-motion: reduce)').matches;
   } catch {
     return false;
+  }
+}
+
+/** Zoom buttons only where there is a mouse or a trackpad; on touch screens, pinch zooms. */
+function hasFinePointer(): boolean {
+  try {
+    return matchMedia('(any-pointer: fine)').matches;
+  } catch {
+    return true;
   }
 }
 
@@ -170,7 +231,8 @@ const END_LABEL_CHAR_PX = 9;
  * Room around a fitted route: the overlays, plus more at the sides where the
  * end labels sit (at least half the longer end label, so a label centred under
  * an end at the edge of the route stays on the map), and on the right at least
- * the zoom buttons' column.
+ * the zoom buttons' column where there is one. The first fit and every refit
+ * use this same padding.
  */
 function fitPadding(container: HTMLElement, inset: Insets, endLabelChars = 0): Insets {
   const w = container.clientWidth;
@@ -178,9 +240,11 @@ function fitPadding(container: HTMLElement, inset: Insets, endLabelChars = 0): I
   const base = Math.round(Math.min(w, h) * 0.05) + 12;
   const side = Math.max(base + Math.round(Math.min(56, w * 0.08)), Math.round((endLabelChars * END_LABEL_CHAR_PX) / 2) + 8);
   const controls = container.querySelector<HTMLElement>('.maplibregl-ctrl-top-right')?.offsetWidth ?? 0;
+  // An end label above or below its ring needs a line of text beyond the ring.
+  const vertical = base + 18;
   const pad = {
-    top: base + inset.top,
-    bottom: base + inset.bottom,
+    top: vertical + inset.top,
+    bottom: vertical + inset.bottom,
     left: side + inset.left,
     right: Math.max(side, controls + base) + inset.right,
   };
@@ -193,33 +257,6 @@ function fitPadding(container: HTMLElement, inset: Insets, endLabelChars = 0): I
     left: Math.round(pad.left * fx),
     right: Math.round(pad.right * fx),
   };
-}
-
-/** «Замыг бүтнээр нь харах»: a third button under zoom in / out. */
-class RefitControl implements IControl {
-  private el: HTMLDivElement | null = null;
-  constructor(private readonly onClick: () => void) {}
-  onAdd(): HTMLElement {
-    const el = document.createElement('div');
-    el.className = 'maplibregl-ctrl maplibregl-ctrl-group map__refit';
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.title = REFIT_LABEL;
-    b.setAttribute('aria-label', REFIT_LABEL);
-    // Four corners of a frame: "show all of it". Drawn in currentColor.
-    b.innerHTML =
-      '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" focusable="false">' +
-      '<path d="M2 6.5V2h4.5M11.5 2H16v4.5M16 11.5V16h-4.5M6.5 16H2v-4.5" fill="none" stroke="currentColor" stroke-width="1.75"/>' +
-      '</svg>';
-    b.addEventListener('click', this.onClick);
-    el.append(b);
-    this.el = el;
-    return el;
-  }
-  onRemove(): void {
-    this.el?.remove();
-    this.el = null;
-  }
 }
 
 setWorkerUrl(workerUrl);
@@ -241,6 +278,8 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
       [MN_E, MN_N],
     ],
     fitBoundsOptions: { padding: 8 },
+    // Resizes are ours (onResize below): MapLibre's own would count as leaving the fitted view.
+    trackResize: false,
     attributionControl: false,
     cooperativeGestures: opts.cooperative,
     dragRotate: false,
@@ -257,20 +296,30 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
   if (import.meta.env.DEV) (container as HTMLElement & { zamchMap?: MLMap }).zamchMap = map;
   map.touchZoomRotate.disableRotation();
   map.keyboard.disableRotation();
-  map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
-  map.addControl(new RefitControl(() => fit(true)), 'top-right');
+  if (hasFinePointer()) map.addControl(new NavigationControl({ showCompass: false }), 'top-right');
 
   let loaded = false;
   let visible = false;
   let places: readonly Place[] | null = null;
   let outline: OutlineFile | null = null;
   let trip: MapTrip | null = null;
+  let ends: { from: PlaceAt | null; to: PlaceAt | null } = { from: null, to: null };
+  let focus: Along | null = null;
   let fittedRoute: MapTrip['route'] | null = null;
   let insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
   let ownRoads: 'ok' | 'failed' = opts.roads ? 'ok' : 'failed';
   let tilesFailed = false;
   let tileLoaded = false;
   let tileErrors = 0;
+
+  /*
+   * Whether the view is still the route's fit, untouched since: then a change
+   * of the container's size (the layout settling, a phone turned) fits again.
+   * `quiet` marks moves the engine makes itself without leaving the fit.
+   */
+  let fitted = false;
+  let quiet = 0;
+  let fitZoom = 0;
 
   const source = (id: string) => map.getSource(id) as GeoJSONSource | undefined;
 
@@ -348,28 +397,74 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
     source(SRC_PLACES)?.setData(places ? (placeFeatures(places, hide) as never) : (EMPTY_COLLECTION as never));
   };
 
+  /** The places at the far end of the connectors, if any. */
+  const snapPlaces = (): LonLat[] => {
+    if (!trip) return [];
+    return snapLinks(trip.route, ends.from, ends.to)
+      .features.filter((f) => f.geometry.type === 'Point')
+      .map((f) => f.geometry.coordinates as LonLat);
+  };
+
+  /** The box the fit shows: the route and any place it ends short of. */
+  const tripBox = (): BBox | null => (trip ? boxWith(trip.route.bbox, snapPlaces()) : null);
+
+  /** Whether the whole route is in view at about its fitted size. */
+  const wholeInView = (): boolean => {
+    const box = tripBox();
+    if (!box) return true;
+    if (map.getZoom() < fitZoom - WHOLE_ZOOM_SLACK) return false;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    const corners: LonLat[] = [
+      [box[0], box[1]],
+      [box[2], box[3]],
+    ];
+    return corners.every((c) => {
+      const pt = map.project(c);
+      return pt.x >= -1 && pt.y >= -1 && pt.x <= w + 1 && pt.y <= h + 1;
+    });
+  };
+
+  const tellView = () => opts.onView?.({ zoom: map.getZoom(), whole: !trip || fitted || wholeInView() });
+
   const fit = (animate: boolean) => {
-    if (!trip) return;
-    const [minLon, minLat, maxLon, maxLat] = trip.route.bbox;
+    const box = tripBox();
+    if (!trip || !box) return;
+    const [minLon, minLat, maxLon, maxLat] = box;
     const endLabelChars = Math.max(
       0,
       ...trip.stops.filter((st) => st.kind === 'start' || st.kind === 'end').map((st) => stopLabel(st).length),
     );
-    map.fitBounds(
-      [
-        [minLon, minLat],
-        [maxLon, maxLat],
-      ],
-      { padding: fitPadding(container, insets, endLabelChars), maxZoom: 12, duration: animate && visible && !reducedMotion() ? 600 : 0 },
-    );
+    const bounds: [LonLat, LonLat] = [
+      [minLon, minLat],
+      [maxLon, maxLat],
+    ];
+    const options = { padding: fitPadding(container, insets, endLabelChars), maxZoom: 12 };
+    const camera = map.cameraForBounds(bounds, options);
+    fitZoom = camera?.zoom ?? map.getZoom();
+    const duration = animate && visible && !reducedMotion() ? 600 : 0;
+    quiet++;
+    try {
+      map.fitBounds(bounds, { ...options, duration });
+    } finally {
+      quiet--;
+    }
+    fitted = true;
+    if (duration === 0) tellView();
+  };
+
+  const applySnap = () => {
+    if (!loaded) return;
+    source(SRC_SNAP)?.setData((trip ? snapLinks(trip.route, ends.from, ends.to) : EMPTY_COLLECTION) as never);
   };
 
   const applyTrip = () => {
     if (!loaded) return;
     popup?.remove();
     if (!trip) {
-      for (const id of [SRC_ROUTE, SRC_DARK, SRC_STOPS, SRC_FUEL]) source(id)?.setData(EMPTY_COLLECTION as never);
+      for (const id of [SRC_ROUTE, SRC_DARK, SRC_STOPS, SRC_FUEL, SRC_SNAP, SRC_FOCUS]) source(id)?.setData(EMPTY_COLLECTION as never);
       fittedRoute = null;
+      fitted = false;
       return;
     }
     const { route, spans, stops, fuel } = trip;
@@ -377,20 +472,75 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
     source(SRC_DARK)?.setData(darkFeatures(route, spans) as never);
     source(SRC_STOPS)?.setData(stopFeatures(stopMarks(route, stops, (d) => pointAtDist(route, d))) as never);
     source(SRC_FUEL)?.setData(fuelFeatures(fuel) as never);
+    applySnap();
+    applyFocus(false);
     if (fittedRoute !== route) {
       fittedRoute = route;
       fit(true);
     }
   };
 
+  /* The point or stretch the results column points at (desktop). */
+
+  let revealTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Pan (never zoom in) so the focus is on screen, if it is not. */
+  const reveal = () => {
+    if (!loaded || !trip || !focus || !visible) return;
+    const fc = focusFeatures(trip.route, focus);
+    const g = fc.features[0]?.geometry;
+    if (!g) return;
+    const pts: LonLat[] = g.type === 'Point' ? [g.coordinates] : g.coordinates;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    const margin = 24;
+    const px = pts.map((c) => map.project(c));
+    const inside = px.every((p) => p.x >= margin && p.y >= margin && p.x <= w - margin && p.y <= h - margin);
+    if (inside) return;
+    const duration = reducedMotion() ? 0 : 400;
+    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const p of px) {
+      x0 = Math.min(x0, p.x);
+      y0 = Math.min(y0, p.y);
+      x1 = Math.max(x1, p.x);
+      y1 = Math.max(y1, p.y);
+    }
+    if (x1 - x0 <= w - 2 * margin && y1 - y0 <= h - 2 * margin) {
+      map.easeTo({ center: map.unproject([(x0 + x1) / 2, (y0 + y1) / 2]), duration });
+      return;
+    }
+    let [w0, s0, e0, n0] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [lon, lat] of pts) {
+      w0 = Math.min(w0, lon);
+      e0 = Math.max(e0, lon);
+      s0 = Math.min(s0, lat);
+      n0 = Math.max(n0, lat);
+    }
+    map.fitBounds(
+      [
+        [w0, s0],
+        [e0, n0],
+      ],
+      { padding: margin + 16, maxZoom: map.getZoom(), duration },
+    );
+  };
+
+  const applyFocus = (move: boolean) => {
+    if (!loaded) return;
+    source(SRC_FOCUS)?.setData((trip ? focusFeatures(trip.route, focus) : EMPTY_COLLECTION) as never);
+    clearTimeout(revealTimer);
+    // A pointer sweeping down the timeline should not drag the map along: wait for it to rest.
+    if (move && focus) revealTimer = setTimeout(reveal, 160);
+  };
+
   map.on('load', () => {
     loaded = true;
-    addImages(map);
+    addImages(map, theme);
     applyOutline();
     applyPlaces();
     applyTrip();
     loadRoads();
-    opts.onZoom?.(map.getZoom());
+    tellView();
     // 'load' comes before the trip is drawn (its GeoJSON is parsed in a worker and the
     // tiles of the fitted view are still on their way), and revealing the canvas then
     // swaps the overview, which already shows the route, for an empty box. Say 'ready'
@@ -405,11 +555,14 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
     const readyTimer = setTimeout(tell, READY_WAIT_MS);
     map.once('idle', tell);
   });
+  map.on('movestart', () => {
+    if (quiet === 0) fitted = false;
+  });
   map.on('moveend', () => {
     scheduleRoads();
-    opts.onZoom?.(map.getZoom());
+    tellView();
   });
-  map.on('styleimagemissing', () => addImages(map));
+  map.on('styleimagemissing', () => addImages(map, theme));
 
   /* A tapped stop: its name, time and weather in a small popover. */
 
@@ -457,6 +610,7 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
       .setLngLat(hit.lngLat)
       .setDOMContent(el)
       .addTo(map);
+    opts.onStop?.(stop.distM);
   });
   map.on('mousemove', (e) => {
     map.getCanvas().style.cursor = stopNear(e.point.x, e.point.y) ? 'pointer' : '';
@@ -479,8 +633,25 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
     opts.onStatus?.('ready');
   });
 
-  // The container changes size with the layout (phone ↔ desktop).
-  const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => map.resize());
+  // The container changes size with the layout (phone ↔ desktop, the panel settling to
+  // its final height). While the view is still the route's fit, fit again to the new size,
+  // so both ends stay on screen.
+  let resizeRaf = 0;
+  const onResize = () => {
+    cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => {
+      const keep = fitted;
+      quiet++;
+      try {
+        map.resize();
+      } finally {
+        quiet--;
+      }
+      if (keep && trip && loaded) fit(false);
+      else tellView();
+    });
+  };
+  const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize);
   ro?.observe(container);
 
   return {
@@ -494,6 +665,7 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
       for (const u of paintUpdates(theme)) {
         if (map.getLayer(u.layer)) map.setPaintProperty(u.layer, u.prop as never, u.value as never);
       }
+      if (map.hasImage(IMG_FUEL)) map.updateImage(IMG_FUEL, fuelImage(theme));
     },
     setPlaces(next) {
       places = next;
@@ -510,19 +682,33 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
       applyTrip();
       if (changed) applyPlaces();
     },
+    setEnds(from, to) {
+      if (from === ends.from && to === ends.to) return;
+      const before = snapPlaces().join(';');
+      ends = { from, to };
+      applySnap();
+      // A connector that appears or goes changes what the fit has to show.
+      if (fitted && loaded && trip && snapPlaces().join(';') !== before) fit(false);
+    },
     setInsets(next) {
       insets = next;
     },
     setVisible(next) {
       if (next === visible) return;
       visible = next;
-      if (visible) map.resize();
+      if (visible) onResize();
+    },
+    setFocus(next) {
+      focus = next;
+      applyFocus(true);
     },
     fitTrip() {
       fit(true);
     },
     destroy() {
       clearTimeout(roadsTimer);
+      clearTimeout(revealTimer);
+      cancelAnimationFrame(resizeRaf);
       roadsGen++;
       ro?.disconnect();
       map.remove();

@@ -11,7 +11,7 @@ import { PlannerPage } from '../features/planner/PlannerPage';
 import { NotFound } from '../features/notfound/NotFound';
 import { useDock, useDockMessage } from '../ui/dock';
 import { announce, attachLiveRegion } from './announce';
-import { ABOUT_HASH, lastPlannerHash, useLocation, type Screen } from './router';
+import { ABOUT_HASH, PLANNER_HASH, currentLocation, lastPlannerHash, useLocation, type Screen } from './router';
 import { ThemeMenu } from './ThemeMenu';
 import { useTheme } from './theme';
 
@@ -21,6 +21,40 @@ const TITLES: Record<Exclude<Screen, 'planner'>, string> = {
   about: 'Замчийн тухай',
   notfound: 'Хуудас олдсонгүй · Замч',
 };
+
+/**
+ * Where each plan was scrolled to, by its hash: coming back from the About
+ * page (back button, the wordmark, the link at its end) reopens the plan
+ * where it was left. Phones scroll the window; from 1024 px the column
+ * (<main>) scrolls.
+ */
+interface ScrollSpot {
+  win: number;
+  main: number;
+}
+const planScroll = new Map<string, ScrollSpot>();
+
+function plannerKey(): string {
+  return location.hash || PLANNER_HASH;
+}
+
+/** After the plan has been laid out (next frame), and once more if it was still too short to reach the spot. */
+function restoreScroll(spot: ScrollSpot, main: HTMLElement | null): void {
+  const apply = () => {
+    window.scrollTo(0, spot.win);
+    if (main) main.scrollTop = spot.main;
+  };
+  const reached = () => Math.abs(window.scrollY - spot.win) < 2 && (!main || Math.abs(main.scrollTop - spot.main) < 2);
+  requestAnimationFrame(() => {
+    apply();
+    if (reached()) return;
+    const at = { win: window.scrollY, main: main?.scrollTop ?? 0 };
+    setTimeout(() => {
+      // Only if the reader has not scrolled in the meantime.
+      if (window.scrollY === at.win && (main?.scrollTop ?? 0) === at.main) apply();
+    }, 300);
+  });
+}
 
 export function App() {
   const loc = useLocation();
@@ -41,7 +75,25 @@ export function App() {
     applyUpdate ? { text: UPDATE_READY, action: { label: 'Шинэчлэх', onClick: () => applyUpdate() } } : null,
   );
 
-  // Moving between screens: start at the top and put focus on the new content.
+  // While a plan is on screen, remember how far it is scrolled.
+  useEffect(() => {
+    if (loc.screen !== 'planner') return;
+    const m = main.current;
+    const onScroll = () => {
+      // The page being left clamps the scroll as it shrinks; that is not the plan's.
+      if (currentLocation().screen !== 'planner') return;
+      planScroll.set(plannerKey(), { win: window.scrollY, main: m?.scrollTop ?? 0 });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    m?.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      m?.removeEventListener('scroll', onScroll);
+    };
+  }, [loc.screen]);
+
+  // Moving between screens: start at the top (or, back on a plan, where it
+  // was left) and put focus on the new content.
   useEffect(() => {
     if (previous.current === loc.screen) return;
     previous.current = loc.screen;
@@ -49,6 +101,8 @@ export function App() {
     if (main.current) main.current.scrollTop = 0;
     main.current?.focus({ preventScroll: true });
     if (loc.screen !== 'planner') document.title = TITLES[loc.screen];
+    const spot = loc.screen === 'planner' ? planScroll.get(plannerKey()) : undefined;
+    if (spot && (spot.win > 0 || spot.main > 0)) restoreScroll(spot, main.current);
   }, [loc.screen]);
 
   return (

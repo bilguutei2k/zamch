@@ -5,10 +5,12 @@
  */
 
 import type { AlongItem, FuelStation, HazardKind, HazardSpan, Place, Route, Surface, TimelineStop } from '../contracts';
-import { formatTemp, formatTime, formatWind, hazardTone } from '../lib/format';
+import { conditionsLine } from '../features/planner/results/logic';
+import { surfacesPresent } from '../features/planner/results/marks';
+import { formatTime, hazardTone, SNAP_NOTE_M } from '../lib/format';
 import { haversineM } from '../lib/geo';
 import { sortedCopy } from '../ui/sort';
-import { sliceByDist, type LonLat } from './geometry';
+import { pointAtDist, sliceByDist, type LonLat } from './geometry';
 
 interface Feature<G, P> {
   type: 'Feature';
@@ -37,6 +39,49 @@ export const EMPTY_COLLECTION: FeatureCollection<never, never> = collection([]);
 
 const LABEL_KINDS = new Set(['capital', 'aimag', 'town', 'village']);
 
+/**
+ * Aimag centres from the most to the least populous, by the `population`
+ * tag OpenStreetMap carries on each centre (Geofabrik extract of 2026-12-05;
+ * places.json gives them all the same rank). It only decides which label
+ * gives way when two cannot both be shown. Өлгий has no tag there and comes
+ * last. (The same order the overview uses.)
+ */
+export const AIMAG_CENTRES_BY_SIZE = [
+  'Эрдэнэт',
+  'Дархан',
+  'Чойбалсан',
+  'Мөрөн',
+  'Баянхонгор',
+  'Ховд',
+  'Арвайхээр',
+  'Улаангом',
+  'Цэцэрлэг',
+  'Сайншанд',
+  'Сүхбаатар',
+  'Даланзадгад',
+  'Чингис хот',
+  'Улиастай',
+  'Алтай',
+  'Баруун-Урт',
+  'Зуунмод',
+  'Булган',
+  'Мандалговь',
+  'Чойр',
+  'Өлгий',
+];
+
+/** 0…20, larger for a more populous aimag centre; −1 for any other place. */
+export function centreSize(p: { readonly kind: string; readonly name: string } | null | undefined): number {
+  if (p?.kind !== 'aimag') return -1;
+  const i = AIMAG_CENTRES_BY_SIZE.indexOf(p.name);
+  return i < 0 ? -1 : AIMAG_CENTRES_BY_SIZE.length - 1 - i;
+}
+
+/** A place's weight for label placement: its rank, aimag centres split by size. */
+function labelRank(p: Place): number {
+  return p.rank + Math.max(0, centreSize(p)) / 25;
+}
+
 /** Settlements for map labels: capital, aimag centres, towns, villages. */
 export function placeFeatures(
   places: readonly Place[],
@@ -48,7 +93,7 @@ export function placeFeatures(
     out.push({
       type: 'Feature',
       geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
-      properties: { name: p.name, kind: p.kind, rank: p.rank },
+      properties: { name: p.name, kind: p.kind, rank: labelRank(p) },
     });
   }
   return collection(out);
@@ -180,9 +225,12 @@ export function darkFeatures(route: Route, spans: readonly HazardSpan[]): Featur
   );
 }
 
-/** Stops worth naming at any zoom: the capital, aimag centres and passes. */
+/**
+ * Stops named at any zoom: the capital and aimag centres. Towns and passes
+ * are named from zoom 7, so the whole-route view carries the ends and the
+ * aimag centres only.
+ */
 export function isMainStop(s: TimelineStop): boolean {
-  if (s.kind === 'pass') return true;
   return s.kind === 'place' && (s.place?.kind === 'capital' || s.place?.kind === 'aimag');
 }
 
@@ -267,7 +315,8 @@ export function stopMarks(route: Route, stops: readonly TimelineStop[], pointAt:
       lon,
       lat,
       label: stopLabel(s),
-      sort: main ? 10 : 100 - Math.min(90, s.place?.rank ?? 0),
+      // The more prominent place is placed first: the capital, aimag centres, towns, villages, passes.
+      sort: 200 - Math.min(150, s.place ? labelRank(s.place) : 25),
       place: labelPlace(route, s.distM, pointAt),
       stop: i,
     });
@@ -287,14 +336,12 @@ export function stopFeatures(marks: readonly StopMark[]): FeatureCollection<Poin
 
 /**
  * What a tapped stop says on the map: «Хөтөл 09:39» and, when the forecast
- * reaches that moment, «−30° · салхи 3 м/с».
+ * reaches that moment, the timeline's own weather line
+ * («−26° · үүлэрхэг · мэдрэгдэх −30° · салхигүй»).
  */
 export function stopSummary(s: TimelineStop): { title: string; weather: string | null } {
   const c = s.conditions;
-  return {
-    title: stopLabel(s),
-    weather: c ? `${formatTemp(c.temp)} · салхи ${formatWind(c.wind)}` : null,
-  };
+  return { title: stopLabel(s), weather: c ? conditionsLine(c) : null };
 }
 
 export function fuelFeatures(fuel: readonly AlongItem<FuelStation>[]): FeatureCollection<Point, { name: string }> {
@@ -320,8 +367,13 @@ export interface LegendFacts {
 
 const SURFACE_ORDER: Surface[] = ['paved', 'unpaved', 'unknown'];
 
-export function legendFacts(route: Route, spans: readonly HazardSpan[], order: readonly HazardKind[]): LegendFacts {
-  const present = new Set(surfaceRuns(route).filter((r) => r.toM - r.fromM > 0.5).map((r) => r.surface));
+/** The legend lists the surfaces the summary and the trip strip list (the same SURFACE_MIN_M rule). */
+export function legendFacts(
+  route: Pick<Route, 'surfaceM'>,
+  spans: readonly HazardSpan[],
+  order: readonly HazardKind[],
+): LegendFacts {
+  const present = new Set(surfacesPresent(route));
   const hazards: LegendFacts['hazards'] = [];
   for (const kind of order) {
     if (kind === 'dark') continue;
@@ -333,4 +385,79 @@ export function legendFacts(route: Route, spans: readonly HazardSpan[], order: r
     dark: spans.some((s) => s.kind === 'dark' && s.toDistM > s.fromDistM),
     hazards,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Where the road ends short of the chosen place                       */
+/* ------------------------------------------------------------------ */
+
+/** A chosen end of the trip (the planner's endpoint), as the map knows it. */
+export interface PlaceAt {
+  lat: number;
+  lon: number;
+}
+
+/**
+ * Dashed connectors from a route end to the chosen place, where the road
+ * network ends more than SNAP_NOTE_M short of it (the summary says so in
+ * words, src/lib/format.ts snapNote). An end is only joined when the place
+ * given is the one this route was planned for: its distance from the route
+ * end matches the route's own snap distance (it can lag while a new route is
+ * on its way). Each connector is a line plus a point at the place.
+ */
+export function snapLinks(route: Route, from: PlaceAt | null, to: PlaceAt | null): FeatureCollection<LineString | Point, { end: 'from' | 'to' }> {
+  const ends = routeEnds(route);
+  const out: Feature<LineString | Point, { end: 'from' | 'to' }>[] = [];
+  if (ends.length < 2) return collection(out);
+  const pairs = [
+    { end: 'from' as const, place: from, at: ends[0], snapM: route.snap.fromM },
+    { end: 'to' as const, place: to, at: ends[1], snapM: route.snap.toM },
+  ];
+  for (const { end, place, at, snapM } of pairs) {
+    if (!place || !(snapM > SNAP_NOTE_M)) continue;
+    const d = haversineM(place.lat, place.lon, at.lat, at.lon);
+    if (Math.abs(d - snapM) > Math.max(250, snapM * 0.1)) continue;
+    const a: LonLat = end === 'from' ? [place.lon, place.lat] : [at.lon, at.lat];
+    const b: LonLat = end === 'from' ? [at.lon, at.lat] : [place.lon, place.lat];
+    out.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [a, b] }, properties: { end } });
+    out.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [place.lon, place.lat] }, properties: { end } });
+  }
+  return collection(out);
+}
+
+/** The route's box grown to take in the points given (the places at the end of connectors). */
+export function boxWith(bbox: Route['bbox'], points: readonly LonLat[]): Route['bbox'] {
+  let [w, s, e, n] = bbox;
+  for (const [lon, lat] of points) {
+    w = Math.min(w, lon);
+    e = Math.max(e, lon);
+    s = Math.min(s, lat);
+    n = Math.max(n, lat);
+  }
+  return [w, s, e, n];
+}
+
+/* ------------------------------------------------------------------ */
+/* What the results column points at (desktop)                         */
+/* ------------------------------------------------------------------ */
+
+/** A point (fromM only) or a stretch of the route, in metres from its start. */
+export interface Along {
+  fromM: number;
+  toM?: number;
+}
+
+/**
+ * The point or stretch as GeoJSON: a Point for a point (or a stretch too
+ * short to see), a LineString for a stretch. Distances are clamped to the route.
+ */
+export function focusFeatures(route: Route, focus: Along | null): FeatureCollection<LineString | Point, object> {
+  if (!focus || route.cumDistM.length === 0) return collection([]);
+  const total = route.cumDistM[route.cumDistM.length - 1];
+  const a = Math.max(0, Math.min(total, focus.fromM));
+  const b = focus.toM === undefined ? a : Math.max(0, Math.min(total, focus.toM));
+  if (Math.abs(b - a) < 50) {
+    return collection([{ type: 'Feature', geometry: { type: 'Point', coordinates: pointAtDist(route, (a + b) / 2) }, properties: {} }]);
+  }
+  return collection([{ type: 'Feature', geometry: { type: 'LineString', coordinates: sliceByDist(route, a, b) }, properties: {} }]);
 }

@@ -2,7 +2,7 @@
 """Validate public/data/* and write pipeline/REPORT.md.
 
 The graph is read back with a decoder written from docs/ARCHITECTURE.md
-("graph.bin format v1") alone; nothing here imports the pipeline's writer.
+("graph.bin format v2") alone; nothing here imports the pipeline's writer.
 
 Checks: header and section layout, value ranges, connectivity, shape
 reconstruction (every delta, the step to node B, deviation from the
@@ -27,6 +27,7 @@ import re
 import struct
 import sys
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,14 +41,14 @@ REPORT = HERE / "REPORT.md"
 
 # Hand-written investigation of the flagged rows, dated to the extract it was written for.
 # The distance table itself is recomputed on every run; update these notes when it changes.
-DEVIATION_NOTES = """### Notes on the deviations (written for the extract of 2026-12-05; the table above is regenerated on every run)
+DEVIATION_NOTES = """### Notes on the deviations (written for the extract of 2026-12-05 and its rebuild of 2026-12-08; the table above is regenerated on every run)
 
 - **Эрдэнэт, −15% against both lists: a real shortcut, not a missing link.** The shortest route (316 km) leaves Ulaanbaatar to the north on unpaved roads, runs «Jargalant – Bornuur» (36 km, unclassified, unpaved) and «Борнуур – Батсүмбэр» (17.5 km, tertiary, unpaved), crosses the Дархан highway, then takes about 75 km of tertiary roads with unpaved or untagged surface past Жаргалант (Төв) before joining the paved A1001 (Дархан – Эрдэнэт) at 49.11° N 105.38° E. Forcing a strong preference for paved roads (unpaved ×10, unknown ×6, below primary ×1.5) gives 382 km (69% paved, the rest untagged), +3% against the published 371/373 km. The published figures follow the highway through the Дархан road junction. The shortest path uses a rural shortcut that only someone choosing it on purpose would drive. Which of the two the app shows depends on the routing track's speed table.
 - **The far west is 6–15% shorter than published for the same reason.** For Өлгий, Ховд, Улаангом, Алтай and Улиастай, 40–77% of the shortest route is unpaved or untagged track. The *main roads* route, which stays on paved highway, comes out 2–3% longer than list A and 1–4% shorter than list B for all five: Өлгий 1682 km (A 1636, B 1709), Ховд 1460 (1425, 1487), Улаангом 1367 (1336, 1417), Алтай 1024 (1001, 1037), Улиастай 1011 (984, 1023). So the paved network in OSM matches the published road lengths well.
 - **Чойбалсан: shortest 646 km matches both lists (−1% / −2%); the main-roads proxy (755 km) does not.** Part of the direct road east of Чингис хот has no paved surface tag in OSM, so the proxy's surface penalty sends it on a 100 km longer all-paved detour. This shows how much `surface` tags drive the result. It says nothing about the graph's lengths.
 - **Мөрөн: the two lists disagree (671 vs 779 km).** Our shortest is 619 km, of which 44% is unpaved tertiary road through Архангай («Khairkhan – Elziit», «Erdenemandal – Khairkhan»). The main-roads route is 712 km. The 671 km figure in list A is probably the older direct route and 779 km the paved route through Эрдэнэт and Булган.
 - **Эрдэнэт, Булган, Мөрөн by the app's speed model (review finding truth-15).** The paved-preferring route avoids «Баянгол - Хөтөл», about 53 km of highway=tertiary in two ways, w819818764 (45.5 km) and w224934844 (7.7 km), both `surface=ground`, `source=bing`, and goes round by the Дархан junction, about 46 km longer. The pipeline keeps the tag as it is. If that road is paved now, the fix belongs in OSM (`surface=asphalt` on both ways); the next weekly build picks it up.
-- **Unknown surface on major roads.** 268 km of trunk, 225 km of primary and 480 km of secondary road have no `surface` tag, including about half of the УБ – Дархан highway (hence «Дархан: 60% not paved» in the shortest column). Treating `unknown` on trunk and primary like `unpaved` would push routes off the main highways."""
+- **Unknown surface on major roads.** Before gap filling, 268 km of trunk and 225 km of primary road had no `surface` tag, including about half of the УБ – Дархан highway, tagged way by way. The pipeline now writes 126 km of it as paved (see "Surface gaps on main roads" above): УБ → Дархан by the app's speed model went from 107 km paved / 118 km unknown (4.0 h) to 197 / 29 km (3.8 h). What is left on that road is the northbound carriageway between 48.70° N and 48.85° N: w1335068218 (A0401, 17.9 km, no surface) runs into w1334999344 (trunk, 10.4 km, no ref, no name, no surface), so the run does not end on paved road of its own number. Adding `ref=А0401` and `surface=asphalt` to both ways in OSM, if that is what is on the ground, closes it. 146 km of trunk, 221 km of primary and 480 km of secondary road remain untagged; treating `unknown` on trunk and primary like `unpaved` would push routes off the main highways."""
 
 EARTH_RADIUS_M = 6371008.8
 RAD = math.pi / 180
@@ -125,7 +126,7 @@ def haversine(lat1, lon1, lat2, lon2):
 
 
 # ---------------------------------------------------------------------------
-# Independent decoder of graph.bin format v1
+# Independent decoder of graph.bin format v2
 # ---------------------------------------------------------------------------
 
 
@@ -157,54 +158,85 @@ class Graph:
     padding_ok: bool
 
 
+def _planes(raw: bytes, width: int, count: int) -> np.ndarray:
+    """Undo the byte shuffle: `width` planes of `count` bytes -> little-endian unsigned values."""
+    planes = np.frombuffer(raw, dtype=np.uint8).reshape(width, count).astype(np.uint64)
+    out = np.zeros(count, dtype=np.uint64)
+    for k in range(width):
+        out |= planes[k] << np.uint64(8 * k)
+    return out
+
+
+def _unzigzag(z: np.ndarray) -> np.ndarray:
+    z = z.astype(np.int64)
+    return (z >> 1) ^ -(z & 1)
+
+
 def decode(buf: bytes) -> Graph:
     if len(buf) < 64:
         raise FormatError("shorter than the 64-byte header")
     if buf[0:4] != b"ZMCH":
         raise FormatError(f"bad magic {buf[0:4]!r}")
-    version, N, E, G, K, blob_len, scale, main_nodes = struct.unpack_from("<8I", buf, 4)
-    if version != 1:
+    version, N, E, G, K, blob_len, scale, main_nodes, L = struct.unpack_from("<9I", buf, 4)
+    if version != 2:
         raise FormatError(f"version {version}")
-    if any(buf[36:64]):
+    if any(buf[40:64]):
         raise FormatError("reserved header bytes are not zero")
     pos = 64
     offsets: dict[str, int] = {}
     padding_ok = True
 
-    def section(name: str, dtype: str, count: int) -> np.ndarray:
+    def section(name: str, size: int) -> bytes:
         nonlocal pos, padding_ok
         aligned = (pos + 3) & ~3
         if any(buf[pos:aligned]):
             padding_ok = False
         pos = aligned
-        size = np.dtype(dtype).itemsize * count
         if pos + size > len(buf):
             raise FormatError(f"section {name} runs past the end of the file")
         offsets[name] = pos
-        arr = np.frombuffer(buf, dtype=dtype, count=count, offset=pos)
+        out = buf[pos : pos + size]
         pos += size
-        return arr
+        return out
 
-    node_lat = section("nodeLat", "<i4", N)
-    node_lon = section("nodeLon", "<i4", N)
-    edge_a = section("edgeA", "<u4", E)
-    edge_b = section("edgeB", "<u4", E)
-    edge_len = section("edgeLen", "<f4", E)
-    edge_name = section("edgeName", "<u4", E)
-    edge_geom = section("edgeGeom", "<u4", E + 1)
-    dlat = section("shapeDLat", "<i2", G)
-    dlon = section("shapeDLon", "<i2", G)
-    edge_class = section("edgeClass", "u1", E)
-    edge_flags = section("edgeFlags", "u1", E)
-    name_offsets = section("nameOffsets", "<u4", K + 1)
-    blob = section("names", "u1", blob_len).tobytes()
+    # Node coordinates: zigzag differences from the previous node (the first from 0).
+    node_lat = np.cumsum(_unzigzag(_planes(section("nodeLat", 4 * N), 4, N)))
+    node_lon = np.cumsum(_unzigzag(_planes(section("nodeLon", 4 * N), 4, N)))
+    if N and (np.abs(node_lat).max() >= 2**31 or np.abs(node_lon).max() >= 2**31):
+        raise FormatError("node coordinate outside i32")
+    # Endpoints: A as differences from the previous edge's A, B as B - A, both mod 2^32.
+    edge_a = np.cumsum(_planes(section("edgeA", 4 * E), 4, E)) & np.uint64(0xFFFFFFFF)
+    edge_b = (edge_a + _planes(section("edgeB", 4 * E), 4, E)) & np.uint64(0xFFFFFFFF)
+    len16 = _planes(section("edgeLen", 2 * E), 2, E)
+    overflow = _planes(section("edgeLenOverflow", 4 * L), 4, L)
+    escaped = np.flatnonzero(len16 == 0xFFFF)
+    if len(escaped) != L:
+        raise FormatError(f"{len(escaped)} edges point to the length overflow table, header says {L}")
+    edge_len = len16.astype(np.float64)
+    edge_len[escaped] = overflow.astype(np.float64)
+    edge_name = np.frombuffer(section("edgeName", 2 * E), dtype="<u2")
+    counts = _planes(section("edgeShapeCount", 4 * E), 4, E).astype(np.int64)
+    edge_geom = np.concatenate(([0], np.cumsum(counts))).astype(np.int64)
+    if edge_geom[-1] != G:
+        raise FormatError(f"shape counts add up to {edge_geom[-1]}, header says {G}")
+    dlat = _unzigzag(_planes(section("shapeDLat", 2 * G), 2, G))
+    dlon = _unzigzag(_planes(section("shapeDLon", 2 * G), 2, G))
+    if G and (np.abs(dlat).max() > 32767 or np.abs(dlon).max() > 32767):
+        raise FormatError("shape delta outside i16")
+    edge_class = np.frombuffer(section("edgeClass", E), dtype="u1")
+    edge_flags = np.frombuffer(section("edgeFlags", E), dtype="u1")
+    name_len = _planes(section("nameLength", 4 * K), 4, K).astype(np.int64)
+    blob = section("names", blob_len)
     if pos != len(buf):
         raise FormatError(f"{len(buf) - pos} unexpected bytes after the name blob")
-    if name_offsets[0] != 0 or name_offsets[-1] != blob_len or np.any(np.diff(name_offsets.astype(np.int64)) <= 0):
-        raise FormatError("name offsets are not strictly increasing from 0 to the blob length")
-    names = [blob[name_offsets[i] : name_offsets[i + 1]].decode("utf-8") for i in range(K)]
+    if np.any(name_len <= 0) or int(name_len.sum()) != blob_len:
+        raise FormatError("name lengths are not all positive or do not add up to the blob length")
+    name_off = np.concatenate(([0], np.cumsum(name_len))).tolist()
+    names = [blob[name_off[i] : name_off[i + 1]].decode("utf-8") for i in range(K)]
     return Graph(
-        N, E, G, K, scale, main_nodes, node_lat, node_lon, edge_a, edge_b, edge_len, edge_name, edge_geom, dlat, dlon,
+        N, E, G, K, scale, main_nodes,
+        node_lat.astype(np.int32), node_lon.astype(np.int32), edge_a.astype(np.uint32), edge_b.astype(np.uint32),
+        edge_len.astype(np.float32), edge_name.astype(np.uint32), edge_geom.astype(np.uint32), dlat.astype(np.int16), dlon.astype(np.int16),
         edge_class, edge_flags, names, offsets, padding_ok,
     )
 
@@ -260,6 +292,10 @@ def structural_checks(g: Graph, checks: Checks) -> tuple[np.ndarray, np.ndarray,
     checks.add("every section 4-byte aligned, zero padding", all(o % 4 == 0 for o in g.section_offsets.values()) and g.padding_ok)
     checks.add("edge endpoints < N", bool(np.all(g.edge_a < g.N) and np.all(g.edge_b < g.N)))
     checks.add("no self-loop edges", bool(np.all(g.edge_a != g.edge_b)), f"{int(np.sum(g.edge_a == g.edge_b))} loops")
+    checks.add(
+        "edges sorted by A with A < B (keeps the v2 differences small)",
+        bool(np.all(np.diff(g.edge_a.astype(np.int64)) >= 0) and np.all(g.edge_a < g.edge_b)),
+    )
     eg = g.edge_geom.astype(np.int64)
     checks.add("edgeGeom starts at 0, ends at G, never decreases", eg[0] == 0 and eg[-1] == g.G and bool(np.all(np.diff(eg) >= 0)))
     checks.add("edge lengths finite and >= 0", bool(np.all(np.isfinite(g.edge_len)) and np.all(g.edge_len >= 0)))
@@ -648,7 +684,7 @@ def main() -> int:
     t0 = time.time()
     checks = Checks()
     files = {
-        "graph": DATA / "graph.bin.gz",
+        "graph": DATA / "graph2.bin.gz",
         "places": DATA / "places.json",
         "fuel": DATA / "fuel.json",
         "outline": DATA / "outline.json",
@@ -662,11 +698,16 @@ def main() -> int:
     buf = gzip.decompress(raw_gz)
     try:
         g = decode(buf)
-        checks.add("graph.bin.gz decodes (magic, version, sections, exact length)", True, f"{len(buf)} bytes")
+        checks.add("graph2.bin.gz decodes (magic, version 2, sections, exact length)", True, f"{len(buf)} bytes")
     except (FormatError, UnicodeDecodeError) as err:
-        checks.add("graph.bin.gz decodes", False, str(err))
+        checks.add("graph2.bin.gz decodes", False, str(err))
         write_report(checks, {}, t0)
         return 1
+    bounds = sorted(g.section_offsets.items(), key=lambda kv: kv[1]) + [("end", len(buf))]
+    sections = []
+    for (name, start), (_, nxt) in zip(bounds[:-1], bounds[1:]):
+        part = buf[start:nxt]
+        sections.append((name, len(part), len(zlib.compress(part, 9))))
     slat, slon, owner = structural_checks(g, checks)
     geo_info = geometry_checks(g, slat, slon, owner, checks)
     builtup_info = builtup_checks(g, slat, slon, owner, checks)
@@ -811,6 +852,7 @@ def main() -> int:
             "worst": worst,
             "route_s": route_s,
             "gz": len(raw_gz),
+            "sections": sections,
             "raw": len(buf),
         },
         t0,
@@ -848,7 +890,7 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
     L.append("## Files and budget")
     L.append("")
     rows = [
-        ["graph.bin.gz", fmt_int(sizes["graph"]), fmt_int(BUDGET["graph"]), f"{sizes['graph'] / BUDGET['graph'] * 100:.0f}%", f"{fmt_int(ctx['raw'])} bytes uncompressed"],
+        ["graph2.bin.gz", fmt_int(sizes["graph"]), fmt_int(BUDGET["graph"]), f"{sizes['graph'] / BUDGET['graph'] * 100:.0f}%", f"{fmt_int(ctx['raw'])} bytes uncompressed"],
         ["places.json", fmt_int(sizes["places"]), fmt_int(BUDGET["places"]), f"{sizes['places'] / BUDGET['places'] * 100:.0f}%", f"{len(ctx['places'])} places"],
         ["fuel.json", fmt_int(sizes["fuel"]), fmt_int(BUDGET["fuel"]), f"{sizes['fuel'] / BUDGET['fuel'] * 100:.0f}%", f"{len(ctx['fuel'])} stations"],
         ["outline.json", fmt_int(sizes["outline"]), fmt_int(BUDGET["outline"]), f"{sizes['outline'] / BUDGET['outline'] * 100:.0f}%", ctx["outline"].get("summary", "")],
@@ -895,6 +937,25 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
             f"{fmt_int(gstats.get('full_res_inner_points', 0))} OSM inner vertices -> {fmt_int(gstats.get('kept_inner_points', 0))} kept "
             f"({gstats.get('interpolated_points', 0)} interpolated to keep deltas in i16). Lengths stored to the metre."
         )
+        sf = stats.get("surface_fill", {})
+        if sf:
+            before, after = sf.get("trunk_primary_km_before", {}), sf.get("trunk_primary_km_after", {})
+            L.append(
+                f"- Surface gaps on main roads: {fmt_int(sf.get('filled_km', 0))} km of trunk and primary road without a surface tag, in "
+                f"{sf.get('filled_runs', 0)} stretches, written as paved: each lies between paved trunk/primary road of the same number "
+                f"(or name, when it has no number) at both ends, touches no unpaved road of that number and is at most {sf.get('max_run_km', 0):g} km long "
+                f"(the longest filled: {sf.get('longest_filled_km', 0):g} km). Trunk and primary in the main component, before → after: "
+                f"paved {fmt_int(before.get('paved', 0))} → {fmt_int(after.get('paved', 0))} km, unknown {fmt_int(before.get('unknown', 0))} → {fmt_int(after.get('unknown', 0))} km, "
+                f"unpaved {fmt_int(before.get('unpaved', 0))} km unchanged. Untagged stretches left unknown: "
+                + ", ".join(f"{k} {v}" for k, v in sf.get("rejected", {}).items())
+                + (
+                    "; the longest of those that touch paved road at both ends: "
+                    + ", ".join(f"{r['ref']} {r['km']:g} km ({r['reason']})" for r in sf.get("longest_rejected", [])[:5])
+                    if sf.get("longest_rejected")
+                    else ""
+                )
+                + "."
+            )
         attempts = params.get("tolerance_attempts", [])
         if len(attempts) > 1:
             L.append("- Tolerance had to be loosened to fit the budget: " + "; ".join(f"{a['tol_major_m']:g}/{a['tol_minor_m']:g} m -> {fmt_int(a['gz_bytes'])} bytes" for a in attempts))
@@ -919,6 +980,17 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
             f"in total {fmt_int(r['total_decoded_km'])} of {fmt_int(r['total_edgelen_km'])} km."
         )
     L.append("")
+
+    sec = ctx.get("sections") or []
+    if sec:
+        L.append("### graph2.bin sections (format v2)")
+        L.append("")
+        L.append(
+            "Each section compressed on its own with gzip -9, to show where the bytes go; the file is one gzip stream, so its size differs slightly from the sum."
+        )
+        L.append("")
+        L.append(table(["Section", "Raw bytes", "gzip -9 alone"], [[name, fmt_int(raw), fmt_int(gzb)] for name, raw, gzb in sec]))
+        L.append("")
 
     L.append("### Connected components")
     L.append("")
@@ -1035,6 +1107,24 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
         L.append(f"- Aimag centres matched by name and aimag polygon: {21 - len(miss)} of 21" + (f"; missing: {', '.join(miss)}" if miss else "") + ".")
         L.append(f"- Same name within 5 km in the same family (settlement / lake / pass / border / camp), or a settlement area and a settlement of the same kind in the same soum within 10 km (the area's centre can lie off the village: Түнэл), merged: {pst.get('deduplicated', 0)}; e.g. " + "; ".join(pst.get("dedupe_examples", [])[:6]) + ".")
         L.append(f"- Suburbs/neighbourhoods more than 6 km from any city or town, kept as villages: {pst.get('suburbs_outside_towns_as_village', 0)}.")
+        if "soum_centres_promoted_to_town" in pst:
+            ex = pst.get("soum_centres_promoted_examples", [])
+            L.append(
+                f"- Soum centres tagged place=village or hamlet in OSM, written as towns (the soum's admin_centre node, else the settlement named like its soum; "
+                f"one per soum, none where a town already qualifies): {pst.get('soum_centres_promoted_soums', '?')} soums, "
+                f"{pst['soum_centres_promoted_to_town']} OSM objects before node and area copies are merged "
+                f"({pst.get('soum_centres_promoted_via_admin_centre', 0)} of them the admin_centre): " + "; ".join(ex) + "."
+            )
+        if "passes_off_road_dropped" in pst:
+            L.append(
+                f"- Passes more than 2 km from every road of the graph (measured to the road line, not to a node) are left out: "
+                f"{pst['passes_off_road_dropped']} dropped, {pst.get('passes_kept', 0)} kept "
+                f"({pst.get('passes_kept_far_from_node', 0)} of the kept ones are on a road more than 2 km from a junction node); dropped, nearest first: "
+                + "; ".join(pst.get("passes_off_road_examples", [])[:8])
+                + "."
+            )
+        if pst.get("extra_alt"):
+            L.append("- Search names added by hand (`EXTRA_ALT`, each backed by OSM tags): " + "; ".join(pst["extra_alt"]) + ".")
         if pst.get("ub_districts_from_boundaries"):
             L.append(f"- UB districts added from admin_level 6 boundaries (no place node of that name): {', '.join(pst['ub_districts_from_boundaries'])}.")
         drops = pst.get("dropped", {})
@@ -1063,8 +1153,9 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
             L.append(f"- {kind} ({len(items)}): " + ", ".join(f"{p['name']} {p['snapKm']} km" for p in shown) + more + ".")
         L.append("")
         L.append(
-            "Lakes are placed in the middle of the water, most of these passes are mountaineering passes on foot trails, and camps "
-            "and bag centres in the steppe are reached on tracks that are not in OSM. The router still starts or ends on the nearest road."
+            "Lakes are placed in the middle of the water, and camps and bag centres in the steppe are reached on tracks that are not in OSM. "
+            "Distances here are to the nearest graph node (a junction); the router snaps to the nearest point of a road, which can be much closer: "
+            "every pass listed lies within 2 km of a road. The app says so when a route ends more than 2 km short of the chosen place."
         )
     L.append("")
     L.append("### Coverage")

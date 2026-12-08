@@ -1,9 +1,10 @@
 /**
  * Weather at a point of the route and a moment, from the forecast.
  *
- * - Place: the forecast sample point nearest in distance along the route.
- *   Sample points are about 50 km apart (further on very long routes, see
- *   samplePoints) and each is the model's forecast for that place and its
+ * - Place: a named stop's own point when it has one (its own coordinates,
+ *   see samplePoints); otherwise the forecast point nearest in distance
+ *   along the route. Points are at most about 50 km apart (further on very
+ *   long routes) and each is the model's forecast for that place and its
  *   own elevation, so blending two of them would mix a valley and a pass and
  *   show numbers no forecast gave; the nearest one is the honest answer.
  * - Time: linear between hourly values for instantaneous fields (temperature,
@@ -15,7 +16,7 @@
 import type { Conditions, Forecast } from '../contracts';
 import { hazardsFor } from './hazards';
 import { solarAltitude } from './sun';
-import { forecastTable, lerpAngle, lerpNullable, nearestPoint, type ForecastTable } from './table';
+import { forecastTable, lerpAngle, lerpNullable, nearestPoint, stopPoint, type ForecastTable } from './table';
 
 /** Hour indices for a time inside the table: [i, i1] for interpolation with weight f, and k for hourly sums. */
 export function hourIndex(table: ForecastTable, time: number): { i: number; i1: number; f: number; k: number } {
@@ -49,18 +50,22 @@ function positionBetweenPoints(table: ForecastTable, distM: number): { lat: numb
  * Conditions at distance distM along the route at the given time, or
  * undefined outside [first forecast hour, horizon]. Pass `at` with the exact
  * route position when known (used for the solar altitude); otherwise it is
- * interpolated between the forecast points.
+ * interpolated between the forecast points. `stopIds`: the stop's own
+ * point is the first of these the forecast has (a place id, then
+ * START_STOP_ID / END_STOP_ID); without one, the nearest point.
  */
 export function conditionsAt(
   forecast: Forecast,
   distM: number,
   time: number,
   at?: { lat: number; lon: number },
+  stopIds: readonly (string | undefined)[] = [],
 ): Conditions | undefined {
   const t = forecastTable(forecast);
   if (!(time >= t.t0 && time <= t.horizon)) return undefined;
   const { i, i1, f, k } = hourIndex(t, time);
-  const base = nearestPoint(t, distM) * t.nHours;
+  const own = stopPoint(t, stopIds);
+  const base = (own >= 0 ? own : nearestPoint(t, distM)) * t.nHours;
   const a = base + i;
   const b = base + i1;
   const lin = (arr: Float64Array) => arr[a] + (arr[b] - arr[a]) * f;

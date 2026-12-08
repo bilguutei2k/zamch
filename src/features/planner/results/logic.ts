@@ -5,6 +5,7 @@
 
 import type {
   AlongItem,
+  Conditions,
   DepartureOption,
   Forecast,
   ForecastPoint,
@@ -18,27 +19,37 @@ import type {
   TimelineStop,
   TripPlan,
 } from '../../../contracts';
-import { HAZARD_ORDER, STOP_MAX_OFFSET_M } from '../../../forecast';
+import { DEPARTURE_SCORE, HAZARD_ORDER, LONG_TRIP_S, STOP_MAX_OFFSET_M, isNightStart } from '../../../forecast';
 import {
+  EN_DASH,
   capitalize,
   formatDate,
   formatDistance,
   formatDuration,
+  formatCoord,
+  formatInt,
   formatKmRange,
+  formatSnow,
   formatTemp,
   formatTime,
+  formatVisibility,
   formatWind,
   hazardDuring,
   hazardName,
   hazardNameLower,
   hazardPeak,
+  snapNote,
+  weatherText,
   windFrom,
 } from '../../../lib/format';
 import { distanceM } from '../../../lib/geo';
 import { localParts, startOfLocalDay } from '../../../lib/time';
 import { timeAtDist } from '../../../map/geometry';
 import { sortedCopy } from '../../../ui/sort';
-import { dayName, etaText, lowerFirst, timeRangeText, whenText } from './when';
+import { MY_POSITION } from '../copy';
+import { dayName, etaText, lowerFirst, timeRangeText, whenInline, whenText } from './when';
+
+const pad = (n: number) => (n < 10 ? `0${n}` : String(n));
 
 const order = (k: HazardKind) => {
   const i = HAZARD_ORDER.indexOf(k);
@@ -224,7 +235,7 @@ export function coverageSentence(c: Coverage, now: number): string | null {
   }
   if (c.after) {
     const rest = c.totalM - c.toM;
-    const until = c.until !== null ? ` Урьдчилсан мэдээ ${lowerFirst(whenText(c.until, now))} хүртэл хамардаг.` : '';
+    const until = c.until !== null ? ` Урьдчилсан мэдээ ${whenInline(c.until, now, true)} хүртэл хамардаг.` : '';
     parts.push(`Сүүлийн ${formatDistance(rest)}-ийг (${formatKmRange(c.toM, c.totalM)}) урьдчилсан мэдээ хамрахгүй.${until}`);
   }
   return parts.join(' ');
@@ -245,7 +256,7 @@ export function headline(plan: TripPlan, cov: Coverage, now: number): Headline {
   if (cov.state === 'none') {
     const text = cov.before
       ? 'Гарах цаг өнгөрсөн тул энэ аяллыг урьдчилсан мэдээ хамрахгүй. Цаг агаарыг харуулах боломжгүй.'
-      : `Урьдчилсан мэдээ ${lowerFirst(whenText(cov.until ?? plan.departure, now))} хүртэл л хамардаг тул энэ аяллын цаг агаарыг харуулах боломжгүй.`;
+      : `Урьдчилсан мэдээ ${whenInline(cov.until ?? plan.departure, now, true)} хүртэл л хамардаг тул энэ аяллын цаг агаарыг харуулах боломжгүй.`;
     return { text, also: null, coverage: null, tone: 'unknown' };
   }
   const covLine = coverageSentence(cov, now);
@@ -291,6 +302,87 @@ export function windText(wind: number, gust: number, dir: number): string {
   return strongGust ? `${base}, ширүүсэхдээ ${formatWind(gust)}` : base;
 }
 
+/** Feels-like is worth a word only when it differs this much from the air temperature. */
+export const FEELS_DIFF = 3;
+/** Visibility is named below this. */
+export const VISIBILITY_NOTE_M = 5000;
+
+const feelsShown = (c: Conditions) => Math.abs(Math.round(c.feels) - Math.round(c.temp)) >= FEELS_DIFF;
+const snowShown = (c: Conditions) => c.snowfall >= 0.1;
+const visibilityShown = (c: Conditions) => c.visibility !== null && c.visibility < VISIBILITY_NOTE_M;
+
+/**
+ * The weather at a place and moment after its temperature, one fact each:
+ * «үүлэрхэг», «мэдрэгдэх −32°», «салхигүй», «цагт 2 см цас», «үзэгдэх орчин 300 м».
+ */
+export function conditionsFacts(c: Conditions): string[] {
+  const parts = [lowerFirst(weatherText(c.code))];
+  if (feelsShown(c)) parts.push(`мэдрэгдэх ${formatTemp(c.feels)}`);
+  parts.push(windText(c.wind, c.gust, c.windDir));
+  if (snowShown(c)) parts.push(`цагт ${formatSnow(c.snowfall)} цас`);
+  if (visibilityShown(c)) parts.push(`үзэгдэх орчин ${formatVisibility(c.visibility!)}`);
+  return parts;
+}
+
+/**
+ * The whole weather line as plain text, worded as in the timeline:
+ * «−26° · үүлэрхэг · мэдрэгдэх −30° · салхигүй». For the map's stop popover.
+ */
+export function conditionsLine(c: Conditions): string {
+  return [formatTemp(c.temp), ...conditionsFacts(c)].join(' · ');
+}
+
+/** A wind chill (feels-like below the air) this much stronger or weaker than the last line shown is news, °C. */
+export const WX_CHILL_STEP = 3;
+/** So is a wind this much stronger or weaker, m/s, once either is at least WX_WIND_NEWS_MS. */
+export const WX_WIND_STEP = 3;
+export const WX_WIND_NEWS_MS = 5;
+
+/** Clear and mostly clear read the same on the road; so do partly cloudy and overcast. */
+function skyClass(code: number): string {
+  if (code <= 1) return 'clear';
+  if (code <= 3) return 'cloud';
+  return weatherText(code);
+}
+
+const weatherHazards = (c: Conditions) =>
+  c.hazards
+    .filter((h) => h.kind !== 'dark')
+    .map((h) => `${h.kind}${h.severe ? '!' : ''}`)
+    .join(',');
+
+const chill = (c: Conditions) => Math.round(c.feels) - Math.round(c.temp);
+
+/**
+ * Whether the weather at `next` is worth a whole line after the line last
+ * shown (`shown`). Every full row prints its temperature, so a warmer or
+ * colder place is seen without it; the line returns for a different sky, a
+ * wind chill that starts, ends or changes by WX_CHILL_STEP, a wind that
+ * picks up or drops (light winds left out), strong gusts, snow, poor
+ * visibility, or a weather hazard that starts or ends. Darkness has rows of
+ * its own.
+ */
+export function conditionsChanged(shown: Conditions, next: Conditions): boolean {
+  if (skyClass(next.code) !== skyClass(shown.code)) return true;
+  if (feelsShown(next) !== feelsShown(shown)) return true;
+  if (feelsShown(next) && Math.abs(chill(next) - chill(shown)) >= WX_CHILL_STEP) return true;
+  const windier = Math.max(next.wind, shown.wind) >= WX_WIND_NEWS_MS;
+  if (windier && Math.abs(next.wind - shown.wind) >= WX_WIND_STEP) return true;
+  if ((next.gust >= GUST_WORDING_MS) !== (shown.gust >= GUST_WORDING_MS)) return true;
+  if (snowShown(next) !== snowShown(shown) || visibilityShown(next) !== visibilityShown(shown)) return true;
+  return weatherHazards(next) !== weatherHazards(shown);
+}
+
+/**
+ * The length of a stretch as the difference of its ends as printed, so
+ * «572–666 км» is «94 км» and never «95 км»; under a kilometre in metres.
+ */
+export function stretchLength(fromM: number, toM: number): string {
+  const km = Math.round(Math.max(0, toM) / 1000) - Math.round(Math.max(0, fromM) / 1000);
+  if (km >= 1) return `${formatInt(km)} км`;
+  return formatDistance(Math.max(0, toM - fromM));
+}
+
 /** «Замд хамгийн хүйтэн −31°, салхи ширүүсэхдээ 12 м/с.» or null. */
 export function extremesLine(plan: Pick<TripPlan, 'minTemp' | 'maxGust'>, cov: Coverage): string | null {
   const parts: string[] = [];
@@ -308,16 +400,25 @@ export const REST_NOTE_S = 12 * 3600;
 /* Departures                                                          */
 /* ------------------------------------------------------------------ */
 
-/** One line under a departure: what that trip would meet. */
+/** At least a minute, so a condition that rates a departure is never shown as «0 мин». */
+const atLeastMinute = (s: number) => formatDuration(Math.max(60, s));
+
+/**
+ * One line under a departure: what that trip would meet. It names everything
+ * that sets the departure's level (a severe condition, the other conditions,
+ * a night start, the darkness), so the rating and its reason never disagree.
+ */
 export function departureReason(o: DepartureOption): string {
   if (!o.covered) return 'Аяллын сүүлийн хэсгийг урьдчилсан мэдээ хамрахгүй.';
   const parts: string[] = [];
+  if (o.severeS > 0) parts.push(`аюултай нөхцөлд ${atLeastMinute(o.severeS)}`);
   const kinds = sortedCopy(
-    (Object.keys(o.hazardS) as HazardKind[]).filter((k) => k !== 'dark' && (o.hazardS[k] ?? 0) >= 60),
+    (Object.keys(o.hazardS) as HazardKind[]).filter((k) => k !== 'dark' && (o.hazardS[k] ?? 0) > 0),
     (a, b) => order(a) - order(b),
   );
-  for (const k of kinds.slice(0, 2)) parts.push(`${hazardDuring(k)} ${formatDuration(o.hazardS[k]!)}`);
-  if (kinds.length === 0) parts.push('анхаарах цаг агаар байхгүй');
+  for (const k of kinds.slice(0, 2)) parts.push(`${hazardDuring(k)} ${atLeastMinute(o.hazardS[k]!)}`);
+  if (kinds.length === 0 && o.severeS <= 0) parts.push('анхаарах цаг агаар байхгүй');
+  if (isNightStart(o.departure)) parts.push('шөнө гарна');
   parts.push(o.darkS >= 60 ? `харанхуйд ${formatDuration(o.darkS)}` : 'харанхуйд явахгүй');
   if (o.minTemp !== null) parts.push(`хамгийн хүйтэн ${formatTemp(o.minTemp)}`);
   return `${capitalize(parts.join(', '))}.`;
@@ -327,47 +428,63 @@ export type Level = 0 | 1 | 2;
 
 /** Rating words for the three steps, best first. */
 export const LEVEL_WORDS: Record<Level, string> = { 0: 'тохиромжтой', 1: 'дунд зэрэг', 2: 'тохиромжгүй' };
-export const BEST_WORD = 'хамгийн тохиромжтой';
 export const UNCOVERED_WORD = 'урьдчилсан мэдээ хамрахгүй';
 
-/** Three shading steps for the hour grid: 0 = best. Thirds of the range of covered scores. */
-export function scoreLevels(options: readonly DepartureOption[]): Map<number, Level> {
-  const covered = options.filter((o) => o.covered && Number.isFinite(o.score));
-  const out = new Map<number, Level>();
-  if (covered.length === 0) return out;
-  let min = Infinity;
-  let max = -Infinity;
-  for (const o of covered) {
-    min = Math.min(min, o.score);
-    max = Math.max(max, o.score);
-  }
-  for (const o of covered) {
-    const level = max > min ? Math.min(2, Math.floor(((o.score - min) / (max - min)) * 3)) : 0;
-    out.set(o.departure, level as Level);
-  }
-  return out;
+/**
+ * The absolute rating of a departure (DepartureOption.level, set by the
+ * ranking); null when the forecast does not cover the trip. Options built
+ * without a level get the same rule from their own numbers: a severe
+ * condition → 2; any other condition, a night start, or (trips up to
+ * LONG_TRIP_S) more than half of the driving in the dark → 1; else 0.
+ */
+export function optionLevel(o: DepartureOption): Level | null {
+  if (!o.covered) return null;
+  if (o.level !== undefined) return o.level;
+  if (o.severeS > 0) return 2;
+  const durationS = o.arrival - o.departure;
+  const other = (Object.keys(o.hazardS) as HazardKind[]).some((k) => k !== 'dark' && (o.hazardS[k] ?? 0) > 0);
+  if (other || isNightStart(o.departure)) return 1;
+  if (durationS <= LONG_TRIP_S && o.darkS > durationS / 2) return 1;
+  return 0;
 }
 
-/** The lowest score among covered options (the best cells), or null. */
-export function bestScore(options: readonly DepartureOption[]): number | null {
-  let best: number | null = null;
-  for (const o of options) if (o.covered && Number.isFinite(o.score) && (best === null || o.score < best)) best = o.score;
-  return best;
+/** The rating of one option in words: «тохиромжтой», «дунд зэрэг», «тохиромжгүй», or not covered. */
+export function ratingWord(o: DepartureOption): string {
+  const l = optionLevel(o);
+  return l === null ? UNCOVERED_WORD : LEVEL_WORDS[l];
 }
 
-/** The rating of one option in words: «хамгийн тохиромжтой», «дунд зэрэг», … */
-export function ratingWord(o: DepartureOption, level: Level | undefined, best: number | null): string {
-  if (!o.covered) return UNCOVERED_WORD;
-  if (best !== null && o.score === best) return BEST_WORD;
-  return LEVEL_WORDS[level ?? 0];
+/** The line above the numbered list: honest about the rating when no hour is «тохиромжтой». */
+export function bestCaption(best: readonly DepartureOption[]): string {
+  const n = best.length;
+  if (optionLevel(best[0]) === 0) {
+    return n === 1 ? 'Ойрын өдрүүдэд гарахад хамгийн тохиромжтой цаг:' : `Ойрын өдрүүдэд гарахад хамгийн тохиромжтой ${n} хувилбар:`;
+  }
+  return n === 1
+    ? 'Ойрын өдрүүдэд тохиромжтой цаг алга. Харьцангуй дээр нь:'
+    : `Ойрын өдрүүдэд тохиромжтой цаг алга. Харьцангуй дээр ${n} хувилбар:`;
+}
+
+/** The rule behind the three steps, in words, under the grid. Darkness counts only up to LONG_TRIP_S. */
+export function levelRule(durationS: number): string {
+  const night = `шөнийн ${pad(DEPARTURE_SCORE.nightFromHour)}:00${EN_DASH}${pad(DEPARTURE_SCORE.nightToHour)}:00 цагийн хооронд гарах`;
+  const middle =
+    durationS > LONG_TRIP_S
+      ? `Анхаарах нөхцөл таарах, эсвэл ${night} бол дунд зэрэг.`
+      : `Анхаарах нөхцөл таарах, ${night}, эсвэл замын талаас илүүг харанхуйд явах бол дунд зэрэг.`;
+  return `Замд аюултай нөхцөл таарвал тохиромжгүй. ${middle} Бусад үед тохиромжтой.`;
 }
 
 /**
  * The accessible name of a grid cell (and the departure's full description):
- * «Маргааш 08:00. Хамгийн тохиромжтой. Маргааш 18:38 цагт хүрнэ. Анхаарах цаг агаар байхгүй, харанхуйд 43 мин.»
+ * «Маргааш 08:00. Тохиромжтой. Маргааш 18:38 цагт хүрнэ. Анхаарах цаг агаар байхгүй, харанхуйд 43 мин.»,
+ * «Пүрэв 08:00. … Пүрэв гарагийн 02:10 цагт хүрнэ. …»
+ * A departure from the numbered list says its place in it.
  */
-export function describeOption(o: DepartureOption, rating: string, now: number): string {
-  return `${whenText(o.departure, now)}. ${capitalize(rating)}. ${whenText(o.arrival, now)} цагт хүрнэ. ${departureReason(o)}`;
+export function describeOption(o: DepartureOption, now: number, rank?: number): string {
+  const listed = rank ? ` Дээрх жагсаалтын ${rank}-р цаг.` : '';
+  // Inside the sentence a weekday takes «гарагийн», so «Даваа» is never read as a pass.
+  return `${whenText(o.departure, now)}. ${capitalize(ratingWord(o))}.${listed} ${capitalize(whenInline(o.arrival, now, true))} цагт хүрнэ. ${departureReason(o)}`;
 }
 
 /** «хүрэх 18:38», «хүрэх маргааш 02:10» («Хүрэх …» with `capital`). */
@@ -533,6 +650,12 @@ const GENERIC_FUEL = /^(штс|шатахуун түгээх станц|шата
  * `max` of them: «Петровис, Шунхлай, МТ гэх мэт».
  */
 export function brandList(labels: readonly string[], max = 4): string {
+  const { names, more } = brandNames(labels, max);
+  return more ? `${names.join(', ')} гэх мэт` : names.join(', ');
+}
+
+/** The same as brandList, as a list: at most `max` names, and whether there are more. */
+export function brandNames(labels: readonly string[], max = 4): { names: string[]; more: boolean } {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of labels) {
@@ -542,8 +665,7 @@ export function brandList(labels: readonly string[], max = 4): string {
     seen.add(key);
     out.push(l);
   }
-  if (out.length <= max) return out.join(', ');
-  return `${out.slice(0, max).join(', ')} гэх мэт`;
+  return { names: out.slice(0, max), more: out.length > max };
 }
 
 export function stationName(f: FuelStation): string {
@@ -665,6 +787,16 @@ export function fuelStretches(fuel: readonly AlongItem<FuelStation>[], totalM: n
 export const TIMELINE_SPAN_GAP_M = 40_000;
 /** From this length a stretch without fuel gets its own row. */
 export const TIMELINE_FUEL_GAP_M = 100_000;
+/**
+ * Villages and fuel on the open road this close to the first of them share
+ * one short line and its time; anything further on gets a line, and a time,
+ * of its own. A line that still spans more (one long group of stations)
+ * shows a time range.
+ */
+export const FOLD_CLUSTER_M = 5000;
+
+/** How a full row shows the weather: the whole line, the temperature alone, or nothing (no forecast there). */
+export type RowWeather = 'full' | 'temp' | null;
 
 export type TimelineRow =
   | { type: 'day'; time: number }
@@ -675,13 +807,47 @@ export type TimelineRow =
       fuel: FuelGroup | null;
       /** Conditions already under way at the start (start row only). */
       active: { kind: HazardKind; severe: boolean }[];
+      /** The whole weather line where it changes (and at both ends), else the temperature alone. */
+      wx: RowWeather;
+      /** Start and end rows: the road ends this far from the chosen place (snapNote). */
+      note: string | null;
     }
-  /** Villages and fuel on the open road between two full rows, in one compact line. */
-  | { type: 'fold'; villages: TimelineStop[]; fuel: FuelGroup[]; fromM: number; toM: number; time: number }
+  /**
+   * Villages and fuel on the open road close together, in one short line:
+   * the time at the first of them, and `endTime` when they spread over more
+   * than FOLD_CLUSTER_M.
+   */
+  | {
+      type: 'fold';
+      villages: TimelineStop[];
+      fuel: FuelGroup[];
+      fromM: number;
+      toM: number;
+      time: number;
+      endTime: number | null;
+    }
   | { type: 'event'; kind: 'dusk' | 'dawn'; distM: number; time: number }
   | { type: 'hazard'; edge: 'start' | 'end'; span: MergedSpan; distM: number; time: number }
   | { type: 'coverage'; edge: 'start' | 'end'; distM: number; time: number }
   | { type: 'gap'; fromM: number; toM: number; time: number };
+
+/** The stretch of the route a row stands for, for the link with the map. */
+export function rowRange(row: TimelineRow): { fromM: number; toM?: number } | null {
+  switch (row.type) {
+    case 'day':
+      return null;
+    case 'stop':
+      return { fromM: row.stop.distM };
+    case 'fold':
+    case 'gap':
+      return row.toM - row.fromM >= 500 ? { fromM: row.fromM, toM: row.toM } : { fromM: row.fromM };
+    case 'hazard':
+      return { fromM: row.span.fromDistM, toM: row.span.toDistM };
+    case 'event':
+    case 'coverage':
+      return { fromM: row.distM };
+  }
+}
 
 interface Item {
   distM: number;
@@ -701,6 +867,8 @@ export interface TimelineInput {
   fuel: readonly AlongItem<FuelStation>[];
   route: Pick<Route, 'cumDistM' | 'cumTimeS'>;
   coverage: Coverage;
+  /** Route.snap: how far the road starts and ends from the chosen places. */
+  snap?: { fromM: number; toM: number };
 }
 
 /** Villages fold into compact lines; the trip ends, towns, aimag centres, the capital and passes are full rows. */
@@ -711,10 +879,11 @@ export function isFullRow(stop: TimelineStop, i: number, count: number): boolean
 
 /**
  * The timeline, condensed: the trip ends, aimag centres, towns and passes as
- * full rows; darkness, weather stretches, the edge of the forecast and long
- * stretches without fuel as short rows where they change; villages and fuel
- * stations on the open road folded into one line between full rows; a
- * separator when the Ulaanbaatar day changes.
+ * full rows, each with the whole weather line only where the weather changes
+ * (else its temperature); darkness, weather stretches, the edge of the
+ * forecast and long stretches without fuel as short rows where they change;
+ * villages and fuel on the open road as short lines with their own times; a
+ * separator when the Ulaanbaatar day changes. Times never run backwards.
  */
 export function timelineRows(input: TimelineInput): TimelineRow[] {
   const { plan, stops, groups, route, coverage: cov } = input;
@@ -726,19 +895,26 @@ export function timelineRows(input: TimelineInput): TimelineRow[] {
   for (const g of groups) if (g.host && full.has(g.host)) inRow.set(g.host, g);
 
   stops.forEach((stop, i) => {
+    const first = i === 0;
     const last = i === stops.length - 1;
-    const rank = (i === 0 ? -10 : last ? 10 : 0) + i * 1e-6;
+    const rank = (first ? -10 : last ? 10 : 0) + i * 1e-6;
     if (!full.has(stop)) {
       items.push({ distM: stop.distM, time: stop.eta, rank, village: stop });
       return;
     }
-    const active =
-      i === 0
-        ? mergeSpans(plan.spans)
-            .filter((s) => s.fromDistM <= 1)
-            .map((s) => ({ kind: s.kind, severe: s.severe }))
-        : [];
-    items.push({ distM: stop.distM, time: stop.eta, rank, row: { type: 'stop', stop, fuel: inRow.get(stop) ?? null, active } });
+    const active = first
+      ? mergeSpans(plan.spans)
+          .filter((s) => s.fromDistM <= 1)
+          .map((s) => ({ kind: s.kind, severe: s.severe }))
+      : [];
+    const snapM = first ? input.snap?.fromM : last ? input.snap?.toM : undefined;
+    const note = snapM === undefined ? null : snapNote(stop.label, snapM);
+    items.push({
+      distM: stop.distM,
+      time: stop.eta,
+      rank,
+      row: { type: 'stop', stop, fuel: inRow.get(stop) ?? null, active, wx: null, note },
+    });
   });
   for (const g of groups) {
     if (g.host && full.has(g.host)) continue;
@@ -764,10 +940,12 @@ export function timelineRows(input: TimelineInput): TimelineRow[] {
   }
   for (const g of fuelStretches(input.fuel, total, TIMELINE_FUEL_GAP_M)) {
     if (total - g.fromM < 1000) continue;
-    // Said after the row that shows the last station before the stretch.
+    // Said after the row that shows the last station before the stretch, and
+    // at that row's moment: the station may lie before the town's centre.
     const owner = groups.find((x) => g.fromM >= x.fromM - 1 && g.fromM <= x.toM + 1);
     const anchor = Math.max(g.fromM, owner?.host?.distM ?? g.fromM);
-    add(anchor, at(anchor), 2, { type: 'gap', fromM: g.fromM, toM: g.toM, time: at(g.fromM) });
+    const time = at(anchor);
+    add(anchor, time, 2, { type: 'gap', fromM: g.fromM, toM: g.toM, time });
   }
 
   const rows: TimelineRow[] = [];
@@ -782,21 +960,38 @@ export function timelineRows(input: TimelineInput): TimelineRow[] {
   let fold: Extract<TimelineRow, { type: 'fold' }> | null = null;
   for (const it of sortedCopy(items, (a, b) => a.distM - b.distM || a.rank - b.rank)) {
     if (!it.row) {
-      if (!fold) {
+      const fromM = it.group ? Math.min(it.group.fromM, it.distM) : it.distM;
+      if (!fold || it.distM - fold.fromM > FOLD_CLUSTER_M) {
         dayCheck(it.time);
-        fold = { type: 'fold', villages: [], fuel: [], fromM: it.distM, toM: it.distM, time: it.time };
+        // Items come in order of distance, so the first one's time is the line's earliest.
+        fold = { type: 'fold', villages: [], fuel: [], fromM, toM: fromM, time: it.time, endTime: null };
         rows.push(fold);
       }
       if (it.village) fold.villages.push(it.village);
       if (it.group) fold.fuel.push(it.group);
-      fold.fromM = Math.min(fold.fromM, it.group ? it.group.fromM : it.distM);
+      fold.fromM = Math.min(fold.fromM, fromM);
       fold.toM = Math.max(fold.toM, it.group ? it.group.toM : it.distM);
-      fold.time = Math.min(fold.time, it.time);
       continue;
     }
     fold = null;
     dayCheck(it.time);
     rows.push(it.row);
+  }
+
+  let shown: Conditions | null = null;
+  for (const r of rows) {
+    if (r.type === 'fold' && r.toM - r.fromM > FOLD_CLUSTER_M) r.endTime = Math.max(r.time, at(r.toM));
+    if (r.type !== 'stop') continue;
+    const c = r.stop.conditions;
+    if (!c) {
+      shown = null;
+      continue;
+    }
+    const end = r.stop.kind === 'start' || r.stop.kind === 'end';
+    if (end || !shown || conditionsChanged(shown, c)) {
+      r.wx = 'full';
+      shown = c;
+    } else r.wx = 'temp';
   }
   return rows;
 }
@@ -891,6 +1086,143 @@ export function sampleSpacingKm(points: readonly ForecastPoint[]): number | null
   return Math.max(5, Math.round(km / 5) * 5);
 }
 
+export interface GroundSample {
+  distM: number;
+  elevation: number;
+}
+
+/**
+ * The ground line of the elevation chart from the dense profile
+ * (fetchElevationProfile): its samples with each pass's own sample merged in
+ * by distance, so the line goes through every pass marker. A pass sample
+ * replaces a route sample at the same distance.
+ */
+export function groundLine(profile: {
+  distM: readonly number[];
+  elevation: readonly number[];
+  passes: readonly { distM: number; elevation: number }[];
+}): GroundSample[] {
+  const n = Math.min(profile.distM.length, profile.elevation.length);
+  const byDist = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    const e = profile.elevation[i];
+    if (Number.isFinite(e) && Number.isFinite(profile.distM[i])) byDist.set(profile.distM[i], e);
+  }
+  for (const p of profile.passes) if (Number.isFinite(p.elevation) && Number.isFinite(p.distM)) byDist.set(p.distM, p.elevation);
+  return sortedCopy(
+    [...byDist].map(([distM, elevation]) => ({ distM, elevation })),
+    (a, b) => a.distM - b.distM,
+  );
+}
+
+/** Height of the ground line at a distance, linear between samples. */
+export function groundAt(line: readonly GroundSample[], d: number): number | null {
+  if (line.length === 0) return null;
+  if (d <= line[0].distM) return line[0].elevation;
+  for (let i = 1; i < line.length; i++) {
+    if (line[i].distM >= d) {
+      const a = line[i - 1];
+      const b = line[i];
+      const f = b.distM > a.distM ? (d - a.distM) / (b.distM - a.distM) : 0;
+      return a.elevation + (b.elevation - a.elevation) * f;
+    }
+  }
+  return line[line.length - 1].elevation;
+}
+
+/** Spacing of the dense samples in whole km (at least 1), for the note under the chart. */
+export function denseSpacingKm(spacingM: number): number {
+  return Math.max(1, Math.round(spacingM / 1000));
+}
+
+export interface PassMarkInput {
+  /** Marker position in chart pixels. */
+  x: number;
+  y: number;
+  /** Width of the pass's name label. */
+  labelW: number;
+  /** Width of its number. */
+  numW: number;
+  /** Higher passes get a name first. */
+  prio: number;
+}
+
+export interface PassMarkLayout {
+  /** Centre of the name label in the row above the plot; null when the pass is shown by its number. */
+  labelX: number | null;
+  /** Centre and baseline of the number beside the marker; null when the pass has a name label. */
+  num: { x: number; y: number } | null;
+}
+
+/**
+ * Where the passes' names and numbers go on the elevation chart. Names sit in
+ * one row above the plot, the highest pass first, each with a leader line
+ * down to its marker; a name that would touch another stays off, and that
+ * pass shows its number (the same number as in the list under the chart)
+ * next to its marker instead: above it, else below, beside, or a row
+ * higher, wherever no other number, marker or leader line is in the way.
+ * No leader without a name.
+ */
+export function layoutPassMarks(
+  marks: readonly PassMarkInput[],
+  box: {
+    left: number;
+    right: number;
+    /** Bottom of the name row. */
+    bandBottom: number;
+    /** Bottom of the plot. */
+    plotBottom: number;
+    font: number;
+    lineH: number;
+  },
+): PassMarkLayout[] {
+  const out: PassMarkLayout[] = marks.map(() => ({ labelX: null, num: null }));
+  const labels: [number, number][] = [];
+  const byPrio = sortedCopy(
+    marks.map((m, i) => ({ m, i })),
+    (a, b) => b.m.prio - a.m.prio || a.i - b.i,
+  );
+  for (const { m, i } of byPrio) {
+    const lx = Math.min(Math.max(m.x - m.labelW / 2, box.left), box.right - m.labelW);
+    if (lx < box.left - 0.5) continue;
+    if (labels.some(([l, r]) => lx < r + 8 && lx + m.labelW > l - 8)) continue;
+    labels.push([lx, lx + m.labelW]);
+    out[i].labelX = lx + m.labelW / 2;
+  }
+  // Things a number must not touch: a leader line (from the name row down to its marker), every marker, other numbers.
+  type Box = { l: number; r: number; t: number; b: number };
+  const hit = (p: Box, l: number, r: number, t: number, b: number) => l < p.r + 2 && r > p.l - 2 && t < p.b && b > p.t;
+  const blocked: Box[] = [];
+  marks.forEach((m, i) => {
+    blocked.push({ l: m.x - 5, r: m.x + 5, t: m.y - 5, b: m.y + 5 });
+    if (out[i].labelX !== null) blocked.push({ l: m.x - 0.5, r: m.x + 0.5, t: 0, b: m.y - 5 });
+  });
+  const clear = (l: number, r: number, t: number, b: number) =>
+    l >= box.left - 2 &&
+    r <= box.right + 2 &&
+    t >= 0 &&
+    b <= box.plotBottom &&
+    !(t < box.bandBottom && labels.some(([ll, rr]) => l < rr + 2 && r > ll - 2)) &&
+    !blocked.some((p) => hit(p, l, r, t, b));
+  marks.forEach((m, i) => {
+    if (out[i].labelX !== null) return;
+    const w = m.numW;
+    const f = box.font;
+    // Baselines: above the marker, below it, beside it (left, right), then a row higher.
+    const tries: [number, number][] = [
+      [m.x, m.y - 6],
+      [m.x, m.y + 6 + f],
+      [m.x - 6 - w / 2, m.y + f * 0.35],
+      [m.x + 6 + w / 2, m.y + f * 0.35],
+      [m.x, m.y - 6 - box.lineH],
+    ];
+    const [cx, by] = tries.find(([cx2, by2]) => clear(cx2 - w / 2, cx2 + w / 2, by2 - f, by2 + 1)) ?? tries[0];
+    blocked.push({ l: cx - w / 2, r: cx + w / 2, t: by - f, b: by + 1 });
+    out[i].num = { x: cx, y: by };
+  });
+  return out;
+}
+
 export type { HourlySeries };
 
 /* ------------------------------------------------------------------ */
@@ -904,7 +1236,24 @@ export interface ShareInput {
   distanceM: number;
   forecastLoaded: boolean;
   coverage?: Coverage;
+  /** Route.snap: how far the road starts and ends from the chosen places. */
+  snap?: { fromM: number; toM: number };
   url: string;
+}
+
+/**
+ * A trip end as shared text names it. The recipient cannot know where
+ * «Миний байршил» is, so a position from the sender's device is named by its
+ * settlement, or by its coordinates far from any: «Улаанбаатар (миний байршил)»,
+ * «Хужирт орчим (миний байршил)».
+ */
+export function shareEndLabel(e: { label: string; plainLabel: string; lat: number; lon: number }): string {
+  if (e.label !== MY_POSITION) return e.label;
+  const suffix = ` (${lowerFirst(MY_POSITION)})`;
+  // The controller already names it «1-р хороолол (миний байршил)».
+  if (e.plainLabel.endsWith(suffix)) return e.plainLabel;
+  const where = e.plainLabel && e.plainLabel !== MY_POSITION ? e.plainLabel : formatCoord(e.lat, e.lon);
+  return `${where}${suffix}`;
 }
 
 /** Plain-text summary for the share sheet. Absolute dates: it may be read on another day. */
@@ -916,6 +1265,9 @@ export function shareText(s: ShareInput): string {
     `Хүрэх: ${formatDate(plan.arrival)}, ${formatTime(plan.arrival)}`,
     `${formatDistance(s.distanceM)}, замд зогсолтгүй ${formatDuration(plan.durationS)}`,
   ];
+  if (s.snap) {
+    for (const note of [snapNote(s.fromLabel, s.snap.fromM), snapNote(s.toLabel, s.snap.toM)]) if (note) lines.push(note);
+  }
   const cov = s.coverage;
   if (s.forecastLoaded && cov?.state !== 'none') {
     const merged = mergeSpans(rankSpans(plan.spans));

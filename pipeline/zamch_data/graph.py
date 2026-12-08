@@ -78,6 +78,8 @@ def subset_ways(ways: RoadWays, keep_vertex: np.ndarray) -> tuple[RoadWays, int]
         oneway=ways.oneway[src],
         name=ways.name[src],
         names=ways.names,
+        ref=None if ways.ref is None else ways.ref[src],
+        refs=ways.refs,
     )
     return out, touched
 
@@ -450,12 +452,15 @@ def build_final_graph(
     progress: Optional[Callable[[str], None]] = None,
     length_resolution_m: float = 1.0,
     area_flags: Optional[np.ndarray] = None,
+    edge_surface: Optional[np.ndarray] = None,
 ) -> FinalGraph:
     """Main-component subgraph -> merged chains -> spatial order -> simplified, quantised shapes.
 
     tolerance_fn(lon, lat, road_class) gives the Douglas-Peucker tolerance in metres per vertex.
     area_flags (uint8 per raw edge, bits 4-5 only) is copied into edgeFlags; degree-2 merging
-    never joins pieces whose area flags differ, so every written edge is classified uniformly."""
+    never joins pieces whose area flags differ, so every written edge is classified uniformly.
+    edge_surface (surface code per raw edge) replaces the way's own surface when given
+    (zamch_data.surface_fill)."""
     ways = raw.ways
     edge_keep = keep_nodes[raw.edge_a] & keep_nodes[raw.edge_b]
     eidx = np.flatnonzero(edge_keep)
@@ -466,7 +471,7 @@ def build_final_graph(
     b = remap[raw.edge_b[eidx]]
     w = raw.edge_way[eidx]
     cls = ways.road_class[w].astype(np.int64)
-    surf = ways.surface[w].astype(np.int64)
+    surf = (edge_surface[eidx] if edge_surface is not None else ways.surface[w]).astype(np.int64)
     name = ways.name[w].astype(np.int64)
     area = (area_flags[eidx] if area_flags is not None else np.zeros(len(eidx), dtype=np.uint8)).astype(np.int64) & AREA_FLAGS
     key = ((name * 16 + surf) * 16 + cls) * 4 + (area >> 4)
@@ -559,7 +564,7 @@ def build_final_graph(
         nm = int(name[first_raw])
         edge_name[out_i] = name_new[ways.names[nm]] if nm else 0
         edge_class[out_i] = ways.road_class[rw]
-        flags = (int(ways.surface[rw]) & 3) | int(area[first_raw])
+        flags = (int(surf[first_raw]) & 3) | int(area[first_raw])
         if ow > 0:
             flags |= FLAG_ONEWAY_AB
         elif ow < 0:
@@ -640,3 +645,40 @@ def build_final_graph(
         node_osm=node_osm,
         stats=stats,
     )
+
+
+def polyline_segments(g: FinalGraph) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Every straight piece of the written geometry (A, shape points, B per edge) as
+    (lat1, lon1, lat2, lon2) in degrees, from the quantised coordinates the app reads."""
+    E = g.n_edges
+    counts = np.diff(g.edge_geom.astype(np.int64))
+    owner = np.repeat(np.arange(E, dtype=np.int64), counts)
+    start = g.edge_geom[:-1].astype(np.int64)
+    cl = np.cumsum(g.shape_dlat.astype(np.int64))
+    co = np.cumsum(g.shape_dlon.astype(np.int64))
+    base_l = np.concatenate(([0], cl))[start]
+    base_o = np.concatenate(([0], co))[start]
+    a = g.edge_a.astype(np.int64)
+    b = g.edge_b.astype(np.int64)
+    s_lat = g.node_lat_q[a].astype(np.int64)[owner] + cl - base_l[owner]
+    s_lon = g.node_lon_q[a].astype(np.int64)[owner] + co - base_o[owner]
+    # Vertex list per edge: A, its shape points, B. Position of edge e's first vertex:
+    first = start + np.arange(E, dtype=np.int64) * 2
+    n_v = len(s_lat) + 2 * E
+    v_lat = np.empty(n_v, dtype=np.int64)
+    v_lon = np.empty(n_v, dtype=np.int64)
+    v_lat[first] = g.node_lat_q[a]
+    v_lon[first] = g.node_lon_q[a]
+    last = first + counts + 1
+    v_lat[last] = g.node_lat_q[b]
+    v_lon[last] = g.node_lon_q[b]
+    inner = np.ones(n_v, dtype=bool)
+    inner[first] = False
+    inner[last] = False
+    v_lat[inner] = s_lat
+    v_lon[inner] = s_lon
+    seg_start = np.ones(n_v, dtype=bool)
+    seg_start[last] = False
+    i = np.flatnonzero(seg_start)
+    return v_lat[i] / COORD_SCALE, v_lon[i] / COORD_SCALE, v_lat[i + 1] / COORD_SCALE, v_lon[i + 1] / COORD_SCALE
+

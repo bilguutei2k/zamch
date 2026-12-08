@@ -147,6 +147,17 @@ describe('PlaceIndex.search', () => {
     expect(names('ховх')).toEqual([]);
   });
 
+  it('returns nothing for a held key or letters no name is close to', () => {
+    for (const q of ['zzzz', 'zzzzz', 'аааа', 'хххххх', 'khkhkh', 'qwerty', 'xyzzy', 'abcde']) expect([q, names(q)]).toEqual([q, []]);
+    // A real name with a letter held a moment too long still works.
+    expect(top('Зууунмод')).toBe('Зуунмод');
+    expect(top('ховдд')).toBe('Ховд');
+  });
+
+  it('finds Хархорин by the names guidebooks use', () => {
+    for (const q of ['karakorum', 'Kharkhorum', 'Хархорум', 'Хар Хорум', 'Каракорум']) expect([q, top(q)]).toEqual([q, 'Хархорин']);
+  });
+
   it('returns nothing for empty queries and respects the limit', () => {
     expect(index.search('')).toEqual([]);
     expect(index.search('   ')).toEqual([]);
@@ -241,6 +252,55 @@ describe('PlaceIndex.locate', () => {
     ]) {
       expect(idx.nearest(p)).toBe(idx.locate(p)?.place);
     }
+  });
+});
+
+describe('PlaceIndex.subtitle', () => {
+  it('tells apart places that share a name and a subtitle', () => {
+    const idx = new PlaceIndex([
+      place({ id: 't', name: 'Эрдэнэ', kind: 'town', lat: 47.71756, lon: 107.80073, aimag: 'Төв', soum: 'Эрдэнэ', rank: 70 }),
+      place({ id: 'v', name: 'Эрдэнэ', kind: 'village', lat: 47.79425, lon: 107.88242, aimag: 'Төв', soum: 'Эрдэнэ', rank: 45 }),
+      place({ id: 'd', name: 'Эрдэнэ', kind: 'town', lat: 44.44568, lon: 111.08373, aimag: 'Дорноговь', soum: 'Эрдэнэ', rank: 70 }),
+      place({ id: 'c', name: 'Дэлүүн', kind: 'town', lat: 47.87, lon: 90.73, aimag: 'Баян-Өлгий', soum: 'Дэлүүн' }),
+      place({ id: 'p1', name: 'Төвшний даваа', kind: 'pass', lat: 47.584, lon: 90.738, aimag: 'Баян-Өлгий', soum: 'Дэлүүн' }),
+      place({ id: 'p2', name: 'Төвшний даваа', kind: 'pass', lat: 47.87, lon: 90.5, aimag: 'Баян-Өлгий', soum: 'Дэлүүн' }),
+    ]);
+    const sub = (id: string) => idx.subtitle(idx.byId(id)!);
+    expect(sub('t')).toBe('Эрдэнэ сумын төв, Төв аймаг');
+    expect(sub('v')).toBe('Тосгон, Эрдэнэ сум, Төв аймаг');
+    // No namesake with the same subtitle: the plain line.
+    expect(sub('d')).toBe('Эрдэнэ сум, Дорноговь аймаг');
+    expect(sub('p1')).toBe('Дэлүүн сумын төвөөс урагш 32\u00a0км, Баян-Өлгий аймаг');
+    expect(sub('p2')).toBe('Дэлүүн сумын төвөөс баруун тийш 17\u00a0км, Баян-Өлгий аймаг');
+    expect(index.subtitle(index.byId('n11')!)).toBe('Хужирт сум, Өвөрхангай аймаг');
+  });
+});
+
+describe('PlaceIndex.pointNames', () => {
+  const ub = place({ id: 'c', name: 'Улаанбаатар', kind: 'capital', lat: 47.91847, lon: 106.9177, aimag: 'Улаанбаатар', rank: 100 });
+  const idx = new PlaceIndex([
+    ub,
+    place({ id: 'q1', name: '1-р хороолол', kind: 'district', lat: 47.9144, lon: 106.8425, aimag: 'Улаанбаатар', soum: 'Сонгинохайрхан' }),
+    place({ id: 'q2', name: 'Баянгол', kind: 'district', lat: 47.9092, lon: 106.8443, aimag: 'Улаанбаатар', soum: 'Баянгол' }),
+    place({ id: 'q3', name: 'Бага Тойрог', kind: 'district', lat: 47.92267, lon: 106.9168, aimag: 'Улаанбаатар', soum: 'Сүхбаатар' }),
+    place({ id: 'q4', name: 'Зайсан', kind: 'district', lat: 47.883, lon: 106.9126, aimag: 'Улаанбаатар', soum: 'Хан-Уул' }),
+    place({ id: 't1', name: 'Хужирт', kind: 'town', lat: 46.9036, lon: 102.7736, aimag: 'Өвөрхангай', soum: 'Хужирт' }),
+    place({ id: 'l1', name: 'Хөвсгөл нуур', kind: 'lake', lat: 47.9145, lon: 106.8426 }),
+  ]);
+  const labels = (lat: number, lon: number) => idx.pointNames({ lat, lon }).map((n) => `${n.place.name}${n.inside ? '' : ' орчим'}`);
+
+  it('names a point in the city after the quarter it is at, not the city', () => {
+    expect(labels(47.9144, 106.8425)).toEqual(['1-р хороолол', 'Баянгол', 'Улаанбаатар', 'Бага Тойрог орчим']);
+    // 240 m from the city's own point, 380 m from Бага Тойрог: the finer name first.
+    expect(labels(47.92, 106.92)[0]).toBe('Бага Тойрог');
+  });
+
+  it('falls back to the city, then to «орчим», then to nothing', () => {
+    // 4 km from Зайсан, 13 km from the centre: in the city.
+    expect(labels(47.85, 106.93)).toEqual(['Улаанбаатар', 'Зайсан орчим']);
+    expect(labels(46.95, 102.8)).toEqual(['Хужирт орчим']);
+    expect(labels(44, 100)).toEqual([]);
+    expect(labels(Number.NaN, 100)).toEqual([]);
   });
 });
 

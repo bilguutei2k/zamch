@@ -56,8 +56,9 @@ export function randomGraph(seed: number, side = 12): { nodes: FxNode[]; edges: 
     const u = rArea();
     if (u < 0.15) edge.area = 'capital';
     else if (u < 0.35) edge.area = 'builtUp';
-    // Real lengths follow the full-resolution geometry, so they are at least the polyline length.
-    edge.len = polylineLengthM(nodes, edge) * (1 + r() * 0.3);
+    // Real lengths follow the full-resolution geometry, so they are at least the polyline length;
+    // graph.bin stores whole metres.
+    edge.len = Math.ceil(polylineLengthM(nodes, edge) * (1 + r() * 0.3));
     edges.push(edge);
   };
   for (let y = 0; y < side; y++) {

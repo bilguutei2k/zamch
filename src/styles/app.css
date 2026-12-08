@@ -22,8 +22,9 @@
    the theme control at the right gutter, across the whole window. */
 .header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--s4);
+  column-gap: var(--s4);
   min-height: var(--header-h);
   padding: 0 var(--gutter);
   border-bottom: 1px solid var(--line);
@@ -92,8 +93,10 @@
   transform: rotate(180deg);
 }
 
-/* Very narrow phones: the word stays, the value goes to screen readers only. */
-@media (max-width: 359.98px) {
+/* Phones: the word stays, the value goes to screen readers only (it is
+   seen in the popover). Large text then still fits beside «Тухай», or the
+   row wraps; the page never scrolls sideways. */
+@media (max-width: 479.98px) {
   .theme__value {
     position: absolute;
     width: 1px;
@@ -117,16 +120,7 @@
   background: var(--surface);
 }
 
-.theme__legend {
-  float: left;
-  width: 100%;
-  padding: 0 var(--s2) var(--s1);
-  font: 500 var(--t-xs) var(--font);
-  color: var(--ink-3);
-}
-
 .theme__opt {
-  clear: both;
   display: flex;
   align-items: center;
   gap: var(--s3);
@@ -141,12 +135,48 @@
   background: var(--paper);
 }
 
+/* Drawn radios: an 18 px ring, an 8 px ink dot when chosen. */
 .theme__opt input {
   flex: none;
-  margin: 0;
+  display: grid;
+  place-content: center;
   width: 18px;
   height: 18px;
-  accent-color: var(--ink);
+  margin: 0;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  transition: border-color var(--fast);
+}
+
+.theme__opt input::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink);
+  transform: scale(0);
+}
+
+.theme__opt input:checked {
+  border-color: var(--ink);
+}
+
+.theme__opt input:checked::before {
+  transform: scale(1);
+}
+
+.theme__opt:hover input {
+  border-color: var(--ink);
+}
+
+@media (forced-colors: active) {
+  .theme__opt input:checked::before {
+    background: CanvasText;
+  }
 }
 
 .theme__text {
@@ -208,21 +238,18 @@
   padding: var(--s4) var(--gutter);
 }
 
-/* The answer (summary or the state standing in for it), above the map. */
+/* The answer above the map: the summary, or its own layout with dashes and
+   the state of the answer (SummaryHold). Both are the same height, so the map
+   below never moves (summary.css holds the slot sizes). */
 .planner__head {
   padding: 0 var(--gutter) var(--s5);
 }
 
-/* The summary's height with three surface lines, held for as long as a trip
-   is chosen, so the map below never moves: not when the answer arrives, nor
-   when a shorter notice stands in for it (measured at 360 and 400 px: 316 px
-   with two surface lines, 338 px with three). */
-.planner__head {
-  min-height: 338px;
-}
-
-.head__cache {
-  margin-top: var(--s3);
+/* A changed trip is being routed: the previous answer stays, dimmed and
+   marked busy (aria-busy), until the new one replaces it. */
+.planner__head.is-stale,
+.planner__results.is-stale {
+  opacity: 0.55;
 }
 
 .planner__map {
@@ -262,30 +289,32 @@
   white-space: nowrap;
 }
 
-/* Trip bar (phones, once both ends are chosen). */
+/* Trip bar: once both ends are chosen, at every width, the form folds into
+   it so the answer is in the first screen; «Засах» opens the form below it. */
 .tripbar {
   display: none;
 }
 
-@media (max-width: 759.98px) {
-  .planner--trip .planner__form {
-    padding-top: var(--s3);
-    padding-bottom: var(--s3);
-  }
+.planner--trip .planner__form {
+  padding-top: var(--s3);
+  padding-bottom: var(--s3);
+}
 
-  .planner--trip .tripbar {
-    display: flex;
-    align-items: center;
-    gap: var(--s3);
-  }
+.planner--trip .tripbar {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  /* Two lines of text at any text size, so short names do not make it shorter
+     than the button. */
+  min-height: calc(1.5rem + 1.25rem);
+}
 
-  .planner--trip .trip {
-    margin-top: var(--s4);
-  }
+.planner--trip .trip {
+  margin-top: var(--s4);
+}
 
-  .planner.is-compact .trip {
-    display: none;
-  }
+.planner.is-compact .trip {
+  display: none;
 }
 
 .tripbar:focus {
@@ -305,9 +334,7 @@
 
 .tripbar__route,
 .tripbar__when {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: break-word;
 }
 
 .tripbar__route {
@@ -316,6 +343,13 @@
 
 .tripbar__when {
   font: 400 var(--t-s) var(--font);
+  color: var(--ink-2);
+}
+
+/* While the names load (or failed to): small text in the names' line box, so
+   the bar keeps its height when they arrive. */
+.tripbar__route--pending {
+  font: 400 0.875rem/1.7143 var(--font);
   color: var(--ink-2);
 }
 
@@ -333,10 +367,6 @@
 
   .planner__map {
     height: clamp(320px, 50svh, 560px);
-  }
-
-  .planner__head {
-    min-height: 316px;
   }
 }
 
@@ -373,11 +403,6 @@
   .app--planner .planner__results {
     padding-left: var(--gutter);
     padding-right: var(--gutter);
-  }
-
-  /* The map beside the column does not move; nothing needs holding. */
-  .app--planner .planner__head {
-    min-height: 0;
   }
 
   .app--planner .planner__map {
@@ -602,6 +627,8 @@
 }
 
 .download__text {
+  /* Two lines whatever the numbers say, so the bar below does not hop. */
+  min-height: 2.5rem;
   font: 500 var(--t-s) var(--font);
 }
 

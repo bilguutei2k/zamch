@@ -31,8 +31,9 @@
   --severe: #a61b1b;
   --severe-tint: #f6d9d5;
 
-  /* Departure grid: more ink = a worse time to leave. Three steps, >= 3:1 between
-     neighbours (WCAG 1.4.11); the lightest step needs a --line-strong outline. */
+  /* Departure grid, three steps >= 3:1 between neighbours (WCAG 1.4.11). The
+     grid maps the best level to --score-2, the most prominent step in both
+     themes (results.css, --hours-good/mid/bad); rows carry the frame. */
   --score-0: #ffffff;
   --score-1: #949087;
   --score-2: #2c2f35;
@@ -73,6 +74,13 @@
 @media (min-width: 760px) {
   :root {
     --gutter: 24px;
+  }
+}
+
+/* The planner's column beside the map (docs/DESIGN.md, Layout). */
+@media (min-width: 1280px) {
+  :root {
+    --column: 520px;
   }
 }
 

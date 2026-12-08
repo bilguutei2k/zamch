@@ -7,6 +7,9 @@ export {
   nominalTimeAt,
   SAMPLE_SPACING_M,
   SAMPLE_MAX_POINTS,
+  FORECAST_MAX_LOCATIONS,
+  START_STOP_ID,
+  END_STOP_ID,
   type SamplePoint,
   type SamplePointsOptions,
 } from './sample';
@@ -25,13 +28,24 @@ export {
   type RateLimitWindow,
   type FetchedForecast,
   type FetchForecastOptions,
+  type StopForecastPoint,
 } from './openMeteo';
+export {
+  fetchElevationProfile,
+  OPEN_METEO_ELEVATION_URL,
+  ELEVATION_SPACING_M,
+  ELEVATION_MAX_POINTS,
+  type ElevationProfile,
+  type ElevationPass,
+  type FetchElevationOptions,
+} from './elevation';
 export {
   CACHE_FRESH_S,
   CACHE_STALE_S,
   CACHE_MAX_ENTRIES,
   CACHE_KEY_PREFIX,
   cellKey,
+  pointKey,
   type ForecastStorage,
 } from './cache';
 export {
@@ -58,6 +72,9 @@ export { SAMPLE_STEP_M, SAMPLE_MAX_DRIVE_S } from './evaluate';
 export {
   rankDepartures,
   bestDepartures,
+  departureLevel,
+  isNightStart,
+  isLongTrip,
   DEPARTURE_SCORE,
   BEST_DEPARTURES_MIN_GAP_S,
   LONG_TRIP_S,

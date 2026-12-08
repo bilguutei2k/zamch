@@ -175,9 +175,10 @@ a:hover {
 /* ------------------------------------------------------------------ */
 
 /*
- * Filled controls (primary button, chosen segment). In the dark theme a fill
- * of near-white ink would be the brightest thing on screen, brighter than the
- * result itself, so there they are a mid grey and a raised dark tone.
+ * Filled controls (primary button, chosen segment). In the dark theme a
+ * primary button of near-white ink would be the brightest thing on screen,
+ * so it is a light grey; the chosen segment is solid light ink, mirroring the
+ * light theme, so the choice is never a faint shade of the dark surface.
  */
 :root {
   --fill: var(--ink);
@@ -192,18 +193,18 @@ a:hover {
   :root:not([data-theme='light']) {
     --fill: #c9ccd1;
     --fill-hover: #b4b8bf;
-    --seg-on: #30353c;
-    --seg-on-text: var(--ink);
-    --seg-on-edge: var(--ink-2);
+    --seg-on: var(--ink);
+    --seg-on-text: var(--paper);
+    --seg-on-edge: var(--ink);
   }
 }
 
 :root[data-theme='dark'] {
   --fill: #c9ccd1;
   --fill-hover: #b4b8bf;
-  --seg-on: #30353c;
-  --seg-on-text: var(--ink);
-  --seg-on-edge: var(--ink-2);
+  --seg-on: var(--ink);
+  --seg-on-text: var(--paper);
+  --seg-on-edge: var(--ink);
 }
 
 .btn {

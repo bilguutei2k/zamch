@@ -9,11 +9,11 @@ import { ROAD_CLASS, type FuelFile, type Place, type PlacesFile, type Profile, t
 import { MONGOLIA_BBOX } from '../lib/geo';
 import { PlaceIndex } from '../places/search';
 import { RoutingEngine } from './engine';
-import { FLAG_BUILT_UP, FLAG_CAPITAL, decodeGraph } from './format';
+import { FLAG_BUILT_UP, FLAG_CAPITAL, GRAPH_FILE, decodeGraph } from './format';
 import { gunzip } from './load';
 
 const dataDir = fileURLToPath(new URL('../../public/data/', import.meta.url));
-const hasData = ['graph.bin.gz', 'places.json', 'fuel.json'].every((f) => existsSync(dataDir + f));
+const hasData = [GRAPH_FILE, 'places.json', 'fuel.json'].every((f) => existsSync(dataDir + f));
 
 const ms = (t0: number) => Math.round((performance.now() - t0) * 10) / 10;
 
@@ -42,7 +42,7 @@ describe.skipIf(!hasData)('real Mongolian road network', () => {
 
   it('loads, decodes and indexes the graph', async () => {
     let t0 = performance.now();
-    const gz = new Uint8Array(readFileSync(dataDir + 'graph.bin.gz'));
+    const gz = new Uint8Array(readFileSync(dataDir + GRAPH_FILE));
     const raw = await gunzip(gz);
     timings.gunzipMs = ms(t0);
     t0 = performance.now();

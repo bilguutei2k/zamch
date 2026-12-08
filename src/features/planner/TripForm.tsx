@@ -7,8 +7,8 @@
  * (today and the next 13 days, grouped by whether the forecast reaches them)
  * and a time every 30 minutes, 24-hour.
  *
- * TripBar is the one-line form phones show once a trip is chosen, so the
- * answer fits in the first screen; «Засах» opens the full form in place.
+ * TripBar is the short form shown at every width once a trip is chosen, so
+ * the answer is in the first screen; «Засах» opens the full form in place.
  */
 
 import type { Profile } from '../../contracts';
@@ -19,11 +19,12 @@ import {
   DAYS_COVERED,
   DAYS_NOT_COVERED,
   PAST_DEPARTURE,
+  PLACES_FAILED,
   PLACES_LOADING,
   UB_TIME,
 } from './copy';
 import type { PlannerState, PlaceIndexLike } from './controller';
-import { dayOptions, timeOptions, withDay, type DayOption } from './departure';
+import { SLOT_S, dayOptions, timeOptions, withDay, type DayOption, type TimeOption } from './departure';
 import { PlaceField } from './PlaceField';
 import { whenText } from './results/when';
 import type { EndpointRef } from './url';
@@ -53,6 +54,16 @@ export function forecastEnd(state: PlannerState, now: number): number {
   return now - (now % 3600) + (DEFAULT_FORECAST_DAYS - 1) * DAY;
 }
 
+/**
+ * Today's times start at the next half hour: a time already gone cannot be
+ * chosen. The departure itself stays in the list (a link's time within the
+ * grace period, or the next whole hour by default) so the select shows it.
+ */
+export function upcomingTimes(times: TimeOption[], now: number, departure: number): TimeOption[] {
+  const first = Math.ceil(now / SLOT_S) * SLOT_S;
+  return times.filter((o) => o.value >= first || o.value === departure);
+}
+
 function DayGroup({ label, days }: { label: string; days: DayOption[] }) {
   if (days.length === 0) return null;
   return (
@@ -71,7 +82,7 @@ export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProf
   const now = nowS();
   const end = forecastEnd(state, now);
   const days = dayOptions(now, t, end);
-  const times = timeOptions(now, t);
+  const times = upcomingTimes(timeOptions(now, t), now, t);
   const beyond = t >= end;
   const canSwap = state.inputs.a !== null || state.inputs.b !== null;
 
@@ -184,12 +195,13 @@ interface BarProps {
 }
 
 /**
- * «Улаанбаатар → Мөрөн / Маргааш 07:00 · хатуу хучилттай замаар» and a button
- * that opens or closes the full form below it. Two lines of fixed height, so
- * nothing moves when the names arrive.
+ * «Улаанбаатар → Мөрөн / Маргааш 07:00 · хатуу хучилттай» and a button that
+ * opens or closes the full form below it. Long names wrap rather than lose
+ * the destination.
  */
 export function TripBar({ state, expanded, onToggle, barRef }: BarProps) {
   const pending = state.from.status === 'pending' || state.to.status === 'pending';
+  const failed = pending && state.places === 'error';
   const from = endLabel(state.from);
   const to = endLabel(state.to);
   const when = whenText(state.departure, nowS());
@@ -197,7 +209,7 @@ export function TripBar({ state, expanded, onToggle, barRef }: BarProps) {
     <div class="tripbar" ref={barRef} tabIndex={-1} role="group" aria-label="Аялал">
       <p class="tripbar__text">
         {pending ? (
-          <span class="tripbar__route">{PLACES_LOADING}</span>
+          <span class="tripbar__route tripbar__route--pending">{failed ? PLACES_FAILED : PLACES_LOADING}</span>
         ) : (
           <span class="tripbar__route">
             <span aria-hidden="true">
@@ -211,7 +223,7 @@ export function TripBar({ state, expanded, onToggle, barRef }: BarProps) {
         <span class="tripbar__when">
           <span class="vh">Гарах: </span>
           {when}
-          {state.inputs.p === 'paved' && ' · хатуу хучилттай замаар'}
+          {state.inputs.p === 'paved' && ' · хатуу хучилттай'}
           {state.departureAdjusted && <span class="vh">. {PAST_DEPARTURE}</span>}
         </span>
       </p>

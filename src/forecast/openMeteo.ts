@@ -1,6 +1,7 @@
 /**
- * Open-Meteo forecast client: one request for the sample points of a route
- * that the on-device cache (cache.ts) cannot answer.
+ * Open-Meteo forecast client: one request for the points of a route (the
+ * evenly spaced ones and the named stops, see samplePoints) that the
+ * on-device cache (cache.ts) cannot answer.
  * https://open-meteo.com/en/docs (CC BY 4.0, no key).
  *
  * The API returns a JSON array with one object per location, in request
@@ -22,6 +23,7 @@ import {
   SERIES_KEYS,
   cellKey,
   deviceStorage,
+  pointKey,
   lastHour,
   readCell,
   trimFrom,
@@ -109,6 +111,11 @@ export class ForecastError extends Error {
   }
 }
 
+/** A forecast point with the stop it stands for, when it stands for one (SamplePoint.stopId). */
+export interface StopForecastPoint extends ForecastPoint {
+  stopId?: string;
+}
+
 /**
  * What fetchForecast returns. fromCache (see Forecast): some of it is a
  * stored copy used because the request failed, by the service worker or
@@ -118,6 +125,7 @@ export class ForecastError extends Error {
  * request would have given, and fetchedAt still says when they were fetched.
  */
 export interface FetchedForecast extends Forecast {
+  points: StopForecastPoint[];
   fallbackReason?: Exclude<ForecastErrorKind, 'bad-response'>;
 }
 
@@ -169,15 +177,21 @@ function noAnswerKind(): 'offline' | 'timeout' {
 
 interface Cell {
   key: string;
-  /** The point requested for this cell (the first route point in it). */
+  /** The point requested for this key (the first point with it). */
   rep: SamplePoint;
+}
+
+/** The device-cache key of a point: its own position for a named stop, else its 0.1° cell. */
+function keyOf(p: SamplePoint): string {
+  return p.stopId === undefined ? cellKey(p.lat, p.lon) : pointKey(p.lat, p.lon);
 }
 
 /**
  * The hourly forecast for every point. Points that fall in a cell the device
  * cache holds a fresh copy of (less than an hour old, covering the next
  * days) cost nothing; the others are fetched in one request, one location
- * per cell. When that request fails, copies up to 6 hours old are used if
+ * per cell. A named stop (stopId set) is its own cell: asked for at its own
+ * coordinates, cached under them, and returned with its stopId. When that request fails, copies up to 6 hours old are used if
  * there is one for every missing cell, and the result is marked fromCache.
  *
  * Every series starts at the hour before the current hour. Rejects with a
@@ -203,7 +217,7 @@ export async function fetchForecast(points: readonly SamplePoint[], opts: FetchF
   const cells = new Map<string, Cell>();
   const cellOf: string[] = [];
   for (const p of points) {
-    const key = cellKey(p.lat, p.lon);
+    const key = keyOf(p);
     cellOf.push(key);
     if (!cells.has(key)) cells.set(key, { key, rep: p });
   }
@@ -288,12 +302,14 @@ function assemble(
   const n = (end - t0) / 3600 + 1;
   const time = Array.from({ length: n }, (_, i) => t0 + i * 3600);
 
-  const out: ForecastPoint[] = points.map((p, i) => {
+  const out: StopForecastPoint[] = points.map((p, i) => {
     const c = have.get(cellOf[i])!;
     const skip = (t0 - c.t0) / 3600;
     const hourly = { time } as Record<string, unknown>;
     for (const k of SERIES_KEYS) hourly[k] = c.series[k].slice(skip, skip + n);
-    return { lat: c.lat, lon: c.lon, elevation: c.elevation, distM: p.distM, hourly: hourly as unknown as HourlySeries };
+    const pt: StopForecastPoint = { lat: c.lat, lon: c.lon, elevation: c.elevation, distM: p.distM, hourly: hourly as unknown as HourlySeries };
+    if (p.stopId !== undefined) pt.stopId = p.stopId;
+    return pt;
   });
   out.sort((a, b) => a.distM - b.distM);
   return { fetchedAt, source: 'open-meteo', horizon: end, points: out };
@@ -306,6 +322,62 @@ async function requestCells(
   nowS: number,
   opts: FetchForecastOptions,
 ): Promise<{ cells: CellForecast[]; fallback?: FetchedForecast['fallbackReason'] }> {
+  const { res, text } = await openMeteoGet(forecastUrl(reps, days), nowS, opts);
+
+  // A copy the service worker answered with because the request failed.
+  let fetchedAt = nowS;
+  let fallback: FetchedForecast['fallbackReason'];
+  const cachedAt = res.headers.get(CACHED_AT_HEADER);
+  if (cachedAt !== null) {
+    const at = Number(cachedAt);
+    if (!Number.isInteger(at) || at <= 0 || at > nowS + 600) {
+      throw new ForecastError('bad-response', `Cached forecast with an unreadable time: ${cachedAt}`, { status: res.status });
+    }
+    if (nowS - at >= CACHE_STALE_S) {
+      // An older service worker may still serve copies of any age: refuse them.
+      throw new ForecastError(noAnswerKind(), 'Only an outdated cached forecast is available.', { status: res.status });
+    }
+    fetchedAt = at;
+    const why = res.headers.get(FALLBACK_HEADER);
+    // 'offline' from the worker means the request failed; say offline only when the browser agrees.
+    fallback = why === 'rate-limited' || why === 'server' ? why : noAnswerKind();
+  }
+
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch (e) {
+    throw new ForecastError('bad-response', 'The forecast response is not valid JSON.', { status: res.status, cause: e });
+  }
+  const parsed = parseLocations(body, reps.length);
+  const cells = parsed.locations.map(
+    (loc, i): CellForecast => ({
+      fetchedAt,
+      lat: Number(coord(reps[i].lat)),
+      lon: Number(coord(reps[i].lon)),
+      elevation: loc.elevation,
+      t0: parsed.time[0],
+      series: loc.series,
+    }),
+  );
+  return fallback ? { cells, fallback } : { cells };
+}
+
+/** What openMeteoGet needs from the caller's options. */
+export interface OpenMeteoGetOptions {
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  /** Default DEFAULT_TIMEOUT_MS; 0 disables. */
+  timeoutMs?: number;
+}
+
+/**
+ * One GET to Open-Meteo with the timeout and error mapping every request
+ * shares: resolves with a 2xx response and its body text; rejects with a
+ * ForecastError (offline, timeout, rate-limited, server, bad-response), or
+ * with the abort reason when opts.signal is aborted.
+ */
+export async function openMeteoGet(url: string, nowS: number, opts: OpenMeteoGetOptions): Promise<{ res: Response; text: string }> {
   const external = opts.signal;
   const doFetch = opts.fetchImpl ?? fetch;
   const ctrl = new AbortController();
@@ -331,7 +403,7 @@ async function requestCells(
   try {
     let res: Response;
     try {
-      res = await doFetch(forecastUrl(reps, days), { signal: ctrl.signal });
+      res = await doFetch(url, { signal: ctrl.signal });
     } catch (e) {
       // fetch rejects with TypeError on network failure; any other rejection
       // from a custom fetchImpl is treated the same way.
@@ -344,44 +416,7 @@ async function requestCells(
       throw networkError(e);
     }
     if (!res.ok) throw httpError(res, text, nowS);
-
-    // A copy the service worker answered with because the request failed.
-    let fetchedAt = nowS;
-    let fallback: FetchedForecast['fallbackReason'];
-    const cachedAt = res.headers.get(CACHED_AT_HEADER);
-    if (cachedAt !== null) {
-      const at = Number(cachedAt);
-      if (!Number.isInteger(at) || at <= 0 || at > nowS + 600) {
-        throw new ForecastError('bad-response', `Cached forecast with an unreadable time: ${cachedAt}`, { status: res.status });
-      }
-      if (nowS - at >= CACHE_STALE_S) {
-        // An older service worker may still serve copies of any age: refuse them.
-        throw new ForecastError(noAnswerKind(), 'Only an outdated cached forecast is available.', { status: res.status });
-      }
-      fetchedAt = at;
-      const why = res.headers.get(FALLBACK_HEADER);
-      // 'offline' from the worker means the request failed; say offline only when the browser agrees.
-      fallback = why === 'rate-limited' || why === 'server' ? why : noAnswerKind();
-    }
-
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch (e) {
-      throw new ForecastError('bad-response', 'The forecast response is not valid JSON.', { status: res.status, cause: e });
-    }
-    const parsed = parseLocations(body, reps.length);
-    const cells = parsed.locations.map(
-      (loc, i): CellForecast => ({
-        fetchedAt,
-        lat: Number(coord(reps[i].lat)),
-        lon: Number(coord(reps[i].lon)),
-        elevation: loc.elevation,
-        t0: parsed.time[0],
-        series: loc.series,
-      }),
-    );
-    return fallback ? { cells, fallback } : { cells };
+    return { res, text };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     external?.removeEventListener('abort', onAbort);
@@ -534,13 +569,17 @@ function parseLocations(body: unknown, n: number): { time: number[]; locations: 
  */
 export function parseForecast(body: unknown, points: readonly SamplePoint[], fetchedAt: number): Forecast {
   const { time, locations } = parseLocations(body, points.length);
-  const out: ForecastPoint[] = locations.map((loc, p) => ({
-    lat: points[p].lat,
-    lon: points[p].lon,
-    distM: points[p].distM,
-    elevation: loc.elevation,
-    hourly: { time, ...loc.series },
-  }));
+  const out: StopForecastPoint[] = locations.map((loc, p) => {
+    const pt: StopForecastPoint = {
+      lat: points[p].lat,
+      lon: points[p].lon,
+      distM: points[p].distM,
+      elevation: loc.elevation,
+      hourly: { time, ...loc.series },
+    };
+    if (points[p].stopId !== undefined) pt.stopId = points[p].stopId;
+    return pt;
+  });
   out.sort((a, b) => a.distM - b.distM);
   return { fetchedAt, source: 'open-meteo', horizon: time[time.length - 1], points: out };
 }

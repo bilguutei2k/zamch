@@ -219,7 +219,7 @@ function kindOf(r) {
   const u = new URL(r.url);
   if (u.hostname === 'tiles.openfreemap.org') return 'map tiles, glyphs, style';
   if (u.hostname === 'api.open-meteo.com') return 'forecast';
-  if (u.pathname.endsWith('/data/graph.bin.gz')) return 'road graph';
+  if (/\/data\/graph\d*\.bin\.gz$/.test(u.pathname)) return 'road graph';
   if (/\/data\//.test(u.pathname)) return 'places, fuel, meta';
   if (/\.m?js$/.test(u.pathname)) return 'JavaScript';
   if (u.pathname.endsWith('.css')) return 'CSS';

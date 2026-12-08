@@ -14,13 +14,12 @@ import type { PlannerController, PlannerState } from '../controller';
 import { planHash } from '../url';
 import { Departures } from './Departures';
 import { Fuel } from './Fuel';
-import { coverage, fuelGroups, shareText, timelineRows, tripStops } from './logic';
+import { REST_NOTE_S, coverage, fuelGroups, shareEndLabel, shareText, timelineRows, tripStops } from './logic';
 import { Profile } from './Profile';
 import { Share } from './Share';
 import { Timeline } from './Timeline';
 import { TripStrip } from './TripStrip';
-import { lowerFirst, whenText } from './when';
-import './results.css';
+import { whenInline } from './when';
 
 interface Props {
   state: PlannerState;
@@ -47,12 +46,14 @@ export function Results({ state, route, plan, c, onDeparture }: Props) {
   const forecastOk = state.forecast.status === 'ok';
   const forecast = state.forecast.status === 'ok' ? state.forecast.forecast : null;
   const url = shareUrl(state);
-  const title = `${from?.label ?? ''} — ${to?.label ?? ''}`;
+  // Shared text names a position from this device by its place, not «Миний байршил».
+  const fromLabel = from ? shareEndLabel(from) : '';
+  const toLabel = to ? shareEndLabel(to) : '';
 
   const cov = coverage(plan, route.route, forecast);
   const stops = tripStops(plan);
   const groups = fuelGroups(route.fuel, stops, route.route, c.places()?.all ?? null);
-  const rows = timelineRows({ plan, stops, groups, fuel: route.fuel, route: route.route, coverage: cov });
+  const rows = timelineRows({ plan, stops, groups, fuel: route.fuel, route: route.route, coverage: cov, snap: route.route.snap });
 
   return (
     <div class="results">
@@ -65,19 +66,26 @@ export function Results({ state, route, plan, c, onDeparture }: Props) {
         now={now}
         onPick={onDeparture}
       />
-      <Timeline rows={rows} forecast={state.forecast.status} coverage={cov} now={now} />
+      <Timeline
+        rows={rows}
+        forecast={state.forecast.status}
+        coverage={cov}
+        longTrip={plan.durationS >= REST_NOTE_S}
+        now={now}
+      />
       <Profile forecast={state.forecast} route={route.route} plan={plan} now={now} />
       <Fuel plan={plan} groups={groups} />
       <Share
         url={url}
-        title={`${title} · Замч`}
+        title={`${fromLabel} — ${toLabel} · Замч`}
         text={shareText({
-          fromLabel: from?.label ?? '',
-          toLabel: to?.label ?? '',
+          fromLabel,
+          toLabel,
           plan,
           distanceM: route.route.distanceM,
           forecastLoaded: forecastOk,
           coverage: cov,
+          snap: route.route.snap,
           // The share sheet carries the link separately.
           url: '',
         })}
@@ -88,8 +96,8 @@ export function Results({ state, route, plan, c, onDeparture }: Props) {
         <p>{FORECAST_HONESTY}</p>
         {forecast && (
           <p class="meta">
-            Урьдчилсан мэдээ: Open-Meteo. Татсан: {lowerFirst(whenText(forecast.fetchedAt, now))}. Хамрах хугацаа:{' '}
-            {lowerFirst(whenText(cov.until ?? forecast.horizon, now))} хүртэл.
+            Урьдчилсан мэдээ: Open-Meteo. Татсан: {whenInline(forecast.fetchedAt, now)}. Хамрах хугацаа:{' '}
+            {whenInline(cov.until ?? forecast.horizon, now, true)} хүртэл.
           </p>
         )}
         <p>

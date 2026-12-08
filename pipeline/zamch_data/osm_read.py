@@ -64,6 +64,8 @@ class RoadWays:
     oneway: np.ndarray  # int8
     name: np.ndarray  # int32 index into names (0 = none)
     names: list[str]  # names[0] is "" (unused)
+    ref: Optional[np.ndarray] = None  # int32 index into refs (0 = none); normalised road numbers
+    refs: list[str] = field(default_factory=lambda: [""])
 
     @property
     def count(self) -> int:
@@ -98,6 +100,9 @@ class _RoadCollector:
         self.name = array("i")
         self.names: list[str] = [""]
         self.name_index: dict[str, int] = {}
+        self.ref = array("i")
+        self.refs: list[str] = [""]
+        self.ref_index: dict[str, int] = {}
         self.stats: collections.Counter[str] = collections.Counter()
 
     def add(self, way, tags: dict[str, str]) -> None:
@@ -114,6 +119,13 @@ class _RoadCollector:
                 name_idx = len(self.names)
                 self.names.append(attrs.name)
                 self.name_index[attrs.name] = name_idx
+        ref_idx = 0
+        if attrs.ref:
+            ref_idx = self.ref_index.get(attrs.ref, 0)
+            if not ref_idx:
+                ref_idx = len(self.refs)
+                self.refs.append(attrs.ref)
+                self.ref_index[attrs.ref] = ref_idx
         # Split the way where node locations are missing (nodes outside the extract).
         run_ids: list[int] = []
         run_lon: list[float] = []
@@ -127,13 +139,13 @@ class _RoadCollector:
                 run_lat.append(loc.lat)
                 continue
             self.stats["missing_locations"] += 1
-            pieces += self._emit(way.id, run_ids, run_lon, run_lat, attrs.road_class, attrs.surface, attrs.oneway, name_idx)
+            pieces += self._emit(way.id, run_ids, run_lon, run_lat, attrs.road_class, attrs.surface, attrs.oneway, name_idx, ref_idx)
             run_ids, run_lon, run_lat = [], [], []
-        pieces += self._emit(way.id, run_ids, run_lon, run_lat, attrs.road_class, attrs.surface, attrs.oneway, name_idx)
+        pieces += self._emit(way.id, run_ids, run_lon, run_lat, attrs.road_class, attrs.surface, attrs.oneway, name_idx, ref_idx)
         if pieces == 0:
             self.stats["ways_without_geometry"] += 1
 
-    def _emit(self, way_id, ids, lon, lat, road_class, surface, oneway, name_idx) -> int:
+    def _emit(self, way_id, ids, lon, lat, road_class, surface, oneway, name_idx, ref_idx) -> int:
         if len(ids) < 2:
             return 0
         self.node_ids.extend(ids)
@@ -145,6 +157,7 @@ class _RoadCollector:
         self.surface.append(surface)
         self.oneway.append(oneway)
         self.name.append(name_idx)
+        self.ref.append(ref_idx)
         return 1
 
     def build(self) -> RoadWays:
@@ -159,6 +172,8 @@ class _RoadCollector:
             oneway=np.frombuffer(self.oneway, dtype=np.int8).copy(),
             name=np.frombuffer(self.name, dtype=np.int32).copy(),
             names=self.names,
+            ref=np.frombuffer(self.ref, dtype=np.int32).copy(),
+            refs=self.refs,
         )
 
 

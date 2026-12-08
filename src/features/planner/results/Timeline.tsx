@@ -1,53 +1,44 @@
 /**
- * «Замын явц»: the trip ends, aimag centres, towns and passes with their ETA
- * and the conditions forecast for that place at that moment; where darkness,
- * a weather stretch, the forecast or the fuel changes; villages and fuel on
- * the open road folded into short lines. Built from timelineRows().
+ * «Замын явц»: the trip ends, aimag centres, towns and passes with their ETA,
+ * the temperature there at that moment and the whole weather line where it
+ * changes; where darkness, a weather stretch, the forecast or the fuel
+ * changes; villages and fuel on the open road as short lines, each with its
+ * own time and kilometre. Built from timelineRows().
+ *
+ * Facts are inline blocks, so a line breaks only between whole facts and
+ * a «·» always starts the fact it introduces.
  */
 
-import type { Conditions, Place, TimelineStop } from '../../../contracts';
-import {
-  formatDate,
-  formatDistance,
-  formatElevation,
-  formatKm,
-  formatKmRange,
-  formatSnow,
-  formatTemp,
-  formatTime,
-  formatVisibility,
-  hazardPeak,
-  placeSubtitle,
-  weatherText,
-} from '../../../lib/format';
+import { Fragment, type ComponentChildren } from 'preact';
+import type { Place, TimelineStop } from '../../../contracts';
+import { formatElevation, formatKm, formatKmRange, formatTemp, formatTime, hazardPeak, placeSubtitle } from '../../../lib/format';
 import { HazardChip } from '../../../ui/HazardChip';
 import type { ForecastState } from '../controller';
-import { brandList, fuelCount, stationName, windText, type Coverage, type FuelGroup, type TimelineRow } from './logic';
-import { dayName, lowerFirst } from './when';
+import {
+  brandNames,
+  conditionsFacts,
+  fuelCount,
+  rowRange,
+  stationName,
+  stretchLength,
+  type Coverage,
+  type FuelGroup,
+  type TimelineRow,
+} from './logic';
+import { linkAttrs, useLinkGroup, useLinked, useRevealNearest } from './link';
+import { dayHeading, dayName } from './when';
 
 interface Props {
   rows: TimelineRow[];
   forecast: ForecastState['status'];
   coverage: Coverage;
+  /** Nonstop driving long enough that rest stops will make every time later (REST_NOTE_S). */
+  longTrip: boolean;
   now: number;
 }
 
-/** Feels-like is worth a word only when it differs this much from the air temperature. */
-const FEELS_DIFF = 3;
-
-/** The sky as a state at that moment, in lower case inside the line. */
-function skyText(code: number): string {
-  return lowerFirst(weatherText(code));
-}
-
-function conditionsText(c: Conditions): string {
-  const parts = [skyText(c.code)];
-  if (Math.abs(Math.round(c.feels) - Math.round(c.temp)) >= FEELS_DIFF) parts.push(`мэдрэгдэх ${formatTemp(c.feels)}`);
-  parts.push(windText(c.wind, c.gust, c.windDir));
-  if (c.snowfall >= 0.1) parts.push(`цагт ${formatSnow(c.snowfall)} цас`);
-  if (c.visibility !== null && c.visibility < 5000) parts.push(`үзэгдэх орчин ${formatVisibility(c.visibility)}`);
-  return parts.join(' · ');
-}
+/** At most this many brands on a timeline line; the Шатахуун section lists them all. */
+const TIMELINE_BRANDS = 2;
 
 /** A short second line: where the place is, without repeating its name. */
 function placeLine(p: Place): string {
@@ -77,174 +68,232 @@ function stopSub(stop: TimelineStop): string {
   return '';
 }
 
-/** «43 ШТС · Петровис, МТ, Сод Монгол гэх мэт», with the group's place when it is not the row's own. */
-function fuelText(g: FuelGroup, named: boolean): string {
-  const brands = brandList(g.stations.map((s) => stationName(s.item)));
-  const head = named && g.label ? `${fuelCount(g.stations.length)}, ${g.label}` : fuelCount(g.stations.length);
-  return brands ? `${head} · ${brands}` : head;
-}
-
 /**
- * One line per fuel group, so each count matches its line in the Шатахуун
- * section. A group that belongs to the row's own settlement needs no name.
+ * Facts as unbreakable pieces with a break opportunity between them. With
+ * `dot`, «· » opens every fact after the first; otherwise «, » closes every
+ * fact before the last.
  */
-function FuelLines({ groups, own }: { groups: readonly FuelGroup[]; own: TimelineStop | null }) {
+function Facts({ parts, dot = false, cls = '' }: { parts: readonly ComponentChildren[]; dot?: boolean; cls?: string }) {
   return (
     <>
-      {groups.map((g) => (
-        <p class="tl__fuel" key={g.key}>
-          <span class="tl__fuel-mark" aria-hidden="true" />
-          {fuelText(g, !own || g.host !== own)}
-        </p>
+      {parts.map((p, i) => (
+        <Fragment key={i}>
+          {i > 0 && ' '}
+          <span class={`tl__fact${cls ? ` ${cls}` : ''}`}>
+            {dot && i > 0 && '· '}
+            {p}
+            {!dot && i < parts.length - 1 && ','}
+          </span>
+        </Fragment>
       ))}
     </>
   );
 }
 
+const subParts = (sub: string) => sub.split(', ');
+
+/**
+ * «■ 3 ШТС · Петровис, Шунхлай», «■ 4 ШТС, Хонгор орчим · …» (the place unless
+ * the line already names it), one fact per brand so a line breaks between them.
+ */
+function FuelBit({ g, named }: { g: FuelGroup; named: boolean }) {
+  const { names, more } = brandNames(
+    g.stations.map((s) => stationName(s.item)),
+    TIMELINE_BRANDS,
+  );
+  const head = named && g.label ? `${fuelCount(g.stations.length)}, ${g.label}` : fuelCount(g.stations.length);
+  const brands = names.map((n, i) => {
+    const lastOne = i === names.length - 1;
+    return `${i === 0 ? '· ' : ''}${n}${lastOne ? (more ? ' гэх мэт' : '') : ','}`;
+  });
+  return (
+    <span class="tl__fuel">
+      <span class="tl__fact">
+        <span class="tl__fuel-mark" aria-hidden="true" />
+        {head}
+      </span>
+      {brands.map((b, i) => (
+        <Fragment key={i}>
+          {' '}
+          <span class="tl__fact">{b}</span>
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
 /** «Борнуур, Баянгол», «Борнуур, Баянгол болон өөр 3 суурин». */
-function villageNames(villages: readonly TimelineStop[]): string {
+function villageNames(villages: readonly TimelineStop[]): string[] {
   const names = villages.map((v) => v.label);
-  if (names.length <= 3) return names.join(', ');
-  return `${names.slice(0, 2).join(', ')} болон өөр ${names.length - 2} суурин`;
+  if (names.length <= 3) return names;
+  return [...names.slice(0, 2), `болон өөр ${names.length - 2} суурин`];
+}
+
+function Time({ t }: { t: number }) {
+  return <span class="tl__time num">{formatTime(t)}</span>;
+}
+
+function StopRow({ row }: { row: Extract<TimelineRow, { type: 'stop' }> }) {
+  const s = row.stop;
+  const sub = stopSub(s);
+  const c = row.wx ? s.conditions : undefined;
+  const major = s.kind === 'start' || s.kind === 'end' || s.place?.kind === 'capital' || s.place?.kind === 'aimag';
+  // With the temperature alone, the fuel shares its line.
+  const fuelInline = row.fuel && row.wx !== 'full';
+  return (
+    <li class={`tl__row tl__row--${s.kind}${major ? ' tl__row--major' : ''}`} data-stop {...linkAttrs(rowRange(row))}>
+      <Time t={s.eta} />
+      <span class="tl__mark" aria-hidden="true" />
+      <div class="tl__body">
+        <p class="tl__name">
+          <span class="tl__what">
+            <span class="tl__label">{s.label}</span>
+            {sub && (
+              <>
+                {' '}
+                <Facts parts={subParts(sub)} cls="tl__sub" />
+              </>
+            )}
+          </span>
+          <span class="tl__km num">{formatKm(s.distM)}</span>
+        </p>
+        {(c || fuelInline) && (
+          <p class="tl__wx">
+            {c && <span class="tl__temp num">{formatTemp(c.temp)}</span>}
+            {c && row.wx === 'full' && (
+              <>
+                {' '}
+                <Facts parts={conditionsFacts(c)} dot />
+              </>
+            )}
+            {c && fuelInline && <span class="vh">.</span>}
+            {fuelInline && (
+              <>
+                {c && ' '}
+                <FuelBit g={row.fuel!} named={false} />
+              </>
+            )}
+          </p>
+        )}
+        {row.active.length > 0 && (
+          <p class="tl__chips">
+            {row.active.map((h) => (
+              <HazardChip key={h.kind} kind={h.kind} severe={h.severe} />
+            ))}
+          </p>
+        )}
+        {row.fuel && !fuelInline && (
+          <p class="tl__more">
+            <FuelBit g={row.fuel} named={false} />
+          </p>
+        )}
+        {row.note && <p class="tl__note">{row.note}</p>}
+      </div>
+    </li>
+  );
+}
+
+function FoldRow({ row }: { row: Extract<TimelineRow, { type: 'fold' }> }) {
+  const km = row.toM - row.fromM >= 1000 ? formatKmRange(row.fromM, row.toM) : formatKm(row.fromM);
+  const own = new Set(row.villages.map((v) => v.label));
+  const names = villageNames(row.villages);
+  return (
+    <li class="tl__row tl__row--fold" {...linkAttrs(rowRange(row))}>
+      <span class="tl__time num">
+        {formatTime(row.time)}
+        {row.endTime !== null && <span class="tl__until">–{formatTime(row.endTime)}</span>}
+      </span>
+      <span class="tl__mark" aria-hidden="true" />
+      <p class="tl__name">
+        <span class="tl__what">
+          {names.length > 0 && <Facts parts={names} />}
+          {row.fuel.map((g, i) => (
+            <Fragment key={g.key}>
+              {(i > 0 || names.length > 0) && ' '}
+              <FuelBit g={g} named={!(g.label && own.has(g.label))} />
+            </Fragment>
+          ))}
+        </span>
+        <span class="tl__km num">{km}</span>
+      </p>
+    </li>
+  );
+}
+
+/** A one-line row: what changes here, and where. */
+function EventRow({ row, cls, km, children }: { row: TimelineRow; cls: string; km: string; children: ComponentChildren }) {
+  return (
+    <li class={`tl__row tl__row--event ${cls}`} {...linkAttrs(rowRange(row))}>
+      <Time t={(row as { time: number }).time} />
+      <span class="tl__mark" aria-hidden="true" />
+      <p class="tl__name">
+        <span class="tl__what">{children}</span>
+        <span class="tl__km num">{km}</span>
+      </p>
+    </li>
+  );
 }
 
 function Row({ row, now }: { row: TimelineRow; now: number }) {
   switch (row.type) {
     case 'day': {
       const name = dayName(row.time, now);
-      const date = formatDate(row.time);
+      const rest = dayHeading(row.time, now).slice(name.length);
       return (
         <li class="tl__day">
           {name}
-          {name !== date && <span class="tl__day-date">, {date}</span>}
+          {rest && <span class="tl__day-date">{rest}</span>}
         </li>
       );
     }
     case 'event':
       return (
-        <li class="tl__row tl__row--event tl__row--dark">
-          <span class="tl__time num">{formatTime(row.time)}</span>
-          <span class="tl__mark" aria-hidden="true" />
-          <p class="tl__name">
-            <span>{row.kind === 'dusk' ? 'Харанхуй болно' : 'Үүр цайна'}</span>
-            <span class="tl__km num">{formatKm(row.distM)}</span>
-          </p>
-        </li>
+        <EventRow row={row} cls="tl__row--dark" km={formatKm(row.distM)}>
+          {row.kind === 'dusk' ? 'Харанхуй болно' : 'Үүр цайна'}
+        </EventRow>
       );
     case 'hazard': {
       const s = row.span;
-      const peak = row.edge === 'start' ? hazardPeak(s.kind, s.peak) : '';
-      const extra = row.edge === 'start' ? [s.pieces > 1 ? 'үе үе' : '', peak].filter(Boolean).join(', ') : '';
+      const parts: ComponentChildren[] = [
+        <>
+          <HazardChip kind={s.kind} severe={s.severe} /> {row.edge === 'start' ? 'эхэлнэ' : 'дуусна'}
+        </>,
+      ];
+      if (row.edge === 'start') {
+        if (s.pieces > 1) parts.push('үе үе');
+        const peak = hazardPeak(s.kind, s.peak);
+        if (peak) parts.push(peak);
+      }
       return (
-        <li class="tl__row tl__row--event tl__row--hazard">
-          <span class="tl__time num">{formatTime(row.time)}</span>
-          <span class="tl__mark" aria-hidden="true" />
-          <p class="tl__name">
-            <span>
-              <HazardChip kind={s.kind} severe={s.severe} /> {row.edge === 'start' ? 'эхэлнэ' : 'дуусна'}
-              {extra && `, ${extra}`}
-            </span>
-            <span class="tl__km num">{formatKm(row.distM)}</span>
-          </p>
-        </li>
+        <EventRow row={row} cls="tl__row--hazard" km={formatKm(row.distM)}>
+          <Facts parts={parts} />
+        </EventRow>
       );
     }
     case 'coverage':
       return (
-        <li class="tl__row tl__row--event tl__row--coverage">
-          <span class="tl__time num">{formatTime(row.time)}</span>
-          <span class="tl__mark" aria-hidden="true" />
-          <p class="tl__name">
-            <span>
-              {row.edge === 'end'
-                ? 'Эндээс цааш урьдчилсан мэдээ хамрахгүй'
-                : 'Урьдчилсан мэдээ эндээс хамарна'}
-            </span>
-            <span class="tl__km num">{formatKm(row.distM)}</span>
-          </p>
-        </li>
+        <EventRow row={row} cls="tl__row--coverage" km={formatKm(row.distM)}>
+          {row.edge === 'end' ? 'Эндээс цааш урьдчилсан мэдээ хамрахгүй' : 'Урьдчилсан мэдээ эндээс хамарна'}
+        </EventRow>
       );
     case 'gap':
       return (
-        <li class="tl__row tl__row--event tl__row--gap">
-          <span class="tl__time num">{formatTime(row.time)}</span>
-          <span class="tl__mark" aria-hidden="true" />
-          <p class="tl__name">
-            <span>Дараагийн {formatDistance(row.toM - row.fromM)}-т ШТС байхгүй</span>
-            <span class="tl__km num">{formatKmRange(row.fromM, row.toM)}</span>
-          </p>
-        </li>
+        <EventRow row={row} cls="tl__row--gap" km={formatKmRange(row.fromM, row.toM)}>
+          Дараагийн {stretchLength(row.fromM, row.toM)}-т ШТС байхгүй
+        </EventRow>
       );
-    case 'fold': {
-      const km = row.toM - row.fromM >= 1000 ? formatKmRange(row.fromM, row.toM) : formatKm(row.fromM);
-      return (
-        <li class="tl__row tl__row--fold">
-          <span class="tl__time num">{formatTime(row.time)}</span>
-          <span class="tl__mark" aria-hidden="true" />
-          <div class="tl__body">
-            {row.villages.length > 0 ? (
-              <>
-                <p class="tl__name">
-                  <span>{villageNames(row.villages)}</span>
-                  <span class="tl__km num">{km}</span>
-                </p>
-                {/* A village's own stations need no name; others say where they are. */}
-                <FuelLines groups={row.fuel} own={row.villages.length === 1 ? row.villages[0] : null} />
-              </>
-            ) : (
-              <>
-                <p class="tl__name">
-                  <span class="tl__fuel">
-                    <span class="tl__fuel-mark" aria-hidden="true" />
-                    {fuelText(row.fuel[0], true)}
-                  </span>
-                  <span class="tl__km num">{km}</span>
-                </p>
-                <FuelLines groups={row.fuel.slice(1)} own={null} />
-              </>
-            )}
-          </div>
-        </li>
-      );
-    }
-    case 'stop': {
-      const s = row.stop;
-      const sub = stopSub(s);
-      const c = s.conditions;
-      const major = s.kind === 'start' || s.kind === 'end' || s.place?.kind === 'capital' || s.place?.kind === 'aimag';
-      return (
-        <li class={`tl__row tl__row--${s.kind}${major ? ' tl__row--major' : ''}`}>
-          <span class="tl__time num">{formatTime(s.eta)}</span>
-          <span class="tl__mark" aria-hidden="true" />
-          <div class="tl__body">
-            <p class="tl__name">
-              <span>
-                <span class="tl__label">{s.label}</span>
-                {sub && <span class="tl__sub"> {sub}</span>}
-              </span>
-              <span class="tl__km num">{formatKm(s.distM)}</span>
-            </p>
-            {c && (
-              <p class="tl__wx">
-                <span class="tl__temp num">{formatTemp(c.temp)}</span> {conditionsText(c)}
-              </p>
-            )}
-            {row.active.length > 0 && (
-              <p class="tl__chips">
-                {row.active.map((h) => (
-                  <HazardChip key={h.kind} kind={h.kind} severe={h.severe} />
-                ))}
-              </p>
-            )}
-            {row.fuel && <FuelLines groups={[row.fuel]} own={row.fuel.host} />}
-          </div>
-        </li>
-      );
-    }
+    case 'fold':
+      return <FoldRow row={row} />;
+    case 'stop':
+      return <StopRow row={row} />;
   }
 }
 
-export function Timeline({ rows, forecast, coverage, now }: Props) {
+export function Timeline({ rows, forecast, coverage, longTrip, now }: Props) {
+  const linked = useLinked();
+  const group = useLinkGroup<HTMLOListElement>(linked);
+  useRevealNearest(group.ref, linked);
+
   let note: string | null = null;
   if (forecast === 'loading' || forecast === 'idle') note = 'Газар бүрийн цаг агаарыг урьдчилсан мэдээ ирмэгц нэмнэ.';
   else if (forecast === 'error') note = 'Урьдчилсан мэдээ татагдаагүй тул газар бүрийн цаг агаарыг харуулахгүй.';
@@ -252,11 +301,17 @@ export function Timeline({ rows, forecast, coverage, now }: Props) {
   return (
     <section class="sec tl-sec" aria-labelledby="tl-h">
       <h2 id="tl-h">Замын явц</h2>
+      {longTrip && (
+        <p class="tl__long">
+          Цагийг зогсолтгүй явахаар тооцсон. Ийм урт замд амрах, хоноглох зогсолт хэрэгтэй тул газар бүрт үүнээс хожуу
+          хүрнэ.
+        </p>
+      )}
       <p class="meta tl__intro">
         Бүх цаг Улаанбаатарын цагаар.
         {note && <> {note}</>}
       </p>
-      <ol class="tl">
+      <ol ref={group.ref} class={`tl${linked ? ' is-linked' : ''}`} {...group.props}>
         {rows.map((row, i) => (
           <Row key={i} row={row} now={now} />
         ))}
