@@ -7,7 +7,7 @@
 
 import type { HazardKind, Route, Surface, TripPlan } from '../../../contracts';
 import { HAZARD_ORDER } from '../../../forecast';
-import { formatKmRange, formatTime, hazardName, hazardPeak, hazardTone } from '../../../lib/format';
+import { formatKmRange, formatTime, hazardNameLower, hazardPeak, hazardTone } from '../../../lib/format';
 import { HazardChip } from '../../../ui/HazardChip';
 import { sortedCopy } from '../../../ui/sort';
 import { mergeSpans } from './logic';
@@ -176,7 +176,7 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
             <li key={k}>
               {(mild || k === 'dark') && <Swatch tone={hazardTone(k, false)} />}
               {severe && k !== 'dark' && <Swatch tone="severe" />}
-              {hazardName(k)}
+              {hazardNameLower(k)}
             </li>
           );
         })}
