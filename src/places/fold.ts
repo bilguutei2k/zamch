@@ -16,6 +16,8 @@
  * - In the loose form (the default) all four, and Latin o u ö ü, are one
  *   letter: Latin spellings use o/u/ö/ü for any of them (Murun, Ulgii,
  *   Khuvsgul). The strict form keeps о/ө apart from у/ү, for Cyrillic queries.
+ *   The sharp form keeps all four apart: a query typed with ө or ү ranks the
+ *   names that have those very letters first (search.ts).
  * - е э → e; и й ы ь → i (ь is written "i" in Latin: Говь → Govi); Latin y → i.
  * - х, Latin kh, h, x → h; ц, Latin ts, tz, c → c; ч, ch → C; ш щ, sh → S;
  *   ж, zh, j → j; Latin dz → z; w → v.
@@ -80,7 +82,7 @@ export interface Folded {
   starts: number[];
 }
 
-function transliterate(input: string): string {
+function transliterate(input: string, sharp: boolean): string {
   // NFD splits ö/ü/й/ё into base letter + combining mark; marks are dropped below.
   const s = input.toLowerCase().normalize('NFD');
   let out = '';
@@ -105,6 +107,8 @@ function transliterate(input: string): string {
       }
     } else if (code >= 48 && code <= 57) {
       out += c;
+    } else if (sharp && (c === 'ө' || c === 'ү')) {
+      out += c === 'ө' ? 'O' : 'U';
     } else {
       const m = CYRILLIC[c];
       out += m === undefined ? ' ' : m;
@@ -115,15 +119,17 @@ function transliterate(input: string): string {
 
 /**
  * Folds a name or a query to its skeleton key and word starts. `loose` (the
- * default) also merges the о/ө and у/ү groups, as Latin spellings require.
+ * default) also merges the о/ө and у/ү groups, as Latin spellings require;
+ * `sharp` keeps ө and ү apart from о and у (and overrides `loose`).
  */
-export function fold(input: string, loose = true): Folded {
-  const t = transliterate(input);
+export function fold(input: string, loose = true, sharp = false): Folded {
+  const t = transliterate(input, sharp);
+  const merge = loose && !sharp;
   let key = '';
   const starts: number[] = [];
   let inWord = false;
   for (let i = 0; i < t.length; i++) {
-    const c = loose && t[i] === 'u' ? 'o' : t[i];
+    const c = merge && t[i] === 'u' ? 'o' : t[i];
     if (c === ' ') {
       inWord = false;
       continue;

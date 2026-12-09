@@ -12,11 +12,18 @@
  * day is two rows of 12, each with its own scale (00 03 06 09, 12 15 18 21),
  * so a cell stays a thumb's width and any hour is on a label or next to one.
  * Hours already past are not drawn; hours the forecast does not reach are
- * dashed; a half day that is wholly one or the other is left out.
+ * dashed; a half day that is wholly one or the other is left out, and on
+ * phones so is one with fewer than MIN_HALF_HOURS hours to come (a lone
+ * block under blank paper reads as a fault; the line under the grid still
+ * names the chosen departure). On phones the grid shows the first two days,
+ * and the chosen departure's day; «Бусад өдрүүд» opens the rest. The keys
+ * come first, under the caption, so the colours are known before the days.
  *
  * Choosing a time changes the summary above; the chosen element is kept
  * where it was on screen so nothing moves under the pointer. Nothing in this
- * section changes height when the choice changes.
+ * section changes height when the choice changes, except on phones, where a
+ * departure chosen on a folded day draws that day's row (below the list, so
+ * nothing above the choice moves).
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -31,12 +38,13 @@ import {
   bestCaption,
   departureGrid,
   departureReason,
-  departureWindows,
   describeOption,
+  entryWindows,
   gridDayLabel,
   levelRule,
   optionLevel,
   ratingWord,
+  sharedArrival,
   tieReason,
   type GridDay,
   type Level,
@@ -189,7 +197,7 @@ function DeparturesReady({
       {/* The ranking leaves darkness out from this length (forecast/departures.ts). */}
       {durationS > LONG_TRIP_S && (
         <p class="dep__note">
-          Зогсолтгүй {formatDuration(durationS)} явах тул аль ч цагт гарсан ч харанхуйд явна. Иймээс харьцуулахдаа
+          Зогсолтгүй {formatDuration(durationS)} явах тул аль цагт гарсан ч харанхуйд явна. Иймээс харьцуулахдаа
           харанхуйг тооцоогүй. Замдаа хоноглохоор төлөвлөвөл энэ харьцуулалт хамаарахгүй.
         </p>
       )}
@@ -208,7 +216,7 @@ function DeparturesReady({
         </>
       ) : (
         <p class="meta">
-          Аялал урт тул аль ч цагт гарсан ч замын сүүлийн хэсгийг урьдчилсан мэдээ хамрахгүй. Иймээс гарах цагуудыг
+          Аялал урт тул аль цагт гарсан ч замын сүүлийн хэсгийг урьдчилсан мэдээ хамрахгүй. Иймээс гарах цагуудыг
           харьцуулах боломжгүй.
         </p>
       )}
@@ -226,9 +234,12 @@ function DeparturesReady({
 
 /**
  * One entry of the list. A single departure: its time, arrival and reason.
- * Several equal ones: the hours they span and what all of them would meet;
- * choosing it takes the earliest, and it shows as chosen while the departure
- * is any of them.
+ * Several equal ones: the hours they span (summed up when they would be a
+ * schedule, entryWindows), their arrival when it is the same for all, and
+ * what all of them would meet; choosing it takes the earliest, and it shows
+ * as chosen while the departure is any of them. The time line wraps at
+ * spaces only (keepRanges holds «07:00–10:00» together), so large text never
+ * runs under «сонгосон» or past the screen.
  */
 function Entry({
   entry,
@@ -246,12 +257,7 @@ function Entry({
   const o = entry[0];
   const isCurrent = entry.some((x) => x.departure === departure);
   const level = optionLevel(o);
-  const levelWord = level !== null && level > 0 && (
-    <>
-      {' '}
-      <span class="best__arr">· {LEVEL_WORDS[level]}</span>
-    </>
-  );
+  const arrival = sharedArrival(entry, now);
   return (
     <button
       type="button"
@@ -262,23 +268,21 @@ function Entry({
       <span class="best__n num" aria-hidden="true">
         {n}
       </span>
-      {/* Spaces outside the no-wrap pieces, so a long line can break between them. */}
-      {entry.length === 1 ? (
-        <span class="best__when">
-          <span class="num">{whenText(o.departure, now)}</span> <span class="best__arr">· {arrivalShort(o, now)}</span>
-          {levelWord}
-        </span>
-      ) : (
-        <span class="best__when">
-          {departureWindows(entry, now).map((w, i) => (
-            <span key={i}>
-              {i > 0 && ', '}
-              <span class="num">{keepRanges(w)}</span>
-            </span>
-          ))}
-          {levelWord}
-        </span>
-      )}
+      <span class="best__when">
+        <span class="best__win">{entry.length === 1 ? whenText(o.departure, now) : keepRanges(entryWindows(entry, now))}</span>
+        {arrival && (
+          <>
+            {' '}
+            <span class="best__arr">{arrival}</span>
+          </>
+        )}
+        {level !== null && level > 0 && (
+          <>
+            {' '}
+            <span class="best__arr">{LEVEL_WORDS[level]}</span>
+          </>
+        )}
+      </span>
       {/* Always there, shown only when chosen: choosing never reflows the list. */}
       <span class="best__mark" aria-hidden="true">
         сонгосон
@@ -299,11 +303,21 @@ function slotsOf(days: GridDay[], options: readonly DepartureOption[]): Slot[][]
   return days.map((d) => d.cells.map((o, h) => o ?? (d.dayStart + h * 3600 < first ? 'past' : 'beyond')));
 }
 
-/** A half day drawn only when it holds a covered option or the chosen departure. */
-function halfShown(slots: Slot[], half: number, departure: number): boolean {
-  return slots
-    .slice(half * 12, half * 12 + 12)
-    .some((x) => typeof x !== 'string' && (x.covered || x.departure === departure));
+/** With two rows per day, a half day with fewer hours still to come than this is left out. */
+const MIN_HALF_HOURS = 3;
+
+/** With two rows per day, the days drawn before «Бусад өдрүүд» (the chosen departure's day is drawn too). */
+const OPEN_DAYS = 2;
+
+/**
+ * A half day drawn only when it holds a covered option or the chosen
+ * departure; with two rows per day (`split`), also only when at least
+ * MIN_HALF_HOURS of its hours are still to come.
+ */
+function halfShown(slots: Slot[], half: number, departure: number, split: boolean): boolean {
+  const part = slots.slice(half * 12, half * 12 + 12);
+  if (split && part.filter((x) => x !== 'past').length < MIN_HALF_HOURS) return false;
+  return part.some((x) => typeof x !== 'string' && (x.covered || x.departure === departure));
 }
 
 function HourGrid({
@@ -323,25 +337,40 @@ function HourGrid({
 }) {
   const days = useMemo(() => departureGrid(options), [options]);
   const slots = useMemo(() => slotsOf(days, options), [days, options]);
-  const halves = useMemo(
-    () => slots.map((row) => [halfShown(row, 0, departure), halfShown(row, 1, departure)]),
-    [slots, departure],
-  );
   const split = useMedia(SPLIT_QUERY);
+  const halves = useMemo(
+    () => slots.map((row) => [halfShown(row, 0, departure, split), halfShown(row, 1, departure, split)]),
+    [slots, departure, split],
+  );
+  const [allDays, setAllDays] = useState(false);
+  const keep = useKeepInPlace();
+
+  // With two rows per day, the days after the first OPEN_DAYS drawn wait behind «Бусад өдрүүд», except the chosen one's.
+  const folded = useMemo(() => {
+    if (!split) return [];
+    const chosenRow = slots.findIndex((row) => row.some((x) => typeof x !== 'string' && x.departure === departure));
+    const drawn = halves.flatMap((h, r) => (h[0] || h[1] ? [r] : []));
+    return drawn.slice(OPEN_DAYS).filter((r) => r !== chosenRow);
+  }, [split, slots, halves, departure]);
+  /** The halves drawn now: halves, less the days folded away. */
+  const vis = useMemo(
+    () => (allDays || folded.length === 0 ? halves : halves.map((h, r) => (folded.includes(r) ? [false, false] : h))),
+    [halves, folded, allDays],
+  );
 
   /** The option drawn at a position, or null (past, beyond the forecast, or in a half day left out). */
   const cellAt = (r: number, c: number): DepartureOption | null => {
     const x = slots[r]?.[c];
     if (x === undefined || typeof x === 'string') return null;
-    return halves[r][c < 12 ? 0 : 1] ? x : null;
+    return vis[r][c < 12 ? 0 : 1] ? x : null;
   };
 
   const flat = useMemo(
     () =>
       slots.flatMap((row, r) =>
-        row.flatMap((x, c) => (typeof x !== 'string' && halves[r][c < 12 ? 0 : 1] ? [{ o: x, r, c }] : [])),
+        row.flatMap((x, c) => (typeof x !== 'string' && vis[r][c < 12 ? 0 : 1] ? [{ o: x, r, c }] : [])),
       ),
-    [slots, halves],
+    [slots, vis],
   );
   const selected = flat.find((x) => x.o.departure === departure);
   const [focus, setFocus] = useState<{ r: number; c: number } | null>(null);
@@ -382,8 +411,8 @@ function HourGrid({
     const step = dir === 'down' ? 1 : -1;
     // The rows as drawn: days, or with two rows per day the half days shown.
     const rows = split
-      ? halves.flatMap((h, rr) => [0, 1].filter((k) => h[k]).map((k) => ({ r: rr, half: k })))
-      : days.map((_, rr) => ({ r: rr, half: -1 }));
+      ? vis.flatMap((h, rr) => [0, 1].filter((k) => h[k]).map((k) => ({ r: rr, half: k })))
+      : days.flatMap((_, rr) => (vis[rr][0] || vis[rr][1] ? [{ r: rr, half: -1 }] : []));
     const at = rows.findIndex((x) => x.r === r && (x.half < 0 || x.half === (c < 12 ? 0 : 1)));
     const next = rows[at + step];
     if (at < 0 || !next) return;
@@ -423,6 +452,7 @@ function HourGrid({
   };
 
   const shown = hover ?? (focus ? cellAt(focus.r, focus.c) : null) ?? options.find((o) => o.departure === departure) ?? null;
+  // Over every day the grid can show, so the keys stay put when «Бусад өдрүүд» opens.
   const hasUncovered = slots.some((row, r) =>
     row.some((x, c) => halves[r][c < 12 ? 0 : 1] && (x === 'beyond' || (typeof x !== 'string' && !x.covered))),
   );
@@ -456,6 +486,35 @@ function HourGrid({
     );
   };
 
+  const keys = (
+    <ul id="hours-keys" class="hours__keys">
+      {([0, 1, 2] as Level[]).map((l) => (
+        <li key={l}>
+          <span class={`hours__swatch lv-${l}`} aria-hidden="true" />
+          {LEVEL_WORDS[l]}
+        </li>
+      ))}
+      {ranks.size > 0 && (
+        <li>
+          <span class="hours__swatch is-rank" aria-hidden="true">
+            1
+          </span>
+          дээрх жагсаалтын дугаар
+        </li>
+      )}
+      <li>
+        <span class="hours__swatch is-selected" aria-hidden="true" />
+        сонгосон цаг
+      </li>
+      {hasUncovered && (
+        <li>
+          <span class="hours__swatch is-uncovered" aria-hidden="true" />
+          {UNCOVERED_WORD}
+        </li>
+      )}
+    </ul>
+  );
+
   return (
     <div class="hours">
       <p id="hours-cap" class="hours__cap">
@@ -464,11 +523,13 @@ function HourGrid({
       <a class="hours__skip" href="#tl-h" onClick={skipGrid}>
         Цагийн хүснэгтийг алгасах
       </a>
+      {keys}
       <div
         ref={gridRef}
+        id="hours-grid"
         role="grid"
         aria-labelledby="hours-cap"
-        aria-describedby="hours-legend"
+        aria-describedby="hours-rule"
         aria-colcount={25}
         class="hours__grid"
         onFocusOut={(e) => {
@@ -494,33 +555,51 @@ function HourGrid({
             </div>
           ))}
         </div>
-        {days.map((d, r) => (
-          <div role="row" class="hours__row" key={d.dayStart}>
-            <span role="rowheader" aria-colindex={1} class="hours__day">
-              <span aria-hidden="true">{gridDayLabel(d.dayStart, now)}</span>
-              <span class="vh">{formatDate(d.dayStart + 12 * 3600)}</span>
-            </span>
-            {[0, 1].map((half) => (
-              <div class={`hours__band${halves[r][half] ? '' : ' is-gone'}`} key={half}>
-                {halves[r][half] && (
-                  <>
-                    {[0, 3, 6, 9].map((k) => {
-                      // Over hours that are all past the scale keeps its place but shows nothing.
-                      const gone = slots[r].slice(half * 12 + k, half * 12 + k + 3).every((x) => x === 'past');
-                      return (
-                        <span class={`hours__tick${gone ? ' is-gone' : ''}`} aria-hidden="true" key={`t${k}`}>
-                          {pad(half * 12 + k)}
-                        </span>
-                      );
-                    })}
-                    {slots[r].slice(half * 12, half * 12 + 12).map((x, i) => cell(x, r, half * 12 + i))}
-                  </>
-                )}
+        {days.map(
+          (d, r) =>
+            (vis[r][0] || vis[r][1]) && (
+              <div role="row" class="hours__row" key={d.dayStart}>
+                <span role="rowheader" aria-colindex={1} class="hours__day">
+                  <span aria-hidden="true">{gridDayLabel(d.dayStart, now)}</span>
+                  <span class="vh">{formatDate(d.dayStart + 12 * 3600)}</span>
+                </span>
+                {[0, 1].map((half) => (
+                  <div class={`hours__band${vis[r][half] ? '' : ' is-gone'}`} key={half}>
+                    {vis[r][half] && (
+                      <>
+                        {[0, 3, 6, 9].map((k) => {
+                          // Over hours that are all past the scale keeps its place but shows nothing.
+                          const gone = slots[r].slice(half * 12 + k, half * 12 + k + 3).every((x) => x === 'past');
+                          return (
+                            <span class={`hours__tick${gone ? ' is-gone' : ''}`} aria-hidden="true" key={`t${k}`}>
+                              {pad(half * 12 + k)}
+                            </span>
+                          );
+                        })}
+                        {slots[r].slice(half * 12, half * 12 + 12).map((x, i) => cell(x, r, half * 12 + i))}
+                      </>
+                    )}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        ))}
+            ),
+        )}
       </div>
+      {folded.length > 0 && (
+        <button
+          type="button"
+          class="btn btn--line btn--small hours__more"
+          aria-expanded={allDays}
+          aria-controls="hours-grid"
+          onClick={(e) => {
+            // Folding takes rows from above the button: keep it under the finger.
+            if (allDays) keep(e.currentTarget);
+            setAllDays(!allDays);
+          }}
+        >
+          {allDays ? 'Бусад өдрүүдийг хураах' : `Бусад өдрүүд (${folded.length})`}
+        </button>
+      )}
       <p class="hours__detail" aria-hidden="true">
         {shown ? (
           <>
@@ -534,35 +613,9 @@ function HourGrid({
           </>
         )}
       </p>
-      <div id="hours-legend" class="hours__legend">
-        <ul class="hours__keys">
-          {([0, 1, 2] as Level[]).map((l) => (
-            <li key={l}>
-              <span class={`hours__swatch lv-${l}`} aria-hidden="true" />
-              {LEVEL_WORDS[l]}
-            </li>
-          ))}
-          {ranks.size > 0 && (
-            <li>
-              <span class="hours__swatch is-rank" aria-hidden="true">
-                1
-              </span>
-              дээрх жагсаалтын дугаар
-            </li>
-          )}
-          <li>
-            <span class="hours__swatch is-selected" aria-hidden="true" />
-            сонгосон цаг
-          </li>
-          {hasUncovered && (
-            <li>
-              <span class="hours__swatch is-uncovered" aria-hidden="true" />
-              {UNCOVERED_WORD}
-            </li>
-          )}
-        </ul>
-        <p>{levelRule(durationS)}</p>
-      </div>
+      <p id="hours-rule" class="hours__rule">
+        {levelRule(durationS)}
+      </p>
     </div>
   );
 }

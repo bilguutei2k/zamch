@@ -10,10 +10,11 @@
  */
 
 import type { HazardKind, Route, Surface, TripPlan } from '../../../contracts';
+import type { ForecastState } from '../controller';
 import { HAZARD_ORDER } from '../../../forecast';
 import { formatKmRange, formatTime, hazardName, hazardNameLower, hazardPeak, hazardTone } from '../../../lib/format';
 import { sortedCopy } from '../../../ui/sort';
-import { mergeSpans, surfaceShares } from './logic';
+import { mergeSpans, surfaceShares, type Coverage } from './logic';
 import { linkAttrs, useLinkGroup, useLinked } from './link';
 import { HatchDefs, SURFACE_DASH, Swatch, surfacesPresent, useChartBox } from './marks';
 import { etaText, keepRanges, timeRangeText } from './when';
@@ -37,10 +38,10 @@ const MIN_RUN_TEXT_M = 1000;
 const SHORT_SHARE = 0.02;
 const MIN_DRAWN_PX = 6;
 
-/** The surface row's values: its key already says «Хучилт», so the word is not repeated. */
+/** The surface row's values, all adjectives: its key already says «Хучилт», so the word is not repeated. */
 const SURFACE_VALUE: Record<Surface, string> = {
   paved: 'хатуу хучилттай',
-  unpaved: 'шороон зам',
+  unpaved: 'шороон',
   unknown: 'тодорхойгүй',
 };
 
@@ -100,7 +101,15 @@ export function surfaceRuns(route: Pick<Route, 'segments' | 'cumDistM'>, minM: n
   return runs;
 }
 
-export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; route: Route; forecastOk: boolean; now: number }) {
+interface StripProps {
+  plan: TripPlan;
+  route: Route;
+  forecast: ForecastState['status'];
+  coverage: Coverage;
+  now: number;
+}
+
+export function TripStrip({ plan, route, forecast, coverage, now }: StripProps) {
   const [ref, width, font] = useChartBox<HTMLDivElement>(328);
   const linked = useLinked();
   const figure = useLinkGroup<HTMLDivElement>(linked);
@@ -247,7 +256,7 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
         </ul>
       )}
 
-      <StripText plan={plan} route={route} forecastOk={forecastOk} now={now} />
+      <StripText plan={plan} route={route} forecast={forecast} coverage={coverage} now={now} />
     </section>
   );
 }
@@ -256,14 +265,55 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
 const printedKm = (runs: readonly Run[]) =>
   runs.reduce((n, r) => n + Math.round(r.to / 1000) - Math.round(r.from / 1000), 0);
 
+/** Metres of one surface inside the listed stretches (a stretch may hold short pieces of another surface). */
+export function surfaceInRuns(route: Pick<Route, 'segments' | 'cumDistM'>, surface: Surface, runs: readonly Run[]): number {
+  let m = 0;
+  for (const s of route.segments) {
+    if (s.surface !== surface) continue;
+    const a = route.cumDistM[s.startIdx];
+    const b = route.cumDistM[s.endIdx];
+    for (const r of runs) m += Math.max(0, Math.min(b, r.to) - Math.max(a, r.from));
+  }
+  return m;
+}
+
+/**
+ * What follows a surface's listed stretches: nothing when they are all of
+ * it, else the summary's figure with what makes up the rest, «бусад богино
+ * хэсгүүдтэй нийлээд 29 км», so a reader never subtracts the ranges and
+ * finds a different number. Only when the short pieces elsewhere come to
+ * half a kilometre or more and the figure is more than the ranges print;
+ * otherwise the difference is rounding and no total is printed.
+ */
+export function surfaceRest(
+  route: Pick<Route, 'segments' | 'cumDistM' | 'surfaceM'>,
+  surface: Surface,
+  runs: readonly Run[],
+  km: number | null,
+): boolean {
+  if (runs.length === 0 || km === null) return false;
+  const elsewhere = route.surfaceM[surface] - surfaceInRuns(route, surface, runs);
+  return elsewhere >= 500 && km > printedKm(runs);
+}
+
+/** The line under the strip when nothing is marked on it: no darkness, no weather condition. */
+function noneText(forecast: ForecastState['status'], cov: Coverage): string {
+  if (forecast === 'error') return 'Харанхуйд явахгүй. Урьдчилсан мэдээ татагдаагүй тул цаг агаарыг харуулахгүй.';
+  if (forecast !== 'ok') return 'Харанхуйд явахгүй. Цаг агаарыг урьдчилсан мэдээ ирсний дараа нэмнэ.';
+  if (cov.state === 'none') return 'Харанхуйд явахгүй. Энэ аяллыг урьдчилсан мэдээ хамрахгүй тул цаг агаарыг харуулахгүй.';
+  if (cov.state === 'partial')
+    return 'Харанхуйд явахгүй. Урьдчилсан мэдээ хамрах хэсэгт цаг агаарын хувьд анхаарах зүйл байхгүй.';
+  return 'Замд харанхуй болохгүй, цаг агаарын хувьд анхаарах зүйл байхгүй.';
+}
+
 /**
  * The strip as text: the road surface (where it is not paved), then one line
  * per condition with every stretch of it. Both keys are plain labels. Each
- * stretch is a stop of the group's keyboard link with the map. A surface whose
- * listed stretches do not add up to the summary's figure (short pieces of it
- * elsewhere) ends with that figure, «нийт 29 км», so the two never disagree.
+ * stretch is a stop of the group's keyboard link with the map. Where short
+ * pieces of a surface lie outside its listed stretches, the line ends with
+ * the summary's figure and says so (surfaceRest), so the two never disagree.
  */
-function StripText({ plan, route, forecastOk, now }: { plan: TripPlan; route: Route; forecastOk: boolean; now: number }) {
+function StripText({ plan, route, forecast, coverage, now }: StripProps) {
   const linked = useLinked();
   const group = useLinkGroup<HTMLDListElement>(linked);
   const rough = surfaceRuns(route, Math.min(MIN_RUN_TEXT_M, route.distanceM / 40)).filter((r) => r.surface !== 'paved');
@@ -272,7 +322,7 @@ function StripText({ plan, route, forecastOk, now }: { plan: TripPlan; route: Ro
     .filter((sh) => sh.surface !== 'paved')
     .map((sh) => {
       const runs = rough.filter((r) => r.surface === sh.surface);
-      const total = runs.length === 0 || (sh.km !== null && printedKm(runs) !== sh.km) ? sh.text : null;
+      const total = runs.length === 0 || surfaceRest(route, sh.surface, runs, sh.km) ? sh.text : null;
       return { surface: sh.surface, runs, total };
     });
   // A surface with no stretch long enough to list: only its total, in pieces.
@@ -301,7 +351,7 @@ function StripText({ plan, route, forecastOk, now }: { plan: TripPlan; route: Ro
                 {row.total &&
                   (row.runs.length > 0 ? (
                     <>
-                      , нийт <span class="num">{row.total}</span>
+                      , бусад богино хэсгүүдтэй нийлээд <span class="num">{row.total}</span>
                     </>
                   ) : (
                     <>
@@ -330,7 +380,7 @@ function StripText({ plan, route, forecastOk, now }: { plan: TripPlan; route: Ro
                 {spans.map((s, i) => (
                   <span key={i} class="strip__piece" {...linkAttrs({ fromM: s.fromDistM, toM: s.toDistM })}>
                     <span class="num">{keepRanges(formatKmRange(s.fromDistM, s.toDistM))}</span>,{' '}
-                    <span class="num">{keepRanges(timeRangeText(s.fromTime, s.toTime, plan.departure, now))}</span>
+                    <TimeRange text={keepRanges(timeRangeText(s.fromTime, s.toTime, plan.departure, now))} />
                     {i < spans.length - 1 ? '; ' : ''}
                   </span>
                 ))}
@@ -340,13 +390,22 @@ function StripText({ plan, route, forecastOk, now }: { plan: TripPlan; route: Ro
           );
         })}
       </dl>
-      {plan.spans.length === 0 && (
-        <p class="strip__none">
-          {forecastOk
-            ? 'Замд харанхуй болон цаг агаарын анхаарах нөхцөл таарахгүй.'
-            : 'Замд харанхуй таарахгүй. Цаг агаарыг урьдчилсан мэдээ ирсний дараа нэмнэ.'}
-        </p>
-      )}
+      {plan.spans.length === 0 && <p class="strip__none">{noneText(forecast, coverage)}</p>}
+    </>
+  );
+}
+
+/**
+ * A time range kept whole on its line; one that ends on another day
+ * («17:35 – маргааш 02:23») may break after its dash only, where large text
+ * leaves the column too narrow for it.
+ */
+function TimeRange({ text }: { text: string }) {
+  const parts = text.split(' – ');
+  if (parts.length !== 2) return <span class="num">{text}</span>;
+  return (
+    <>
+      <span class="num">{parts[0]} –</span> <span class="num">{parts[1]}</span>
     </>
   );
 }

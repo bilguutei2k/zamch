@@ -52,7 +52,8 @@ page's own font (no glyph files to download).
 ## Colour
 
 Paper and ink, like a printed road atlas. **Colour is reserved for
-conditions.** The route itself is ink. Interactive elements use ink
+conditions**, with one exception: the good hours of the departure grid
+(below). The route itself is ink. Interactive elements use ink
 (solid ink buttons, underlined links) and a distinct focus ring. Paved and
 unpaved are told apart by line style (solid vs dashed), never by colour alone.
 
@@ -71,11 +72,16 @@ unpaved are told apart by line style (solid vs dashed), never by colour alone.
 | `--caution` / `--caution-tint` | `#8A4B00` / `#F7E6C8` | `#F2B85C` / `#3D2C10` | wind, snow, blizzard, poor visibility |
 | `--severe` / `--severe-tint` | `#A61B1B` / `#F6D9D5` | `#FF8A7A` / `#4A1F1A` | severe thresholds |
 
-The departure grid uses three steps, `--score-0/1/2`. The **best** step is
-the most prominent in both themes (light: best `#2C2F35`, middle `#949087`,
-worst `#FFFFFF`; dark: best `#E2E4E7`, middle `#6B717A`, worst `#1A1D21`),
-≥ 3:1 between neighbours. The eye goes to the good hours, and the worst hours
-never look highlighted in dark mode. «Тохиромжгүй» hours are drawn in
+The departure grid uses three steps. **«Тохиромжтой»** is a muted green,
+`--score-2` (light `#13482F`, dark `#84CCA6`); **«дунд зэрэг»** a grey,
+`--score-1` (light `#8F8B82`, dark `#5D636B`). Each is ≥ 3:1 against the
+paper and against the other (light: green 9.56, grey 3.09, green on grey
+3.10; dark: 9.9, 3.07, 3.23), checked by `results/hours-contrast.test.ts`
+in both themes. The good hours used to be the darkest ink, which on this
+page means darkness (the hatched night band in the strip, the night band
+on the map), so a good morning read as a night drive; a hue tells them
+apart. A lighter green (`#2F6B4F`) cannot reach 3:1 against any grey that
+is itself 3:1 on the paper, hence the deep one. «Тохиромжгүй» hours are drawn in
 `--severe-tint` with a 1 px `--severe` edge (6.8:1 on paper in light, 8.1:1
 in dark), so they never look like empty paper. Rows carry no frame. Past
 hours are not drawn at all (blank paper only ever means time already past);
@@ -127,23 +133,33 @@ Two layers of map, so there is never a blank box:
   stays readable at night; never ticks (they read as a railway), never blue.
   The darkness band is centred on the route line (the band and the line are
   simplified together). The legend lists only what is drawn and sits in the
-  strip under the map, not over it, with the credits at the end of its last
-  row when there is room. A key for a mark drawn only from some zoom on
-  (the small rings, «суурин газар» / «даваа», from zoom 6; «ШТС» from zoom
-  8) keeps its place as a hidden slot below that zoom, so the strip (and the
-  map) never changes height in the middle of a pinch. While the detail map
-  is on its way by itself, the strip already holds its keys and credits
-  (hidden), and once both ends are chosen it holds one row of keys before
-  the route arrives. Stop labels never cross the route line or a hazard
-  stretch: at the fitted view the trip ends and aimag centres are named with
-  their time; towns and passes from zoom 7 (their rings from zoom 6 on touch
-  screens); tapping a stop opens a small popover with its conditions (its
-  « · » separators stay at the end of a line). The trip's end labels grow
-  toward the inside of the route, with a thin paper halo; a long route spans
-  about 75–80 % of the map's width. If an end label is still cut by an edge
-  after a fit (every inward position taken), the route is fitted once more
-  with the label's measured width, or its lines, kept on that side. While
-  the status strip covers more than half the map's width, the fit, «Замыг
+  strip under the map, not over it, with «© OpenStreetMap» flush right at
+  the end of its last row. A key for a mark drawn only from some zoom on
+  (the small rings, «суурин газар» / «даваа», from zoom 7; «ШТС» from zoom
+  8) is listed only while the mark is drawn; the zoom the legend follows
+  changes only when a move has ended, so the strip never changes in the
+  middle of a pinch (a hidden slot held for an absent key read as a gap).
+  Once both ends are chosen the strip holds one row of keys before the
+  route arrives.
+- **Labels**: one label layout for both maps (`src/map/layout.ts`); the
+  detail map draws every ring and label where the overview drew it, so the
+  swap from overview to detail changes the drawing under the labels and
+  nothing else: a 150 ms fade, instant under reduced motion. Stop labels
+  never cross the route line or a hazard stretch. Every ring on the route
+  has a name (when space is short the name goes without its time; a ring
+  that cannot be named is not drawn): at the fitted view the trip ends and the aimag
+  centres on the route are named, with their time; towns and passes from
+  zoom 7. Tapping a stop opens a small popover with its conditions (its
+  « · » separators stay at the end of a line). The trip's end labels are
+  weight 600 in ink with a thin paper halo, always inside the map and off
+  the route; when the chosen point and the route's end differ visibly, both
+  maps join the two with the connector described below. A long route spans about 75–80 %
+  of the map's width. During a pinch or drag the labels stay put and are
+  placed again when the map comes to rest. On the phone home map (a 2:1 box,
+  the country's own shape) every dot drawn has a name inside the border:
+  about 10 of the 21 aimag centres fit at 360 px, spread west, middle and
+  east.
+- While the status strip covers more than half the map's width, the fit, «Замыг
   бүтнээр нь харах», the note and the overview leave room for it. A
   results row, strip segment or fuel row in focus (desktop) is marked with
   the focus colour (`--m-focus`) as a wash with a short bar across the
@@ -159,7 +175,9 @@ Two layers of map, so there is never a blank box:
   (the route there, the forecast arrived or failed or 8 s passed, the
   results painted, the page idle), so it never competes with the road
   network's download. It is not fetched on its own, and the overview carries
-  the route with a button «Дэлгэрэнгүй газрын зураг харах (0.5 МБ)», with
+  the route with an underlined text button in the map's foot, «Дэлгэрэнгүй
+  зураг харах (0.5 МБ)» (its slot is kept once the detail map is there, so
+  nothing moves), with
   data saver on or on 2G, and on touch screens when the whole route fits
   only below zoom 6 (a long trip on a phone: there the detail map would draw
   the same outline without tiles). Short trips and all desktops get it on
@@ -174,8 +192,8 @@ Two layers of map, so there is never a blank box:
 
 ## Layout
 
-- **Phone (< 760 px)**: one column. A 48 px header (wordmark «Замч», «Тухай»
-  link, theme control), the trip form, the answer, the map (40svh, min 240 px,
+- **Phone (< 760 px)**: one column. A 48 px header (wordmark «Замч», «Замчийн
+  тухай» link, theme control), the trip form, the answer, the map (40svh, min 240 px,
   max 420 px), then the results. Once a trip is chosen the form folds into a
   trip bar («Засах» opens it) so the summary is in the first screen; the
   answer's space is held while it loads, filled with the summary's own layout
@@ -184,16 +202,24 @@ Two layers of map, so there is never a blank box:
   under a usual answer: slots in rem for the darkness and surface lines and
   for two lines of the forecast's finding plus its extremes line, and, known
   from the inputs alone, the paved comparison, a snap note for a chosen
-  place far from any road (`Place.snapM`), forecast coverage and, offline,
-  the stored forecast's age. A longer answer (several conditions, a
+  place far from any road (`Place.snapM`), forecast coverage, the nonstop
+  note of a trip whose ends are far apart (`mayRunLong`) and, offline, the
+  stored forecast's age. Once the forecast has arrived or failed no slot
+  keeps extra height, and every block is 16 px (`--sum-gap`) apart in every
+  state, so no gap looks accidental. A longer answer (several conditions, a
   forecast from the stored copy while online) moves the map down once, by a
-  line or two. The arrival in Ховд time sits on the «Хүрэх» line. A final
+  line or two. The two number columns start at the same x in every state.
+  The arrival in Ховд time sits on the «Хүрэх» line (screen readers hear the
+  Улаанбаатар time first). A trip over 14 hours gets «Зогсолтгүй явбал. Ийм
+  урт замд хоноглох хэрэгтэй тул үүнээс хожуу хүрнэ.» under the numbers. A final
   state (no route, offline without the road network) drops the placeholder
   dashes and their height and keeps only what happened: no answer is coming
   to fill the space, and a blank band reads as something missing. A forecast
   answered from the stored copy is said in the summary's forecast slot
   («Шинэ мэдээ ирээгүй тул өнөөдөр 08:34 цагт татсан мэдээг харуулж байна.»,
-  two phone lines with «Дахин оролдох»), not in the dock. Recent trips
+  two phone lines with «Дахин оролдох»), not in the dock; offline it is
+  always said, however fresh the copy, and the dock stays quiet while a plan
+  is shown. Recent trips
   («Сүүлд хайсан») sit under the form, above the map. Nothing is fixed over
   the content except the search suggestions while typing and the status
   strip at the bottom for news that arrives on its own (offline, a new
@@ -222,26 +248,37 @@ Two layers of map, so there is never a blank box:
    Followed by the same information as text for screen readers and for
    anyone who prefers reading.
 3. **When to leave** («Хэзээ гарвал дээр вэ?»): the best departures as a
-   numbered list of up to three entries («…хамгийн тохиромжтой 2
-   хувилбар:»), one line of reason each, and an hour grid for the forecast
-   days. Hours equal on every ranking step form one entry, named by their
-   windows («Баасан 07:00, бямба гараг 07:00», «Өнөөдөр 10:00–17:00,
-   маргааш 08:00–17:00») with «Аль цагт нь гарсан ч адилхан: …» and only
-   what all of them share; choosing it picks its earliest hour, and an entry
-   of several hours ends the list. The grid: rows = days with a covered
-   hour; 24 columns that fit the width with a scale every 3 hours, or, below
-   480 px and on touch screens below 680 px, two rows of 12 per day, each
-   with its own scale (00 03 06 09 / 12 15 18 21) on ticks at the column
-   edges, so every hour is labelled or next to a label (a cell is ≥ 22 px
-   wide; scale labels over hours all past are hidden; a half-day row wholly
-   past or beyond the forecast is left out unless it holds the chosen hour;
-   below 352 px the list's «сонгосон» mark is hidden and the choice shows by
-   the ring alone), in three steps, arrow keys to move (up and down follow
-   what is drawn; screen readers get one row of 24 per day, and a link skips
-   the grid). Hovering a cell (with a mouse) rings it in 1 px ink. The steps are absolute, not relative:
-   «тохиромжгүй» = a severe condition on the road; «дунд зэрэг» = any other
-   condition, a night start, or most of a short trip in the dark;
-   «тохиромжтой» = none of these. Choosing
+   numbered list of up to three entries («Ойрын өдрүүдэд гарахад хамгийн
+   тохиромжтой 2 хувилбар:»; with no good hour «Ойрын өдрүүдэд тохиромжтой
+   цаг байхгүй. Хамгийн боломжийн 2 хувилбар:»), one line of reason each,
+   and an hour grid for the forecast days. Hours equal on every ranking step
+   form one entry, named by their windows («Баасан, Бямба 07:00»,
+   «Өнөөдөр 10:00–17:00, Маргааш 08:00–17:00»; more than 3 pieces, or
+   pieces over more than 2 days, shorten to the first and a count:
+   «Өнөөдөр 14:00–16:00 болон өөр 5 хугацаа») with «Эдгээрийн алинд нь
+   гарсан ч адилхан: …» and only what all of them share; an entry shows
+   «· хүрэх 18:23» only when every option in it arrives at that time.
+   Choosing it picks its earliest hour, and an entry of several hours ends
+   the list. The grid: the legend first, under «Цаг бүрээр»; rows = days
+   with a covered hour; 24 columns that fit the width with a scale every 3
+   hours, or, below 480 px and on touch screens below 680 px, two rows of
+   12 per day, each with its own scale (00 03 06 09 / 12 15 18 21) on ticks
+   at the column edges, so every hour is labelled or next to a label (a
+   cell is ≥ 22 px wide; scale labels over hours all past are hidden; a
+   half-day row wholly past or beyond the forecast, and on phones one with
+   fewer than 3 hours still to come, is left out unless it holds the chosen
+   hour). On phones the first two days drawn are shown and the rest wait
+   behind «Бусад өдрүүд (N)» (`aria-expanded`; folding them back keeps the
+   button where it was), the chosen departure's day always drawn. Below
+   352 px the list's «сонгосон» mark is hidden and the choice shows by the
+   ring alone. Arrow keys move (up and down follow what is drawn, folded
+   rows skipped; screen readers get one row of 24 per day, and a link skips
+   the grid). The day names are one column as wide as the longest. Hovering
+   a cell (with a mouse) rings it in 1 px ink. The steps are absolute, not
+   relative: «тохиромжгүй» = a dangerous weather event on the road;
+   «дунд зэрэг» = any other event to watch for, a start from 23:00 to 04:59
+   («шөнө 23:00 цагаас хойш, 05:00 цагаас өмнө гарах»), or most of a short
+   trip in the dark; «тохиромжтой» = none of these. Choosing
    one updates the plan and the URL without moving it under the pointer.
    The chosen departure shows the same numbers everywhere (list, grid line,
    summary, profile): the ranking reads each stop's own forecast as the plan
@@ -251,9 +288,20 @@ Two layers of map, so there is never a blank box:
    where it changes; villages and roadside fuel folded into short lines with
    their own times or a time range, never one time beside a later place; rows where a hazard, darkness, the forecast's end or a
    long stretch without fuel starts or ends; a separator at each change of day.
-5. **Profile**: elevation along the route with the temperature you will meet
-   at each point; passes as numbered diamonds (numbers closer than 14 px
-   merge into a range, «1–3»), named in a numbered list under the chart.
+   Fuel in a row is text, never a mark («−20° · 3 ШТС · Шунхлай», «Номгон ·
+   1 ШТС»; two groups in one row are separated by «;»), and neighbouring
+   groups of the same name within 20 km are one row.
+5. **Profile**: elevation along the route and the temperature along it,
+   drawn straight between forecast points by distance (each read at the
+   time it is passed), with a dot at each forecast point and the stretch at
+   or below −30° in the cold colour; the sentence names the coldest and the
+   warmest forecast point with its place, distance and time («Урьдчилсан
+   мэдээ авсан газруудаас хамгийн хүйтэн нь Баруунбүрэн орчимд −29° (314
+   км, 19:57), …»), the warmest left out when the two differ by under 3° or
+   lie under 20 km apart. Passes as numbered diamonds (numbers closer than
+   14 px merge into a range, «1–3»), named in a numbered list under the
+   chart. The table scrolls inside its own box on a narrow screen or with
+   large text, never the page.
 6. **Fuel**: known stations on the route and the longest stretch without one
    (on a trip whose longest gap is under 50 km: «Замд ШТС ойр ойрхон
    байна.»). On phones the full list is a closed «Бүх ШТС-ийн жагсаалт (N)»;
@@ -278,7 +326,9 @@ Two layers of map, so there is never a blank box:
 ## Motion
 
 Only: the determinate progress bar while the road network downloads, the map
-fitting to a new route (instant under reduced motion), and 120 ms colour
+fitting to a new route (instant under reduced motion), the 150 ms fade from
+the overview to the detail map (the same view and labels, so the fade only
+shows the tiles arriving; instant under reduced motion), and 120 ms colour
 transitions on hover/focus. Nothing else moves.
 
 ## Accessibility
@@ -286,16 +336,28 @@ transitions on hover/focus. Nothing else moves.
 - The place inputs follow the ARIA combobox pattern (listbox, active
   descendant, Escape closes, Enter selects).
 - Every chart has a text equivalent next to it (not only an aria-label).
-- Hit targets ≥ 44 × 44 px on touch.
+- Hit targets ≥ 44 × 44 px on touch (a text button on a 24 px row, such as
+  the detail-map button, reaches up over the row above where nothing else
+  takes a tap, so the row keeps its height).
+- Text enlarged to 200 % on a 360 px phone never leaves the screen or
+  pushes the page sideways: the summary's durations wrap after «цаг», the
+  first number column takes under half the width, the strip's keys stand
+  over their values when the strip is narrower than 15em, a time range that
+  ends on another day breaks after its dash only, a fuel row puts the place
+  under its kilometres, the detail-map button wraps, and the profile's
+  table scrolls inside its own box.
 - Status changes (route found, forecast loaded, errors) are announced through
   one polite live region.
 - Visible focus everywhere; the map container is focusable and can be skipped.
 
 ## Performance budget
 
-- First paint without the map: ≤ 60 KB of JS gzipped. Now 62 KB (61.9 KB
-  transferred), over by 2 KB: the forecast engine runs on the main thread
-  for the summary, and
+- First paint without the map: ≤ 60 KB of JS gzipped. Now 69 KB (68.9 KB
+  by vite's gzip; 62.1 KB before round 4), over by 9 KB: the forecast
+  engine runs on the main thread for the summary; the label layout both
+  maps share (`src/map/layout.ts`, `marks.ts`, about 9 KB minified) is
+  drawn by the overview in the first paint; search ranking grew by 3.5 KB
+  minified; and
   the summary's helpers (`results/summary-logic.ts`) are kept apart from
   the results' own (`logic.ts`) so the lazy chunk's code stays out of it.
 - MapLibre is loaded in a separate chunk after first paint.

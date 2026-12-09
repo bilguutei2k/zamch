@@ -110,7 +110,7 @@ describe('weekdays inside sentences', () => {
 
 describe('conditions wording', () => {
   it('is one line with the facts after the temperature', () => {
-    expect(plain(conditionsLine(wx()))).toBe('-26° · үүлэрхэг · мэдрэгдэх -30° · салхигүй');
+    expect(plain(conditionsLine(wx()))).toBe('-26° · үүлэрхэг · мэдрэгдэх нь -30° · салхигүй');
     expect(plain(conditionsLine(wx({ feels: -27, wind: 8, windDir: 270, gust: 14, snowfall: 2, visibility: 300, code: 73 })))).toBe(
       '-26° · цас · салхи баруунаас 8 м/с, ширүүсэхдээ 14 м/с · цагт 2 см цас · үзэгдэх орчин 300 м',
     );
@@ -179,7 +179,10 @@ describe('condensed timeline', () => {
     const stops = [at(0, { kind: 'start', label: 'Улаанбаатар' }), at(948, { kind: 'end', label: 'Хөвсгөл нуур' })];
     const rows = rowsFor(stops, [], [], { snap: { fromM: 97, toM: 15_878 } });
     const notes = rows.flatMap((r) => (r.type === 'stop' ? [r.note && plain(r.note)] : []));
-    expect(notes).toEqual([null, 'Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай, энэ хэсгийг тооцоогүй.']);
+    expect(notes).toEqual([
+      null,
+      'Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай. Зам хүртэлх энэ 16 км-ийг зай, хугацаанд оруулаагүй.',
+    ]);
   });
 
   it('tells the map which point or stretch each row stands for', () => {
@@ -223,7 +226,9 @@ describe('shared text', () => {
       snap: { fromM: 97, toM: 15_878 },
       url: '',
     });
-    expect(plain(text).split('\n')).toContain('Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай, энэ хэсгийг тооцоогүй.');
+    expect(plain(text).split('\n')).toContain(
+      'Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай. Зам хүртэлх энэ 16 км-ийг зай, хугацаанд оруулаагүй.',
+    );
     expect(text).not.toContain('Улаанбаатар:');
   });
 });

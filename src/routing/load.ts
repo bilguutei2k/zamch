@@ -26,6 +26,12 @@ export interface FetchOptions {
   stallWarnMs?: number;
   stallTimeoutMs?: number;
   timeoutMs?: number;
+  /**
+   * A request already sent for this URL (the page's early graph request,
+   * routing/early.ts): its response is read instead of fetching again. The
+   * clocks run from this call; stopping cancels the body.
+   */
+  started?: Promise<Response>;
 }
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -65,6 +71,12 @@ export async function fetchBytes(url: string, opts: FetchOptions = {}): Promise<
           : `Download of ${url} was cancelled`;
     rejectStop(new RoutingError('network', message, detail ? { detail } : undefined));
     ctrl.abort();
+    // A request sent elsewhere ignores our signal: drop its body instead (once
+    // a reader holds it, the read loop below cancels the reader).
+    opts.started?.then(
+      (r) => r.body?.cancel().catch(() => {}),
+      () => {},
+    );
   };
 
   let warnTimer: Timer | undefined;
@@ -93,7 +105,7 @@ export async function fetchBytes(url: string, opts: FetchOptions = {}): Promise<
     arm();
     let res: Response;
     try {
-      res = await Promise.race([fetch(url, { signal: ctrl.signal }), stop]);
+      res = await Promise.race([opts.started ?? fetch(url, { signal: ctrl.signal }), stop]);
     } catch (cause) {
       if (cause instanceof RoutingError) throw cause;
       throw new RoutingError('network', `Could not download ${url}`, { cause });

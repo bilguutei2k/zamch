@@ -23,7 +23,6 @@ import type { OutlineFile, Place, RoadClassId, RoadLines } from '../contracts';
 import type { Theme } from '../app/theme';
 import { MONGOLIA_BBOX } from '../lib/geo';
 import {
-  boxWith,
   EMPTY_COLLECTION,
   darkFeatures,
   focusFeatures,
@@ -40,15 +39,17 @@ import {
   type Along,
   type PlaceAt,
 } from './data';
-import { fitInsets, type Insets } from './fit';
+import { cameraView, viewCamera, ZOOM_CONTROLS_PX, type Insets } from './fit';
+import { layoutHints, layoutMap, snapPoints, tripView } from './layout';
+import { DOT_IMAGE_PX } from './marks';
 import { pointAtDist, type LonLat } from './geometry';
 import { maskFeature, outlineFeatures, withinPolygon } from './outline';
 import { PALETTES } from './palette';
+import type { View } from './projection';
 import { classesForZoom, containsBBox, degreesPerPixel, grow, roadFeatures, ROADS_MINZOOM, type BBox } from './roads';
 import {
   BLANK_PX,
   buildStyle,
-  FONT,
   IMG_BLANK,
   IMG_DOT,
   IMG_FUEL,
@@ -57,6 +58,7 @@ import {
   omtRoadFilter,
   OUTLINE_STANDIN_LAYERS,
   paintUpdates,
+  SRC_CENTRES,
   SRC_DARK,
   SRC_FOCUS,
   SRC_FUEL,
@@ -142,41 +144,8 @@ const STOP_LAYERS = ['trip-ends', 'trip-stops-main', 'trip-stops'];
 /** How far from a mark a tap still finds it, px (the rings themselves are a few pixels). */
 const TAP_SLOP = 14;
 
-const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 /** A pointed-at stretch shorter than this on screen is marked as a point (its end bars would cross), px. */
 const MIN_STRETCH_PX = 24;
-/** The layer of the trip's end labels (style.ts). */
-const END_LABELS = 'trip-end-labels';
-
-/** An end label's size at a zoom, px (style.ts MARKS.end.labelSize: 13 at zoom 3 to 15 at zoom 10). */
-function endLabelPx(zoom: number): number {
-  return 13 + 2 * Math.max(0, Math.min(1, (zoom - 3) / 7));
-}
-
-let measureCtx: CanvasRenderingContext2D | null | undefined;
-/** A label's width in px in the map's font on one line. */
-function textWidth(text: string, size: number): number {
-  if (measureCtx === undefined) {
-    try {
-      measureCtx = document.createElement('canvas').getContext('2d');
-    } catch {
-      measureCtx = null;
-    }
-  }
-  if (!measureCtx) return text.length * size * 0.6;
-  measureCtx.font = `${size}px '${FONT}'`;
-  return measureCtx.measureText(text).width;
-}
-
-/** A label's width in px in the map's font, at most its wrapping width (text-max-width 12 em). */
-function labelWidth(text: string, size: number): number {
-  return Math.min(textWidth(text, size), 12 * size);
-}
-
-/** How many lines a label wraps to at text-max-width 12 em (an estimate: MapLibre breaks at spaces). */
-function labelLines(text: string, size: number): number {
-  return Math.max(1, Math.ceil(textWidth(text, size) / (12 * size)));
-}
 
 /** A zoom this far below the fitted one counts as having left the route's view (it is a speck). */
 const WHOLE_ZOOM_SLACK = 0.75;
@@ -235,8 +204,8 @@ function fuelImage(theme: Theme) {
 }
 
 function addImages(map: MLMap, theme: Theme): void {
-  // Dot: 5 px across at 1×.
-  const dotSize = 24;
+  // Dot: 5 px across at 1×, in a DOT_IMAGE_PX square (its collision box on the map).
+  const dotSize = DOT_IMAGE_PX * PIXEL_RATIO;
   const c = dotSize / 2;
   const dot = sdfImage(dotSize, (x, y) => Math.hypot(x - c, y - c) - 2.5 * PIXEL_RATIO);
   // Focus tick: a bar 28 × 3 px at 1×, lying along x (icon-rotate turns it across the route).
@@ -271,16 +240,8 @@ function hasFinePointer(): boolean {
 /** Longest wait after the style has loaded before the map is shown with whatever it has drawn. */
 const READY_WAIT_MS = 6000;
 
-/**
- * Room around a fitted route (fit.ts): the overlays, the end rings (their
- * labels grow inward), a label line above and below, and on the right at
- * least the zoom buttons' column where there is one. The first fit and every
- * refit use this same padding.
- */
-function fitPadding(container: HTMLElement, inset: Insets): Insets {
-  const controls = container.querySelector<HTMLElement>('.maplibregl-ctrl-top-right')?.offsetWidth ?? 0;
-  return fitInsets(container.clientWidth, container.clientHeight, inset, controls);
-}
+/** The zoom buttons' column, px, where there are any: both maps keep it free (fit.ts). */
+const controlsPx = (): number => (hasFinePointer() ? ZOOM_CONTROLS_PX : 0);
 
 setWorkerUrl(workerUrl);
 
@@ -432,27 +393,67 @@ function engineFor(map: MLMap, container: HTMLElement, opts: MapEngineOptions): 
 
   /* Places and the trip */
 
+  /** Towns and villages: MapLibre places their labels. */
   const applyPlaces = () => {
     if (!loaded) return;
     const hide = trip ? hiddenPlaces(routeEnds(trip.route), trip.stops) : undefined;
-    source(SRC_PLACES)?.setData(places ? (placeFeatures(places, hide) as never) : (EMPTY_COLLECTION as never));
+    const towns = places?.filter((p) => p.kind !== 'capital' && p.kind !== 'aimag') ?? null;
+    source(SRC_PLACES)?.setData(towns ? (placeFeatures(towns, hide) as never) : (EMPTY_COLLECTION as never));
+    layoutSig = '';
+    relayout();
+  };
+
+  /*
+   * The trip's marks and the capital and aimag centres follow the overview's
+   * layout (layout.ts) at the current view: each label's position as
+   * MapLibre's first choice, the shorter text where only that fits, and the
+   * marks the layout leaves out (a stop it cannot name, a dot without room
+   * for its name). Worked out after every move, for the view the map has
+   * come to rest at; at the fitted view it is the overview's own layout.
+   */
+  let layoutSig = '';
+  /** At the map's view, or at `target` while the camera flies there. */
+  const relayout = (target?: View) => {
+    if (!loaded) return;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    if (w === 0 || h === 0) return;
+    const view = target ?? cameraView(map.getCenter(), map.getZoom(), w, h);
+    const centres = places?.filter((p) => p.kind === 'capital' || p.kind === 'aimag') ?? [];
+    const layout = layoutMap({
+      view,
+      width: w,
+      height: h,
+      outline,
+      places: centres,
+      trip,
+      from: ends.from,
+      to: ends.to,
+      obstacles: insets.bottom > 0 ? [{ x0: 0, y0: h - insets.bottom, x1: w, y1: h }] : [],
+      controls: controlsPx(),
+    });
+    const hints = layoutHints(layout);
+    const sig = JSON.stringify([...hints]);
+    if (sig === layoutSig) return;
+    layoutSig = sig;
+    const hide = trip ? hiddenPlaces(routeEnds(trip.route), trip.stops) : undefined;
+    source(SRC_CENTRES)?.setData(placeFeatures(centres, hide, hints) as never);
+    if (trip) source(SRC_STOPS)?.setData(stopFeatures(stopMarks(trip.route, trip.stops, (d) => pointAtDist(trip!.route, d)), hints) as never);
   };
 
   /** The places at the far end of the connectors, if any. */
-  const snapPlaces = (): LonLat[] => {
-    if (!trip) return [];
-    return snapLinks(trip.route, ends.from, ends.to)
-      .features.filter((f) => f.geometry.type === 'Point')
-      .map((f) => f.geometry.coordinates as LonLat);
-  };
-
-  /** The box the fit shows: the route and any place it ends short of. */
-  const tripBox = (): BBox | null => (trip ? boxWith(trip.route.bbox, snapPlaces()) : null);
+  const snapPlaces = (): LonLat[] => (trip ? snapPoints(trip.route, ends.from, ends.to) : []);
 
   /** Whether the whole route is in view at about its fitted size. */
   const wholeInView = (): boolean => {
-    const box = tripBox();
-    if (!box) return true;
+    if (!trip) return true;
+    const box: BBox = [...trip.route.bbox];
+    for (const [lon, lat] of snapPlaces()) {
+      box[0] = Math.min(box[0], lon);
+      box[1] = Math.min(box[1], lat);
+      box[2] = Math.max(box[2], lon);
+      box[3] = Math.max(box[3], lat);
+    }
     if (map.getZoom() < fitZoom - WHOLE_ZOOM_SLACK) return false;
     const w = container.clientWidth;
     const h = container.clientHeight;
@@ -468,92 +469,35 @@ function engineFor(map: MLMap, container: HTMLElement, opts: MapEngineOptions): 
 
   const tellView = () => opts.onView?.({ zoom: map.getZoom(), whole: !trip || fitted || wholeInView() });
 
-  /*
-   * An end label grows inward (style.ts), so the fit keeps no label width at
-   * the sides. Where the route wraps round an end and every inward position
-   * is taken, MapLibre puts the label outward, where the map's edge can cut
-   * it: once the fitted view has been placed, such a label is found on the
-   * edge and the route is fitted again with its width kept on that side.
+  /**
+   * Fits the whole route: the view the overview shows too (layout.ts
+   * tripView, from the same size, overlays and zoom buttons), so the swap
+   * from the overview changes nothing but the picture under the route.
    */
-  let labelRoom: Insets = NO_INSETS;
-  let labelCheck = 0;
-
-  const checkEndLabels = (gen: number) => {
-    if (gen !== labelCheck || !loaded || !trip || !fitted || !map.getLayer(END_LABELS)) return;
+  const fit = (animate: boolean) => {
+    if (!trip) return;
     const w = container.clientWidth;
     const h = container.clientHeight;
-    const edge: Record<keyof Insets, [[number, number], [number, number]]> = {
-      left: [
-        [0, 0],
-        [1, h],
-      ],
-      right: [
-        [w - 1, 0],
-        [w, h],
-      ],
-      top: [
-        [0, 0],
-        [w, 1],
-      ],
-      bottom: [
-        [0, h - 1],
-        [w, h],
-      ],
-    };
-    // The padding the fit gives without the correction, and what a label beside its ring needs:
-    // its width, the gap from the ring's centre, and a margin.
-    const base = fitPadding(container, insets);
-    const size = endLabelPx(map.getZoom());
-    const room = { ...labelRoom };
-    let cut = false;
-    for (const side of Object.keys(edge) as (keyof Insets)[]) {
-      const hits = map.queryRenderedFeatures(edge[side], { layers: [END_LABELS] });
-      if (hits.length === 0) continue;
-      cut = true;
-      const text = (f: (typeof hits)[number]) => String(f.properties?.label ?? '');
-      // Above or below its ring a label needs its lines (a long name wraps) as well as the gap.
-      const need =
-        side === 'left' || side === 'right'
-          ? Math.max(...hits.map((f) => labelWidth(text(f), size))) + size + 8
-          : Math.max(...hits.map((f) => labelLines(text(f), size))) * size * 1.2 + size + 8;
-      room[side] = Math.max(room[side], Math.ceil(need - base[side]));
-    }
-    if (!cut) return;
-    labelRoom = room;
-    fit(true, false);
-  };
-
-  /** Fits the whole route. `fresh`: a new fit (not the correction for a cut end label). */
-  const fit = (animate: boolean, fresh = true) => {
-    const box = tripBox();
-    if (!trip || !box) return;
-    const [minLon, minLat, maxLon, maxLat] = box;
-    const bounds: [LonLat, LonLat] = [
-      [minLon, minLat],
-      [maxLon, maxLat],
-    ];
-    if (fresh) labelRoom = NO_INSETS;
-    const room = {
-      top: insets.top + labelRoom.top,
-      right: insets.right + labelRoom.right,
-      bottom: insets.bottom + labelRoom.bottom,
-      left: insets.left + labelRoom.left,
-    };
-    const options = { padding: fitPadding(container, room), maxZoom: 12 };
-    const camera = map.cameraForBounds(bounds, options);
-    fitZoom = camera?.zoom ?? map.getZoom();
+    if (w === 0 || h === 0) return;
+    const view = tripView({ trip, from: ends.from, to: ends.to, width: w, height: h, overlay: insets, controls: controlsPx() });
+    const camera = viewCamera(view, w, h);
+    fitZoom = camera.zoom;
     const duration = animate && visible && !reducedMotion() ? 600 : 0;
     quiet++;
     try {
-      map.fitBounds(bounds, { ...options, duration });
+      if (duration > 0) map.easeTo({ ...camera, duration });
+      else map.jumpTo(camera);
     } finally {
       quiet--;
     }
     fitted = true;
-    // Once the labels of this view are placed, look for a cut end label (once per fresh fit).
-    const gen = ++labelCheck;
-    if (fresh) map.once('idle', () => checkEndLabels(gen));
-    if (duration === 0) tellView();
+    if (duration === 0) {
+      relayout();
+      tellView();
+    } else {
+      // Labelled for where the flight ends (moveend lays out again, to the same).
+      relayout(view);
+    }
   };
 
   const applySnap = () => {
@@ -570,16 +514,18 @@ function engineFor(map: MLMap, container: HTMLElement, opts: MapEngineOptions): 
       fitted = false;
       return;
     }
-    const { route, spans, stops, fuel } = trip;
+    const { route, spans, fuel } = trip;
     source(SRC_ROUTE)?.setData(routeFeatures(route, spans) as never);
     source(SRC_DARK)?.setData(darkFeatures(route, spans) as never);
-    source(SRC_STOPS)?.setData(stopFeatures(stopMarks(route, stops, (d) => pointAtDist(route, d))) as never);
+    layoutSig = '';
     source(SRC_FUEL)?.setData(fuelFeatures(fuel) as never);
     applySnap();
     applyFocus(false);
     if (fittedRoute !== route) {
       fittedRoute = route;
       fit(true);
+    } else {
+      relayout();
     }
   };
 
@@ -648,8 +594,10 @@ function engineFor(map: MLMap, container: HTMLElement, opts: MapEngineOptions): 
     loaded = true;
     addImages(map, theme);
     applyOutline();
-    applyPlaces();
+    // The trip first: it moves the camera to the fitted view, where the first layout is made
+    // (MapLibre keeps a label where it was first placed while it still fits).
     applyTrip();
+    applyPlaces();
     loadRoads();
     tellView();
     // 'load' comes before the trip is drawn (its GeoJSON is parsed in a worker and the
@@ -671,6 +619,7 @@ function engineFor(map: MLMap, container: HTMLElement, opts: MapEngineOptions): 
   });
   map.on('moveend', () => {
     scheduleRoads();
+    relayout();
     tellView();
   });
   map.on('styleimagemissing', () => addImages(map, theme));
@@ -786,6 +735,8 @@ function engineFor(map: MLMap, container: HTMLElement, opts: MapEngineOptions): 
       if (next === outline) return;
       outline = next;
       applyOutline();
+      layoutSig = '';
+      relayout();
     },
     setTrip(next) {
       const changed = trip?.stops !== next?.stops || trip?.route !== next?.route;
@@ -800,12 +751,14 @@ function engineFor(map: MLMap, container: HTMLElement, opts: MapEngineOptions): 
       applySnap();
       // A connector that appears or goes changes what the fit has to show.
       if (fitted && loaded && trip && snapPlaces().join(';') !== before) fit(false);
+      else relayout();
     },
     setInsets(next) {
       if (next.top === insets.top && next.right === insets.right && next.bottom === insets.bottom && next.left === insets.left) return;
       insets = next;
       // Still the route's own view: frame it again around the new overlay.
       if (fitted && loaded && trip) fit(false);
+      else relayout();
     },
     setVisible(next) {
       if (next === visible) return;

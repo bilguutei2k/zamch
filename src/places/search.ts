@@ -1,7 +1,7 @@
 import type { LatLon, Place, PlaceKind, PlaceSearch } from '../contracts';
 import { formatKm, kindNoun, parkNoun, placeSubtitle } from '../lib/format';
 import { haversineM } from '../lib/geo';
-import { fold, hasLatin, numbersIn, type Folded, withinOneEdit } from './fold';
+import { fold, foldKey, hasLatin, numbersIn, type Folded, withinOneEdit } from './fold';
 import { loadPlacesFile } from './file';
 
 export { RoutingError } from '../routing/errors';
@@ -26,6 +26,26 @@ const NO_MATCH = 99;
  */
 const MIN_INFIX = 3;
 const MIN_FUZZY = 5;
+
+/**
+ * A query of this many letters may miss one vowel of a well-known name
+ * («мөрн» for Мөрөн, «ховд» is spelled out): places of at least this rank
+ * (soum centres and up).
+ */
+const VOWEL_DROP_LETTERS = [4, 5] as const;
+const VOWEL_DROP_RANK = 70;
+const VOWELS = new Set(['a', 'e', 'i', 'o', 'u']);
+
+/**
+ * A lake within this distance of a settlement is reached from it: the pipeline
+ * puts each lake on its shore, beside a settlement on the water when there is
+ * one (pipeline/zamch_data/places.py, reach_lakes, 3 km), and routes go there.
+ */
+const LAKE_ACCESS_M = 3_500;
+/** Settlements a lake can be reached from (city quarters are not). */
+const ACCESS_KINDS: ReadonlySet<PlaceKind> = new Set<PlaceKind>(['capital', 'aimag', 'town', 'village']);
+/** The best-known places of an aimag, after its centre, when the query is the aimag's name. */
+const NAMESAKE_SIGHTS: ReadonlySet<PlaceKind> = new Set<PlaceKind>(['lake', 'park', 'sight']);
 
 /**
  * Words people write after a name to say what kind of place it is: «Мөрөн сум», «УБ хот»,
@@ -176,6 +196,8 @@ interface Key {
   strict: Folded;
   /** All four merged (for Latin queries, and as a weaker fallback). */
   loose: Folded;
+  /** ө and ү kept apart from о and у; only for names that have ө or ү. */
+  sharp?: Folded;
   /** Best quality this key may give (aimag names of aimag centres count as word-prefix at best). */
   cap: number;
   /** The numbers written in the name («13», «3» and «4»). */
@@ -188,6 +210,24 @@ interface Key {
 export interface SearchHit {
   place: Place;
   match: number;
+}
+
+/** A hit while ranking: also whether its kind is the one a kind word names, and whether ө/ү agree. */
+interface Ranked extends SearchHit {
+  kind: boolean;
+  /** The query's ө and ү are in the name as typed (only for queries that have them). */
+  letters: boolean;
+}
+
+/** All hits in order, and what the query named when it named an aimag or a district of the capital. */
+interface Ranking {
+  hits: Ranked[];
+  /** The query is an aimag's name: the aimag. */
+  aimag?: string;
+  /** …followed by «аймаг» or «аймгийн төв». */
+  aimagSaid?: boolean;
+  /** The query is the name of a district of the capital: that district. */
+  district?: Place;
 }
 
 interface Entry {
@@ -236,6 +276,57 @@ function fuzzy(q: string, key: string, starts: number[]): boolean {
   return false;
 }
 
+/**
+ * True when q is one word of the key with one vowel left out («morn» in
+ * «moron»): a vowel skipped while typing a short name.
+ */
+function missesOneVowel(q: string, k: Folded): boolean {
+  const { key, starts } = k;
+  for (let w = 0; w < starts.length; w++) {
+    const s = starts[w];
+    const e = w + 1 < starts.length ? starts[w + 1] : key.length;
+    if (e - s !== q.length + 1) continue;
+    for (let i = s; i < e; i++) {
+      if (VOWELS.has(key[i]) && key.slice(s, i) + key.slice(i + 1, e) === q) return true;
+    }
+  }
+  return false;
+}
+
+/** An aimag centre or the capital. */
+function isCity(p: Place): boolean {
+  return p.kind === 'aimag' || p.kind === 'capital';
+}
+
+/**
+ * How a settlement outranks a namesake when the name alone is typed: the
+ * capital, an aimag centre, a district of the capital, a soum centre, then
+ * anything else.
+ */
+function settlementClass(p: Place): number {
+  if (p.kind === 'capital') return 4;
+  if (p.kind === 'aimag') return 3;
+  if (p.kind === 'district' && p.aimag === 'Улаанбаатар' && p.soum === p.name) return 2;
+  if (p.kind === 'town') return 1;
+  return 0;
+}
+
+/**
+ * The value whose key is `key`, or the only one whose key begins with it
+ * (four letters at least): «хөвсгөл» and «хөвс» both name Хөвсгөл.
+ */
+function oneNamed<T>(map: ReadonlyMap<string, T>, key: string): T | undefined {
+  const exact = map.get(key);
+  if (exact !== undefined || key.length < 4) return exact;
+  let found: T | undefined;
+  for (const [k, v] of map) {
+    if (!k.startsWith(key) || v === found) continue;
+    if (found !== undefined) return undefined;
+    found = v;
+  }
+  return found;
+}
+
 /** Names in Mongolian order, numbers by value: «1-р», «11-р», «100 айл». */
 const collator = new Intl.Collator('mn', { numeric: true });
 
@@ -255,6 +346,13 @@ export class PlaceIndex implements PlaceSearch {
   /** Places that share their name and subtitle with another place, by id → the whole group. */
   private readonly twins = new Map<string, readonly Place[]>();
   private readonly subtitles = new Map<string, string>();
+  /** Aimag names by their strict and their loose key («хөвсгөл», «hovsgol») → the aimag. */
+  private readonly aimagStrict = new Map<string, string>();
+  private readonly aimagLoose = new Map<string, string>();
+  /** Districts of the capital («Баянзүрх дүүрэг») by their strict and loose key. */
+  private readonly districtStrict = new Map<string, Place>();
+  private readonly districtLoose = new Map<string, Place>();
+  private readonly access = new Map<string, Place | null>();
 
   constructor(places: readonly Place[]) {
     this.all = places;
@@ -275,13 +373,23 @@ export class PlaceIndex implements PlaceSearch {
       else groups.set(k, [p]);
     }
     for (const g of groups.values()) if (g.length > 1) for (const p of g) this.twins.set(p.id, g);
+    for (const name of this.cities.keys()) {
+      this.aimagStrict.set(fold(name, false).key, name);
+      this.aimagLoose.set(fold(name, true).key, name);
+    }
+    for (const p of places) {
+      if (p.kind !== 'district' || p.aimag !== 'Улаанбаатар' || p.soum !== p.name) continue;
+      this.districtStrict.set(fold(p.name, false).key, p);
+      this.districtLoose.set(fold(p.name, true).key, p);
+    }
     this.entries = places.map((place) => {
       const keys: Key[] = [];
       const add = (text: string | undefined, cap: number, aimag?: true) => {
         if (!text) return;
         const strict = fold(text, false);
         if (!strict.key || keys.some((k) => k.strict.key === strict.key && k.cap <= cap)) return;
-        keys.push({ strict, loose: fold(text, true), cap, nums: numbersIn(text), ...(aimag ? { aimag } : {}) });
+        const sharp = /[өүӨҮ]/u.test(text) ? { sharp: fold(text, false, true) } : {};
+        keys.push({ strict, loose: fold(text, true), ...sharp, cap, nums: numbersIn(text), ...(aimag ? { aimag } : {}) });
       };
       add(place.name, MATCH.exact);
       for (const a of place.alt ?? []) add(a, MATCH.exact);
@@ -300,65 +408,172 @@ export class PlaceIndex implements PlaceSearch {
    * lowest tier (so «хо» lists Ховд and Хөвсгөл before Хужирт, but «улгий»
    * still finds Өлгий).
    *
+   * A query typed with ө or ү lists the names that have those very letters
+   * first, then the names it finds only with ө read as о and ү as у: «мөр»
+   * lists Бөхмөрөн before «Морингийн даваа». A query with only о and у says
+   * nothing either way (people type them for ө and ү), so it is ranked as one.
+   *
    * A kind word at the end («Мөрөн сум», «УБ хот», «Баянзүрх дүүрэг») is also
    * matched without it, and places of that kind come first among equal
    * matches. Numbers must agree («13-р хороолол» is not «1-р хороолол»). Once
    * a name matches exactly or from the start of a word, one-typo matches are
    * left out: «murun» lists the three Мөрөн, not «Бор-Өндөр».
+   *
+   * The name of an aimag or of a district of the capital leads with what
+   * people mean by it (see front()).
    */
   search(query: string, limit = 8): Place[] {
     return this.hits(query, limit).map((h) => h.place);
   }
 
   /**
-   * The place Enter may choose without the list: the first result, when it
-   * matches the whole query exactly or from the start of its name (after
-   * folding, and without a kind word). A weaker first result is a guess.
+   * The place Enter may choose without the list, or undefined to open the
+   * list. Only a place the query names without doubt:
+   * - the only result, when the query spells its name out or begins it;
+   * - the only place whose whole name the query is (after folding, and among
+   *   places of the kind a kind word names);
+   * - of several such, the one that outranks the rest as a settlement: the
+   *   capital, then an aimag centre, then a district of the capital, then a
+   *   soum centre («Мөрөн» is the aimag centre, not the soum in Хэнтий;
+   *   «Баянзүрх» is the district, not the soum in Хөвсгөл);
+   * - an aimag's name means the aimag: only its centre when it has the same
+   *   name («Ховд») or the query says «аймаг» («Хөвсгөл аймаг» → Мөрөн).
+   *   «Хөвсгөл» alone may be Мөрөн, the lake or Хатгал, so the list opens.
    */
   bestMatch(query: string): Place | undefined {
-    const top = this.hits(query, 1)[0];
-    return top && top.match <= MATCH.prefix ? top.place : undefined;
+    const r = this.ranking(query);
+    const top = r.hits[0];
+    if (!top) return undefined;
+    if (r.hits.length === 1) return top.match <= MATCH.prefix ? top.place : undefined;
+    if (r.aimag) {
+      const centre = this.cities.get(r.aimag);
+      return top.place === centre && (top.match === MATCH.exact || r.aimagSaid) ? centre : undefined;
+    }
+    if (top.match !== MATCH.exact) return undefined;
+    let exact = r.hits.filter((h) => h.match === MATCH.exact);
+    if (exact.some((h) => h.kind)) exact = exact.filter((h) => h.kind);
+    if (!exact.includes(top)) return undefined;
+    const others = exact.filter((h) => h !== top);
+    return others.every((h) => settlementClass(h.place) < settlementClass(top.place)) ? top.place : undefined;
   }
 
   /** Results with their match quality, best first (see search()). */
   hits(query: string, limit = 8): SearchHit[] {
     if (limit <= 0) return [];
-    const best = new Map<Place, { match: number; kind: boolean }>();
+    return this.ranking(query)
+      .hits.slice(0, limit)
+      .map(({ place, match }) => ({ place, match }));
+  }
+
+  /** Every result in order, and what the query named (see search() and front()). */
+  private ranking(query: string): Ranking {
+    const best = new Map<Place, Ranked>();
     const take = (q: string, kinds: ReadonlySet<PlaceKind> | null, aimag: boolean) => {
       for (const h of this.match(q, aimag)) {
         const kind = !!kinds?.has(h.place.kind);
         const had = best.get(h.place);
-        if (!had || h.match < had.match || (h.match === had.match && kind && !had.kind)) best.set(h.place, { match: h.match, kind });
+        if (!had) best.set(h.place, { ...h, kind });
+        else {
+          if (h.match < had.match || (h.match === had.match && kind && !had.kind)) {
+            had.match = h.match;
+            had.kind = kind;
+          }
+          had.letters ||= h.letters;
+        }
       }
     };
     take(query, null, false);
     const split = splitKindWord(query);
     if (split) take(split.rest, split.kinds, split.aimag);
-    let hits = [...best].map(([place, b]) => ({ place, match: b.match, kind: b.kind }));
+    let hits = [...best.values()];
     if (hits.some((h) => h.match <= MATCH.wordPrefix)) hits = hits.filter((h) => h.match < MATCH.fuzzy);
+
+    // What the query names: an aimag (bare, or with «аймаг», «аймгийн төв») or a district of the capital (bare, or with «дүүрэг»).
+    const latin = hasLatin(query);
+    const said = split ? (split.kinds.has('aimag') && !split.kinds.has('town') ? 'aimag' : split.kinds.has('district') ? 'district' : 'other') : null;
+    const named = said === 'other' ? '' : fold(said === null ? query : split!.rest, latin).key;
+    const aimag = said === 'district' ? undefined : named && oneNamed(latin ? this.aimagLoose : this.aimagStrict, named);
+    const district = said === 'aimag' ? undefined : named && oneNamed(latin ? this.districtLoose : this.districtStrict, named);
+    const front = this.front(hits, aimag || undefined, district || undefined, said);
+    for (const p of front) {
+      // The settlement a namesake lake is reached from matches no letter of the query.
+      if (!best.has(p)) hits.push({ place: p, match: MATCH.infix, kind: false, letters: false });
+    }
+    const lead = new Map(front.map((p, i) => [p, i]));
+    const sharp = !latin && /[өүӨҮ]/u.test(query);
     hits.sort(
       (a, b) =>
+        (lead.get(a.place) ?? front.length) - (lead.get(b.place) ?? front.length) ||
+        (sharp ? Number(b.letters) - Number(a.letters) : 0) ||
         a.match - b.match ||
         Number(b.kind) - Number(a.kind) ||
         b.place.rank - a.place.rank ||
         collator.compare(a.place.name, b.place.name),
     );
-    return hits.slice(0, limit).map(({ place, match }) => ({ place, match }));
+    return { hits, ...(aimag ? { aimag, aimagSaid: said === 'aimag' } : {}), ...(district ? { district } : {}) };
+  }
+
+  /**
+   * The places that lead the list, in order, when the query names an aimag or
+   * a district of the capital, or begins the name of only one (four letters
+   * at least), so the order holds while the name is typed (qa-4). For an
+   * aimag («хөвсгөл», «khovsgol»):
+   * 1. a city of that very name that is itself an aimag centre («Сүхбаатар»,
+   *    the centre of Сэлэнгэ, for the aimag Сүхбаатар), unless the query
+   *    says «аймаг»;
+   * 2. the aimag's centre (Мөрөн);
+   * 3. its lakes, protected areas and sights named after it (Хөвсгөл нуур),
+   *    each lake followed by the settlement it is reached from (Хатгал);
+   * 4. the district of the capital of that name («Сүхбаатар дүүрэг»);
+   * 5. soum centres of that name elsewhere (Хөвсгөл сум, Дорноговь).
+   * For a district of the capital alone: a city of that name (unless the
+   * query says «дүүрэг»), then the district, before the soums and villages
+   * named like it. Everything else follows in the usual order.
+   */
+  private front(hits: readonly Ranked[], aimag: string | undefined, district: Place | undefined, said: string | null): Place[] {
+    const out: Place[] = [];
+    const push = (p: Place | undefined | null) => {
+      if (p && !out.includes(p)) out.push(p);
+    };
+    // oxlint-disable-next-line unicorn/no-array-sort -- a copy
+    const ranked = [...hits].sort((a, b) => b.place.rank - a.place.rank || collator.compare(a.place.name, b.place.name));
+    if (!aimag) {
+      // A city of the same name still comes first: «Сүхбаатар» is the centre of Сэлэнгэ, then the district.
+      if (district && said !== 'district') for (const h of ranked) if (isCity(h.place) && foldKey(h.place.name, false) === foldKey(district.name, false)) push(h.place);
+      push(district);
+      return out;
+    }
+    const key = foldKey(aimag, false);
+    const named = (p: Place) => foldKey(p.name, false) === key;
+    if (said !== 'aimag') for (const h of ranked) if (isCity(h.place) && named(h.place)) push(h.place);
+    push(this.cities.get(aimag));
+    for (const h of ranked) {
+      if (h.place.aimag !== aimag || !NAMESAKE_SIGHTS.has(h.place.kind) || !foldKey(h.place.name, false).startsWith(key)) continue;
+      push(h.place);
+      if (h.place.kind === 'lake') push(this.lakeAccess(h.place));
+    }
+    if (district && named(district)) push(district);
+    for (const h of ranked) if (h.place.kind === 'town' && named(h.place)) push(h.place);
+    return out;
   }
 
   /** Every place the query matches, with its best match quality. */
-  private match(query: string, aimagExact: boolean): SearchHit[] {
+  private match(query: string, aimagExact: boolean): Array<Omit<Ranked, 'kind'>> {
     const latin = hasLatin(query);
     const qLoose = fold(query, true).key;
     const qStrict = latin ? qLoose : fold(query, false).key;
+    const qSharp = !latin && /[өүӨҮ]/u.test(query) ? fold(query, false, true).key : null;
     if (!qLoose) return [];
     const typed = query.replace(/[\s\-‐-―.,'"’()]/g, '').length;
     // A held key («zzzz», «аааа») folds to a letter or two; no name is spelled so.
     if (qLoose.length * 2 < typed) return [];
     const qNums = numbersIn(query);
-    const out: SearchHit[] = [];
+    const q = latin ? qLoose : qStrict;
+    const dropVowel = qNums.length === 0 && VOWEL_DROP_LETTERS.some((n) => n === typed) && VOWEL_DROP_LETTERS.some((n) => n === q.length);
+    const out: Array<Omit<Ranked, 'kind'>> = [];
     for (const e of this.entries) {
       let best = NO_MATCH;
+      let letters = false;
       for (const k of e.keys) {
         if (!numbersAgree(query, qNums, k.nums)) continue;
         let m: number;
@@ -372,13 +587,38 @@ export class PlaceIndex implements PlaceSearch {
             else if (m === NO_MATCH) m = l;
           }
         }
+        // «мөрн»: Мөрөн with one vowel left out.
+        if (m === NO_MATCH && dropVowel && e.place.rank >= VOWEL_DROP_RANK && missesOneVowel(q, latin ? k.loose : k.strict)) m = MATCH.fuzzy;
         if (m !== NO_MATCH) m = Math.max(m, k.aimag && aimagExact ? MATCH.exact : k.cap);
+        if (qSharp && k.sharp && m < MATCH.loose && quality(qSharp, typed, k.sharp) <= MATCH.infix) letters = true;
         if (m < best) best = m;
-        if (best === MATCH.exact) break;
       }
-      if (best !== NO_MATCH) out.push({ place: e.place, match: best });
+      if (best !== NO_MATCH) out.push({ place: e.place, match: best, letters });
     }
     return out;
+  }
+
+  /**
+   * The settlement a lake is reached from: the nearest within LAKE_ACCESS_M
+   * of the lake's point, which the pipeline puts on the shore beside it.
+   */
+  lakeAccess(lake: Place): Place | undefined {
+    if (lake.kind !== 'lake') return undefined;
+    const had = this.access.get(lake.id);
+    if (had !== undefined) return had ?? undefined;
+    let best: Place | null = null;
+    let bestD = LAKE_ACCESS_M;
+    const maxDLat = LAKE_ACCESS_M / 111_000 + 0.01;
+    for (const p of this.settlements) {
+      if (!ACCESS_KINDS.has(p.kind) || Math.abs(p.lat - lake.lat) > maxDLat) continue;
+      const d = haversineM(lake.lat, lake.lon, p.lat, p.lon);
+      if (d <= bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    this.access.set(lake.id, best);
+    return best ?? undefined;
   }
 
   byId(id: string): Place | undefined {
@@ -392,11 +632,20 @@ export class PlaceIndex implements PlaceSearch {
    *   Эрдэнэ — Эрдэнэ сумын төв, Төв аймаг
    *   Эрдэнэ — Тосгон, Эрдэнэ сум, Төв аймаг
    *   Төвшний даваа — Дэлүүн сумын төвөөс урагш 52 км, Баян-Өлгий аймаг
+   *
+   * A lake reached from a settlement on its shore (lakeAccess) says so:
+   *
+   *   Хөвсгөл нуур — Нуур, Хатгал орчмоос, Хөвсгөл аймаг
    */
   subtitle(place: Place): string {
     const cached = this.subtitles.get(place.id);
     if (cached !== undefined) return cached;
     let base = placeSubtitle(place);
+    const access = this.lakeAccess(place);
+    if (access) {
+      const where = place.aimag === 'Улаанбаатар' ? place.aimag : place.aimag ? `${place.aimag} аймаг` : '';
+      base = [`Нуур, ${access.name} орчмоос`, where].filter(Boolean).join(', ');
+    }
     const noun = kindNoun(place);
     if (noun && !base.startsWith(noun)) base = base ? `${noun}, ${base}` : noun;
     const group = this.twins.get(place.id);

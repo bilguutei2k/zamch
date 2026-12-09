@@ -385,6 +385,17 @@ a {
   outline-offset: 2px;
 }
 
+/* Contrast themes drop backgrounds and box shadows: the chosen option takes
+   the system's selection colours instead (a11y-perf-3). */
+@media (forced-colors: active) {
+  .seg input:checked + span {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+}
+
 @media (pointer: coarse) {
   .seg span {
     min-height: 40px;

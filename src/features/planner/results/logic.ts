@@ -17,7 +17,7 @@ import type {
   TimelineStop,
   TripPlan,
 } from '../../../contracts';
-import { DEPARTURE_SCORE, LONG_TRIP_S, STOP_MAX_OFFSET_M, isNightStart } from '../../../forecast';
+import { DEPARTURE_SCORE, END_STOP_ID, LONG_TRIP_S, START_STOP_ID, STOP_MAX_OFFSET_M, isNightStart } from '../../../forecast';
 import {
   EN_DASH,
   NBSP,
@@ -43,7 +43,7 @@ import { localParts, startOfLocalDay } from '../../../lib/time';
 import { timeAtDist } from '../../../map/geometry';
 import { sortedCopy } from '../../../ui/sort';
 import { MY_POSITION } from '../copy';
-import { dayInline, dayName, etaText, lowerFirst, whenInline, whenText } from './when';
+import { dayName, etaText, lowerFirst, whenInline, whenText } from './when';
 import {
   ALL_CLEAR,
   SUMMARY_GUST_MS,
@@ -80,16 +80,17 @@ export function departureReason(o: DepartureOption): string {
 /** The pieces of departureReason for a covered departure, in order. */
 function reasonParts(o: DepartureOption): string[] {
   const parts: string[] = [];
-  if (o.severeS > 0) parts.push(`аюултай нөхцөлд ${atLeastMinute(o.severeS)}`);
+  if (o.severeS > 0) parts.push(`аюултай үзэгдэлтэй үед ${atLeastMinute(o.severeS)}`);
   const kinds = sortedCopy(
     (Object.keys(o.hazardS) as HazardKind[]).filter((k) => k !== 'dark' && (o.hazardS[k] ?? 0) > 0),
     (a, b) => hazardOrder(a) - hazardOrder(b),
   );
   for (const k of kinds.slice(0, 2)) parts.push(`${hazardDuring(k)} ${atLeastMinute(o.hazardS[k]!)}`);
-  if (kinds.length === 0 && o.severeS <= 0) parts.push('анхаарах нөхцөл таарахгүй');
+  if (kinds.length === 0 && o.severeS <= 0) parts.push('цаг агаарын хувьд анхаарах зүйлгүй');
   if (isNightStart(o.departure)) parts.push('шөнө гарна');
   parts.push(o.darkS >= 60 ? `харанхуйд ${formatDuration(o.darkS)}` : 'харанхуйд явахгүй');
-  if (o.minTemp !== null) parts.push(`хамгийн хүйтэн ${formatTemp(o.minTemp)}`);
+  // The number never starts a line on its own.
+  if (o.minTemp !== null) parts.push(`хамгийн хүйтэн${NBSP}${formatTemp(o.minTemp)}`);
   return parts;
 }
 
@@ -135,8 +136,8 @@ export function bestCaption(best: readonly DepartureOption[]): string {
       : `Ойрын өдрүүдэд гарахад хамгийн тохиромжтой ${n}${NBSP}хувилбар:`;
   }
   return n === 1
-    ? 'Ойрын өдрүүдэд тохиромжтой цаг алга. Бусдаасаа дээр нь:'
-    : `Ойрын өдрүүдэд тохиромжтой цаг алга. Бусдаасаа дээр ${n}${NBSP}хувилбар:`;
+    ? 'Ойрын өдрүүдэд тохиромжтой цаг байхгүй. Хамгийн боломжийн нь:'
+    : `Ойрын өдрүүдэд тохиромжтой цаг байхгүй. Хамгийн боломжийн ${n}${NBSP}хувилбар:`;
 }
 
 /** Runs of departures an hour apart on one Ulaanbaatar day, earliest first. */
@@ -153,63 +154,84 @@ function departureRuns(options: readonly DepartureOption[], stepS = 3600): { fro
   return runs;
 }
 
+const runText = (r: { from: number; to: number }) =>
+  r.from === r.to ? formatTime(r.from) : `${formatTime(r.from)}${EN_DASH}${formatTime(r.to)}`;
+
 /**
  * Equally good departures as the hours they span, one piece per stretch of
- * hours, the day named once: «Өнөөдөр 09:00–13:00», «маргааш 08:00–10:00»,
- * «15:00», «пүрэв гараг 08:00». Joined with commas they make a line.
+ * hours, the day named once and as a label («Пүрэв», never «пүрэв гараг»):
+ * «Өнөөдөр 09:00–13:00», «15:00», «Маргааш 08:00–10:00». Days with the same
+ * hours are one piece: «Баасан, Бямба 07:00». Joined with commas they make
+ * the entry's line.
  */
 export function departureWindows(options: readonly DepartureOption[], now: number): string[] {
   const days: Array<{ day: number; at: number; ranges: string[] }> = [];
   for (const r of departureRuns(options)) {
-    const range = r.from === r.to ? formatTime(r.from) : `${formatTime(r.from)}${EN_DASH}${formatTime(r.to)}`;
     const day = startOfLocalDay(r.from);
     const last = days[days.length - 1];
-    if (last && last.day === day) last.ranges.push(range);
-    else days.push({ day, at: r.from, ranges: [range] });
+    if (last && last.day === day) last.ranges.push(runText(r));
+    else days.push({ day, at: r.from, ranges: [runText(r)] });
   }
-  // Days with the same hours read as one: «Баасан, бямба гараг 07:00».
   const groups: Array<{ at: number[]; ranges: string[] }> = [];
   for (const d of days) {
     const last = groups[groups.length - 1];
     if (last && last.ranges.join('|') === d.ranges.join('|')) last.at.push(d.at);
     else groups.push({ at: [d.at], ranges: d.ranges });
   }
-  const out: string[] = [];
-  groups.forEach((g, gi) => {
-    const words = g.at.map((t, i) => (gi === 0 && i === 0 ? dayName(t, now) : dayInline(t, now)));
-    // «гараг» once, after the last weekday of the list.
-    const named = words.map((w, i) => (i < words.length - 1 ? w.replace(/ гараг$/, '') : w)).join(', ');
-    out.push(`${named} ${g.ranges[0]}`, ...g.ranges.slice(1));
-  });
-  return out;
+  return groups.flatMap((g) => [`${g.at.map((t) => dayName(t, now)).join(', ')} ${g.ranges[0]}`, ...g.ranges.slice(1)]);
+}
+
+/** An entry's line names every stretch up to this many pieces (and two days); a longer one is summed up. */
+const ENTRY_PIECES = 3;
+
+/**
+ * The line of a list entry of equally good departures: departureWindows
+ * joined, or, when that would be a schedule to decode (more than
+ * ENTRY_PIECES pieces, or more than two days in several pieces), the first
+ * stretch and how many more: «Өнөөдөр 12:00–15:00 болон өөр 6 хугацаа». The
+ * grid shows them all.
+ */
+export function entryWindows(options: readonly DepartureOption[], now: number): string {
+  const pieces = departureWindows(options, now);
+  const runs = departureRuns(options);
+  const days = new Set(runs.map((r) => startOfLocalDay(r.from))).size;
+  if (pieces.length <= ENTRY_PIECES && (days <= 2 || pieces.length === 1)) return pieces.join(', ');
+  return `${dayName(runs[0].from, now)} ${runText(runs[0])} болон өөр ${runs.length - 1}${NBSP}хугацаа`;
 }
 
 /**
  * The line under an entry of equally good departures: what every one of
  * them would meet, in departureReason's words (a piece that differs between
  * them, such as the coldest or, on a long trip, the darkness, is left out),
- * or only their common rating when nothing else is shared.
+ * or only their common rating when nothing else is shared. «Эдгээрийн
+ * алинд нь» fits hours of one day and one hour on several days alike.
  */
 export function tieReason(options: readonly DepartureOption[]): string {
   const lists = options.map((o) => (o.covered ? reasonParts({ ...o, minTemp: null }) : []));
   const shared = lists[0].filter((p) => lists.every((l) => l.includes(p)));
-  if (shared.length > 0) return `Аль цагт нь гарсан ч адилхан: ${shared.join(', ')}.`;
-  return `Аль цагт нь гарсан ч адилхан ${ratingWord(options[0])}.`;
+  if (shared.length > 0) return `Эдгээрийн алинд нь гарсан ч адилхан: ${shared.join(', ')}.`;
+  return `Эдгээрийн алинд нь гарсан ч адилхан ${ratingWord(options[0])}.`;
 }
 
-/** The rule behind the three steps, in words, under the grid. Darkness counts only up to LONG_TRIP_S. */
+/**
+ * The rule behind the three steps, in words, under the grid. Darkness counts
+ * only up to LONG_TRIP_S. The night start is said as the code counts it
+ * (isNightStart: from 23:00, before 05:00), so a 05:00 cell agrees with it,
+ * and in the words of the About page («23:00 цагаас хойш», docs/COPY.md:
+ * no case ending on the digits).
+ */
 export function levelRule(durationS: number): string {
-  const night = `шөнийн ${pad(DEPARTURE_SCORE.nightFromHour)}:00${EN_DASH}${pad(DEPARTURE_SCORE.nightToHour)}:00 цагийн хооронд гарах`;
+  const night = `шөнө ${pad(DEPARTURE_SCORE.nightFromHour)}:00 цагаас хойш, ${pad(DEPARTURE_SCORE.nightToHour)}:00 цагаас өмнө гарах`;
   const middle =
     durationS > LONG_TRIP_S
-      ? `Анхаарах нөхцөл таарах, эсвэл ${night} бол дунд зэрэг.`
-      : `Анхаарах нөхцөл таарах, ${night}, эсвэл замын талаас илүүг харанхуйд явах бол дунд зэрэг.`;
-  return `Замд цаг агаарын аюултай нөхцөл таарвал тохиромжгүй. ${middle} Бусад үед тохиромжтой.`;
+      ? `Анхаарах үзэгдэл тохиолдох, эсвэл ${night} бол дунд зэрэг.`
+      : `Анхаарах үзэгдэл тохиолдох, ${night}, эсвэл замын талаас илүүг харанхуйд явах бол дунд зэрэг.`;
+  return `Замд цаг агаарын аюултай үзэгдэл тохиолдвол тохиромжгүй. ${middle} Бусад үед тохиромжтой.`;
 }
 
 /**
  * The accessible name of a grid cell (and the departure's full description):
- * «Маргааш 08:00. Тохиромжтой. Маргааш 18:38 цагт хүрнэ. Анхаарах цаг агаар байхгүй, харанхуйд 43 мин.»,
+ * «Маргааш 08:00. Тохиромжтой. Маргааш 18:38 цагт хүрнэ. Цаг агаарын хувьд анхаарах зүйлгүй, харанхуйд 43 мин.»,
  * «Пүрэв 08:00. … Пүрэв гарагийн 02:10 цагт хүрнэ. …»
  * A departure from the numbered list says its place in it.
  */
@@ -222,6 +244,16 @@ export function describeOption(o: DepartureOption, now: number, rank?: number): 
 /** «хүрэх 18:38», «хүрэх маргааш 02:10» («Хүрэх …» with `capital`). */
 export function arrivalShort(o: DepartureOption, now: number, capital = false): string {
   return `${capital ? 'Хүрэх' : 'хүрэх'} ${etaText(o.arrival, o.departure, now)}`;
+}
+
+/**
+ * The arrival of a list entry when every one of its departures arrives the
+ * same way («хүрэх 18:27» for 07:00 on two days), else null: an entry of
+ * consecutive hours arrives at as many different times.
+ */
+export function sharedArrival(options: readonly DepartureOption[], now: number): string | null {
+  const all = options.map((o) => arrivalShort(o, now));
+  return all.every((a) => a === all[0]) ? all[0] : null;
 }
 
 export interface GridDay {
@@ -489,7 +521,34 @@ export function fuelGroups(
     chain.push(f);
   }
   flush();
-  return sortedCopy(groups, (a, b) => a.fromM - b.fromM);
+  return mergeNamesakes(sortedCopy(groups, (a, b) => a.fromM - b.fromM));
+}
+
+/** Consecutive groups of one name this close along the road are one group. */
+export const FUEL_MERGE_M = 2 * FUEL_NEAR_M;
+
+/**
+ * Consecutive groups with the same name, one after the other along the road
+ * (the stations of a trip end and the rest of the city it lies in: «1–2 км
+ * Улаанбаатар», «3–22 км Улаанбаатар»), as one group: two rows of one name
+ * read as a grouping mistake. The group keeps the first host it has, so the
+ * timeline shows it in that row.
+ */
+function mergeNamesakes(groups: readonly FuelGroup[]): FuelGroup[] {
+  const out: FuelGroup[] = [];
+  for (const g of groups) {
+    const last = out[out.length - 1];
+    if (last && g.label !== null && last.label === g.label && g.fromM - last.toM <= FUEL_MERGE_M) {
+      out[out.length - 1] = {
+        ...last,
+        stations: sortedCopy([...last.stations, ...g.stations], (a, b) => a.distM - b.distM),
+        fromM: Math.min(last.fromM, g.fromM),
+        toM: Math.max(last.toM, g.toM),
+        host: last.host ?? g.host,
+      };
+    } else out.push(g);
+  }
+  return out;
 }
 
 /** «5 ШТС», «1 ШТС», the count joined to its unit. */
@@ -768,19 +827,33 @@ export interface ProfilePoint {
   eta: number;
   /** Air temperature at that place and moment; null beyond the forecast. */
   temp: number | null;
+  /** The stop this point stands for (SamplePoint.stopId), when it stands for one. */
+  stopId?: string;
 }
 
-/** Forecast sample points along the route with the temperature you will meet there. */
+type Window = { t0: number; t1: number } | null;
+
+const inWindow = (w: Window, t: number) => !w || (t >= w.t0 && t <= w.t1);
+
+/**
+ * Forecast sample points along the route with the temperature you will meet
+ * there; null beyond the point's series or outside `window` (forecastWindow).
+ */
 export function profilePoints(
   points: readonly ForecastPoint[],
   route: Pick<Route, 'cumDistM' | 'cumTimeS'>,
   departure: number,
   speedFactor: number,
+  window: Window = null,
 ): ProfilePoint[] {
   return sortedCopy(
     points.map((p) => {
       const eta = departure + timeAtDist(route, p.distM) / speedFactor;
-      return { distM: p.distM, elevation: p.elevation, eta, temp: seriesAt(p.hourly.time, p.hourly.temp, eta) };
+      const temp = inWindow(window, eta) ? seriesAt(p.hourly.time, p.hourly.temp, eta) : null;
+      const out: ProfilePoint = { distM: p.distM, elevation: p.elevation, eta, temp };
+      const stopId = (p as { stopId?: unknown }).stopId;
+      if (typeof stopId === 'string') out.stopId = stopId;
+      return out;
     }),
     (a, b) => a.distM - b.distM,
   );
@@ -793,33 +866,171 @@ export interface TempSample {
 }
 
 /**
- * The temperature you meet every `stepM` along the route, the way the plan
- * computes it (nearest forecast point by distance, linear in time), so the
- * chart's coldest point is the summary's coldest point.
+ * The temperature you meet along the route, as the chart draws it: at each
+ * forecast point its forecast at the moment you pass it, and between two
+ * points the straight line by distance between their forecasts at that
+ * moment (each read linearly in time); before the first point and after the
+ * last, that point's forecast. Sampled every `stepM` and at every forecast
+ * point, so the line goes through the points and never jumps. Null outside
+ * `window`.
  */
 export function tempAlong(
   points: readonly ForecastPoint[],
   route: Pick<Route, 'cumDistM' | 'cumTimeS'>,
   departure: number,
   speedFactor: number,
-  window: { t0: number; t1: number } | null,
+  window: Window,
   stepM = 2000,
 ): TempSample[] {
   const n = route.cumDistM.length;
   if (n === 0 || points.length === 0) return [];
   const total = route.cumDistM[n - 1];
   const pts = sortedCopy(points, (a, b) => a.distM - b.distM);
+  const at: number[] = [];
+  const steps = Math.max(1, Math.ceil(total / stepM));
+  for (let k = 0; k <= steps; k++) at.push(Math.min(total, k * stepM));
+  for (const p of pts) at.push(Math.min(total, Math.max(0, p.distM)));
   const out: TempSample[] = [];
   let j = 0;
-  const steps = Math.max(1, Math.ceil(total / stepM));
-  for (let k = 0; k <= steps; k++) {
-    const d = Math.min(total, k * stepM);
-    while (j + 1 < pts.length && Math.abs(pts[j + 1].distM - d) <= Math.abs(pts[j].distM - d)) j++;
+  for (const d of sortedCopy(at, (a, b) => a - b)) {
+    if (out.length && d - out[out.length - 1].distM < 1) continue;
+    while (j + 1 < pts.length && pts[j + 1].distM <= d) j++;
     const eta = departure + timeAtDist(route, d) / speedFactor;
-    const inside = !window || (eta >= window.t0 && eta <= window.t1);
-    out.push({ distM: d, eta, temp: inside ? seriesAt(pts[j].hourly.time, pts[j].hourly.temp, eta) : null });
+    let temp: number | null = null;
+    if (inWindow(window, eta)) {
+      const a = pts[j];
+      const b = j + 1 < pts.length ? pts[j + 1] : null;
+      const ta = seriesAt(a.hourly.time, a.hourly.temp, eta);
+      if (!b || d <= a.distM) temp = ta;
+      else {
+        const tb = seriesAt(b.hourly.time, b.hourly.temp, eta);
+        const f = b.distM > a.distM ? (d - a.distM) / (b.distM - a.distM) : 0;
+        temp = ta === null || tb === null ? null : ta + (tb - ta) * f;
+      }
+    }
+    out.push({ distM: d, eta, temp });
   }
   return out;
+}
+
+/**
+ * The stretches of the temperature line at or below `threshold`, each a
+ * polyline cut where the line crosses the threshold (linear between
+ * samples), so the cold colour starts and ends exactly on the threshold
+ * line. A null sample breaks the line.
+ */
+export function belowLine(samples: readonly TempSample[], threshold: number): { distM: number; temp: number }[][] {
+  const runs: { distM: number; temp: number }[][] = [];
+  let run: { distM: number; temp: number }[] | null = null;
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1];
+    const b = samples[i];
+    if (a.temp === null || b.temp === null) {
+      run = null;
+      continue;
+    }
+    const aIn = a.temp <= threshold;
+    const bIn = b.temp <= threshold;
+    if (!aIn && !bIn) {
+      run = null;
+      continue;
+    }
+    const cross = { distM: a.distM + ((b.distM - a.distM) * (threshold - a.temp)) / (b.temp - a.temp), temp: threshold };
+    if (!run) {
+      run = [aIn ? { distM: a.distM, temp: a.temp } : cross];
+      runs.push(run);
+    }
+    run.push(bIn ? { distM: b.distM, temp: b.temp } : cross);
+    if (!bIn) run = null;
+  }
+  return runs;
+}
+
+/** A forecast point that stands for no stop is named after the nearest stop this close along the road («X орчим»), as fuel is. */
+export const POINT_PLACE_NEAR_M = FUEL_NEAR_M;
+
+/** A stop's name in running text; a trip end called «Миний байршил» by its settlement, else none. */
+function stopPlaceName(s: TimelineStop): string | null {
+  if (s.kind !== 'start' && s.kind !== 'end') return s.label;
+  if (s.label !== MY_POSITION) return s.label;
+  return isSettlement(s.place) ? s.place.name : null;
+}
+
+/**
+ * What a forecast point is called in the profile's text: the stop it stands
+ * for (its place, or the trip's start or end), else the settlement or pass
+ * nearest to it along the road within POINT_PLACE_NEAR_M; null when there
+ * is none. A trip end called «Миний байршил» is named after the settlement
+ * folded into it (tripStops), if any. `stops` as tripStops gives them.
+ */
+export function pointPlace(p: { distM: number; stopId?: string }, stops: readonly TimelineStop[]): string | null {
+  const name = stopPlaceName;
+  const own =
+    p.stopId === START_STOP_ID
+      ? stops.find((s) => s.kind === 'start')
+      : p.stopId === END_STOP_ID
+        ? stops.find((s) => s.kind === 'end')
+        : p.stopId !== undefined
+          ? stops.find((s) => s.place?.id === p.stopId)
+          : undefined;
+  if (own) return name(own);
+  let best: string | null = null;
+  let bestM = POINT_PLACE_NEAR_M;
+  for (const s of stops) {
+    if (s.kind === 'fuel') continue;
+    const m = Math.abs(s.distM - p.distM);
+    const n = name(s);
+    if (n && m <= bestM) {
+      best = n;
+      bestM = m;
+    }
+  }
+  return best;
+}
+
+/** The warmest point is named beside the coldest only when it reads at least this much warmer… */
+export const EXTREME_MIN_SPREAD_C = 3;
+/** …and lies at least this far from it along the road. */
+export const EXTREME_MIN_APART_M = 20_000;
+
+export interface TempExtreme {
+  distM: number;
+  eta: number;
+  temp: number;
+  /** pointPlace of the forecast point. */
+  place: string | null;
+}
+
+/**
+ * The coldest and warmest forecast points of the trip at the moments you
+ * pass them (profilePoints), each with its place. The warmest is null when
+ * it reads (rounded, as printed) less than EXTREME_MIN_SPREAD_C warmer than
+ * the coldest or lies closer to it than EXTREME_MIN_APART_M. Null when no
+ * point has a temperature. On a tie the earlier point.
+ */
+export function tempExtremes(
+  points: readonly ProfilePoint[],
+  stops: readonly TimelineStop[],
+): { coldest: TempExtreme; warmest: TempExtreme | null } | null {
+  let lo: (ProfilePoint & { temp: number }) | null = null;
+  let hi: (ProfilePoint & { temp: number }) | null = null;
+  for (const p of points) {
+    if (p.temp === null) continue;
+    const q = p as ProfilePoint & { temp: number };
+    if (!lo || q.temp < lo.temp) lo = q;
+    if (!hi || q.temp > hi.temp) hi = q;
+  }
+  if (!lo || !hi) return null;
+  const extreme = (p: ProfilePoint & { temp: number }): TempExtreme => ({
+    distM: p.distM,
+    eta: p.eta,
+    temp: p.temp,
+    place: pointPlace(p, stops),
+  });
+  const apart =
+    Math.round(hi.temp) - Math.round(lo.temp) >= EXTREME_MIN_SPREAD_C &&
+    Math.abs(hi.distM - lo.distM) >= EXTREME_MIN_APART_M;
+  return { coldest: extreme(lo), warmest: apart ? extreme(hi) : null };
 }
 
 /** Average spacing of the forecast points along the route, rounded to 5 km. */
@@ -946,6 +1157,8 @@ export interface ShareInput {
   coverage?: Coverage;
   /** Route.snap: how far the road starts and ends from the chosen places. */
   snap?: { fromM: number; toM: number };
+  /** The paved profile (p=paved): the route may be longer than the fastest one, and the text says why. */
+  paved?: boolean;
   url: string;
 }
 
@@ -964,15 +1177,20 @@ export function shareEndLabel(e: { label: string; plainLabel: string; lat: numbe
   return `${where}${suffix}`;
 }
 
-/** Plain-text summary for the share sheet. Absolute dates: it may be read on another day. */
+/**
+ * Plain-text summary for the share sheet. Absolute dates: it may be read on
+ * another day. Every line after the title ends with a full stop; the link,
+ * when there is one, stays bare so a messenger keeps it clickable.
+ */
 export function shareText(s: ShareInput): string {
   const { plan } = s;
   const lines = [
     `${s.fromLabel} — ${s.toLabel}`,
-    `Гарах: ${formatDate(plan.departure)}, ${formatTime(plan.departure)}`,
-    `Хүрэх: ${formatDate(plan.arrival)}, ${formatTime(plan.arrival)}`,
-    `${formatDistance(s.distanceM)}, замд зогсолтгүй ${formatDuration(shownSpan(plan.departure, plan.arrival))}`,
+    `Гарах: ${formatDate(plan.departure)}, ${formatTime(plan.departure)}.`,
+    `Хүрэх: ${formatDate(plan.arrival)}, ${formatTime(plan.arrival)}.`,
+    `${formatDistance(s.distanceM)}, замд зогсолтгүй ${formatDuration(shownSpan(plan.departure, plan.arrival))}.`,
   ];
+  if (s.paved) lines.push('Хатуу хучилттай замаар.');
   if (s.snap) {
     for (const note of [snapNote(s.fromLabel, s.snap.fromM), snapNote(s.toLabel, s.snap.toM)]) if (note) lines.push(note);
   }
@@ -984,16 +1202,16 @@ export function shareText(s: ShareInput): string {
     for (const sp of ranked.slice(0, 3)) {
       const peak = hazardPeak(sp.kind, sp.peak);
       const name = hazardName(sp.kind, sp.severe);
-      lines.push(`${peak ? `${name}, ${peak}` : name} (${formatKmRange(sp.fromDistM, sp.toDistM)})`);
+      lines.push(`${peak ? `${name}, ${peak}` : name} (${formatKmRange(sp.fromDistM, sp.toDistM)}).`);
     }
-    if (plan.minTemp !== null) lines.push(`Хамгийн хүйтэн ${formatTemp(plan.minTemp)}`);
-    if (plan.maxGust !== null && plan.maxGust >= SUMMARY_GUST_MS) lines.push(`Салхи ширүүсэхдээ ${formatWind(plan.maxGust)}`);
+    if (plan.minTemp !== null) lines.push(`Хамгийн хүйтэн ${formatTemp(plan.minTemp)}.`);
+    if (plan.maxGust !== null && plan.maxGust >= SUMMARY_GUST_MS) lines.push(`Салхи ширүүсэхдээ ${formatWind(plan.maxGust)}.`);
   }
   if (s.forecastLoaded && cov && cov.state !== 'full' && cov.state !== 'unknown') {
     lines.push(cov.state === 'none' ? 'Энэ аяллыг урьдчилсан мэдээ хамрахгүй.' : 'Аяллын зарим хэсгийг урьдчилсан мэдээ хамрахгүй.');
   }
   const darkS = shownDarkS(plan);
-  if (darkS >= 60) lines.push(`Харанхуйд ${formatDuration(darkS)}`);
+  if (darkS >= 60) lines.push(`Харанхуйд ${formatDuration(darkS)}.`);
   lines.push('Бүх цаг Улаанбаатарын цагаар.');
   if (s.url) lines.push(s.url);
   return lines.join('\n');

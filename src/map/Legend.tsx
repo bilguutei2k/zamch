@@ -3,12 +3,12 @@
  * map draws, with swatches drawn the same way as the map draws them (and as
  * the trip strip's legend).
  *
- * Two marks of the detail map appear only from some zoom on: the small rings
- * of towns, villages and passes (STOP_RINGS_MINZOOM) and fuel stations
- * (FUEL_MINZOOM). Their entries are listed only while they are drawn; below
- * that zoom the entry keeps its place in the strip but is not shown (nor
- * read out), so the strip, and the map above it, keeps its height when a
- * pinch crosses that zoom.
+ * Two marks appear only from some zoom on, on both maps: the small rings of
+ * towns, villages and passes (STOP_RINGS_MINZOOM) and fuel stations
+ * (FUEL_MINZOOM). Their entries are listed only while they are drawn. The
+ * zoom the legend follows changes only when a move has ended (engine.ts
+ * onView), so the strip never changes in the middle of a pinch; an empty
+ * slot held for a key not drawn read as a gap in the strip.
  */
 
 import type { ComponentChildren } from 'preact';
@@ -83,13 +83,9 @@ function HazardItem({ kind, severe }: { kind: HazardKind; severe: boolean }) {
   );
 }
 
-/** An entry for a mark drawn only from some zoom on: kept in place but hidden below it. */
+/** An entry for a mark drawn only from some zoom on: listed from that zoom. */
 function ZoomItem({ shown, children }: { shown: boolean; children: ComponentChildren }) {
-  return (
-    <li class={shown ? undefined : 'map-key__held'} aria-hidden={shown ? undefined : 'true'}>
-      {children}
-    </li>
-  );
+  return shown ? <li>{children}</li> : null;
 }
 
 /** What the small rings stand for on this trip. */
@@ -109,7 +105,7 @@ export interface DetailKey {
 
 interface Props {
   facts: LegendFacts;
-  /** Given while the detail map is shown (the overview draws neither rings nor stations). */
+  /** The zoom the map shows and what the trip has that is drawn from some zoom on. */
   detail?: DetailKey | null;
 }
 

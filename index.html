@@ -6,7 +6,7 @@
     <title>Замч</title>
     <meta
       name="description"
-      content="Монголын аль ч хоёр газрын хооронд машинаар явах замыг олж, хэдэн цагт хаана явж байх, замд ямар цаг агаар таарах, хэзээ харанхуй болох, шатахуун түгээх станц хаана байгааг харуулна."
+      content="Монголын аль ч хоёр газрын хооронд машинаар явах замыг олж, хэдэн цагт хаана явж байх, замд ямар цаг агаар байх, хэзээ харанхуй болох, шатахуун түгээх станц хаана байгааг харуулна."
     />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#F5F4F0" media="(prefers-color-scheme: light)" />
@@ -28,6 +28,22 @@
           }
         } catch (e) {}
       })();
+      // A page opened on a trip (a link with both ends) asks for the road
+      // network now, the largest file the first answer needs; the app takes
+      // this request over (src/routing/early.ts), so it is downloaded once.
+      (function () {
+        try {
+          var h = location.hash;
+          var q = h.indexOf('?');
+          if (q < 0 || !/^#?\/?$/.test(h.slice(0, q)) || !window.fetch) return;
+          var s = '&' + h.slice(q + 1);
+          if (!/&a=[^&]/.test(s) || !/&b=[^&]/.test(s)) return;
+          var url = new URL('data/graph2.bin.gz', document.baseURI).href;
+          var res = fetch(url, { priority: 'low' });
+          res.catch(function () {});
+          window.zamchGraph = { url: url, res: res };
+        } catch (e) {}
+      })();
     </script>
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="icon-32.png" type="image/png" sizes="32x32" />
@@ -40,7 +56,7 @@
     <meta property="og:title" content="Замч" />
     <meta
       property="og:description"
-      content="Монголын аль ч хоёр газрын хооронд машинаар явах замыг олж, хэдэн цагт хаана явж байх, замд ямар цаг агаар таарах, хэзээ харанхуй болох, шатахуун түгээх станц хаана байгааг харуулна."
+      content="Монголын аль ч хоёр газрын хооронд машинаар явах замыг олж, хэдэн цагт хаана явж байх, замд ямар цаг агаар байх, хэзээ харанхуй болох, шатахуун түгээх станц хаана байгааг харуулна."
     />
     <meta property="og:image" content="og.png" />
     <meta property="og:image:width" content="1200" />

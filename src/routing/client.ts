@@ -11,7 +11,10 @@ import type {
   Router,
 } from '../contracts';
 import { placesFileIfLoading, placesFileNow } from '../places/file';
+import { takeEarlyGraph } from './early';
 import { RoutingError } from './errors';
+import { GRAPH_FILE } from './format';
+import { fetchBytes, toArrayBuffer } from './load';
 import type { RoutingLoadProgress, WorkerRequest, WorkerResponse } from './protocol';
 import type { RoadLinesResult } from './roads';
 
@@ -28,6 +31,9 @@ interface Pending {
   reject: (err: RoutingError) => void;
   onProgress?: (p: RoutingLoadProgress) => void;
 }
+
+/** The page's own graph download tells the worker how it goes at most this often (ms). */
+const PAGE_PROGRESS_MS = 100;
 
 function spawnWorker(): Worker {
   return new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -62,25 +68,28 @@ export class RoutingClient implements Router {
   private lastProgress: RoutingLoadProgress | null = null;
   private loading = false;
 
-  private readonly sharePlaces: boolean;
+  private readonly sharePage: boolean;
 
   /**
    * @param dataBaseUrl URL of the data directory, ending with '/', e.g. import.meta.env.BASE_URL + 'data/'.
    * @param createWorker For tests; defaults to the bundled routing worker.
-   * @param sharePlaces Hand the worker the page's copy of places.json (places/file.ts) instead
-   *   of letting it download the file again. On by default with the bundled worker.
+   * @param sharePage Hand the worker the page's copy of places.json (places/file.ts) and the
+   *   page's early request for the road network (early.ts) instead of letting it download
+   *   them again. On by default with the bundled worker.
    */
-  constructor(dataBaseUrl: string, createWorker: () => Worker = spawnWorker, sharePlaces = createWorker === spawnWorker) {
+  constructor(dataBaseUrl: string, createWorker: () => Worker = spawnWorker, sharePage = createWorker === spawnWorker) {
     this.dataBaseUrl = dataBaseUrl.endsWith('/') ? dataBaseUrl : dataBaseUrl + '/';
     this.createWorker = createWorker;
-    this.sharePlaces = sharePlaces;
+    this.sharePage = sharePage;
   }
 
   /**
    * Loads the road network, places and fuel stations once; later calls return
    * the same promise. A listener added while loading first hears the latest
    * progress. places.json is not downloaded again when the page has it (or is
-   * downloading it): the worker is handed that copy.
+   * downloading it): the worker is handed that copy. Neither is the road
+   * network when the page asked for it before the app started (early.ts): the
+   * page reads that response and transfers the bytes.
    */
   load(onProgress?: (p: RoutingLoadProgress) => void): Promise<DataMeta> {
     if (!this.loadPromise) {
@@ -92,14 +101,17 @@ export class RoutingClient implements Router {
         this.loading = false;
         this.progressListeners.clear();
       };
-      const request: { type: 'load'; baseUrl: string; places?: Place[] | 'later' } = {
+      const request: { type: 'load'; baseUrl: string; places?: Place[] | 'later'; graph?: 'later' } = {
         type: 'load',
         baseUrl: absoluteUrl(this.dataBaseUrl),
       };
-      const pending = this.sharePlaces ? placesFileIfLoading(this.dataBaseUrl) : undefined;
-      const now = this.sharePlaces ? placesFileNow(this.dataBaseUrl) : undefined;
+      const pending = this.sharePage ? placesFileIfLoading(this.dataBaseUrl) : undefined;
+      const now = this.sharePage ? placesFileNow(this.dataBaseUrl) : undefined;
       if (now) request.places = now;
       else if (pending) request.places = 'later';
+      const graphUrl = request.baseUrl + GRAPH_FILE;
+      const early = this.sharePage ? takeEarlyGraph(graphUrl) : null;
+      if (early) request.graph = 'later';
       const promise: Promise<DataMeta> = this.request(
         request,
         (p) => {
@@ -129,6 +141,7 @@ export class RoutingClient implements Router {
         };
         pending.then(send, () => send(null));
       }
+      if (early) this.handOverGraph(graphUrl, early, promise);
     }
     if (onProgress) {
       // A late listener first hears where the download is (or that it finished).
@@ -193,6 +206,51 @@ export class RoutingClient implements Router {
     this.loading = false;
     this.progressListeners.clear();
     this.rejectAll(new RoutingError('network', 'Routing worker terminated'));
+  }
+
+  /**
+   * Reads the page's early request for the road network and hands the worker
+   * its progress, then its bytes (the buffer transferred, not copied), or how
+   * it failed: the worker's load then fails the same way. Stops reading when
+   * the load fails for another reason or the worker is gone.
+   */
+  private handOverGraph(url: string, res: Promise<Response>, load: Promise<DataMeta>): void {
+    const worker = this.worker;
+    const ctrl = new AbortController();
+    load.catch(() => ctrl.abort());
+    const send = (body: RequestBody, transfer: Transferable[] = []) => {
+      if (!worker || this.worker !== worker) {
+        ctrl.abort();
+        return;
+      }
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Worker.postMessage has no target origin
+      worker.postMessage({ ...body, id: this.nextId++ } as WorkerRequest, transfer);
+    };
+    let said = 0;
+    fetchBytes(url, {
+      started: res,
+      signal: ctrl.signal,
+      onProgress: (loaded, total) => {
+        const t = Date.now();
+        if (t - said < PAGE_PROGRESS_MS && loaded !== total) return;
+        said = t;
+        send({ type: 'graph-progress', loaded, total });
+      },
+      onStall: (stalled) => send({ type: 'graph-progress', stalled }),
+    }).then(
+      (bytes) => {
+        const buffer = toArrayBuffer(bytes);
+        send({ type: 'graph', bytes: new Uint8Array(buffer) }, [buffer]);
+      },
+      (err: unknown) => {
+        const e = err instanceof RoutingError ? err : new RoutingError('network', String(err));
+        send({
+          type: 'graph',
+          bytes: null,
+          error: e.detail ? { kind: e.kind, message: e.message, detail: e.detail } : { kind: e.kind, message: e.message },
+        });
+      },
+    );
   }
 
   private async along(what: 'places' | 'fuel', route: Route, maxOffsetM: number) {

@@ -39,6 +39,17 @@ function checkFuel(v: unknown): FuelStation[] {
 }
 
 /**
+ * The road network as the page downloads it (routing/early.ts): its bytes,
+ * and the page's progress and stall reports, which loadRoutingData takes as
+ * it would take its own download's (it sets the two callbacks).
+ */
+export interface PageGraph {
+  bytes: Promise<Uint8Array>;
+  onProgress?: (loaded: number, total: number | null) => void;
+  onStall?: (stalled: boolean) => void;
+}
+
+/**
  * Downloads meta.json, the graph (GRAPH_FILE), places.json and fuel.json in parallel and
  * builds the engine. `pagePlaces`, when given, is the page's own copy of places.json (or
  * its promise; null from it means: download it after all), so the file is not
@@ -46,13 +57,15 @@ function checkFuel(v: unknown): FuelStation[] {
  * file); when the server sends no Content-Length, the size recorded in
  * meta.json is used as the total. The phase turns 'stalled' while any of the
  * files has received nothing for STALL_WARN_MS, and 'build' once everything
- * is downloaded. When one file fails, the others are cancelled.
+ * is downloaded. When one file fails, the others are cancelled. `pageGraph`,
+ * when given, is the page's own download of the graph (not fetched again).
  */
 export async function loadRoutingData(
   baseUrl: string,
   onProgress?: (p: RoutingLoadProgress) => void,
   opts: LoadOptions = {},
   pagePlaces?: Place[] | Promise<Place[] | null> | null,
+  pageGraph?: PageGraph,
 ): Promise<LoadedData> {
   const ctrl = new AbortController();
   let metaBytes: number | null = null;
@@ -78,14 +91,20 @@ export async function loadRoutingData(
     if (typeof bytes === 'number' && bytes > 0) metaBytes = bytes;
     return meta;
   });
-  const graphP = fetchBytes(baseUrl + GRAPH_FILE, {
+  const graphOpts: FetchOptions = {
     ...common(),
     onProgress: (l, len) => {
       loaded = l;
       length = len;
       report();
     },
-  });
+  };
+  let graphP: Promise<Uint8Array>;
+  if (pageGraph) {
+    pageGraph.onProgress = graphOpts.onProgress;
+    pageGraph.onStall = graphOpts.onStall;
+    graphP = pageGraph.bytes;
+  } else graphP = fetchBytes(baseUrl + GRAPH_FILE, graphOpts);
   const placesP = Promise.resolve(pagePlaces ?? null).then((given) =>
     given ? checkPlaces({ version: 1, places: given }) : fetchJson(baseUrl + 'places.json', common()).then(checkPlaces),
   );
@@ -122,6 +141,8 @@ export function createRoutingHandler(post: Post, opts: LoadOptions = {}): (req: 
   let data: LoadedData | null = null;
   /** Hands a load waiting for the page's places (places: 'later') what arrived. */
   let placesArrived: ((places: Place[] | null) => void) | null = null;
+  /** A load waiting for the page's download of the graph (graph: 'later'). */
+  let pageGraph: (PageGraph & { settle: (bytes: Uint8Array | RoutingError) => void }) | null = null;
 
   const fail = (id: number, e: unknown) => {
     const err = toRoutingError(e);
@@ -140,21 +161,44 @@ export function createRoutingHandler(post: Post, opts: LoadOptions = {}): (req: 
           placesArrived = null;
           return;
         }
+        case 'graph': {
+          const e = req.error;
+          pageGraph?.settle(req.bytes ?? new RoutingError(e!.kind, e!.message, e!.detail ? { detail: e!.detail } : undefined));
+          pageGraph = null;
+          return;
+        }
+        case 'graph-progress': {
+          if ('stalled' in req) pageGraph?.onStall?.(req.stalled);
+          else pageGraph?.onProgress?.(req.loaded, req.total);
+          return;
+        }
         case 'load': {
           if (!loading || loadingUrl !== req.baseUrl) {
             loadingUrl = req.baseUrl;
             data = null;
             placesArrived?.(null);
             placesArrived = null;
+            pageGraph?.settle(new RoutingError('network', 'A newer load replaced this one'));
+            pageGraph = null;
             const places =
               req.places === 'later'
                 ? new Promise<Place[] | null>((resolve) => (placesArrived = resolve))
                 : (req.places ?? null);
+            let graph: PageGraph | undefined;
+            if (req.graph === 'later') {
+              let settle!: (bytes: Uint8Array | RoutingError) => void;
+              const bytes = new Promise<Uint8Array>((resolve, reject) => {
+                settle = (b) => (b instanceof RoutingError ? reject(b) : resolve(b));
+              });
+              pageGraph = { bytes, settle };
+              graph = pageGraph;
+            }
             loading = loadRoutingData(
               req.baseUrl,
               (progress) => post({ id: req.id, type: 'progress', progress }),
               opts,
               places,
+              graph,
             );
             loading.then(
               (d) => (data = d),

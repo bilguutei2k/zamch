@@ -48,7 +48,7 @@ DEVIATION_NOTES = """### Notes on the deviations (written for the extract of 202
 - **Чойбалсан: shortest 646 km matches both lists (−1% / −2%); the main-roads proxy (755 km) does not.** Part of the direct road east of Чингис хот has no paved surface tag in OSM, so the proxy's surface penalty sends it on a 100 km longer all-paved detour. This shows how much `surface` tags drive the result. It says nothing about the graph's lengths.
 - **Мөрөн: the two lists disagree (671 vs 779 km).** Our shortest is 619 km, of which 44% is unpaved tertiary road through Архангай («Khairkhan – Elziit», «Erdenemandal – Khairkhan»). The main-roads route is 712 km. The 671 km figure in list A is probably the older direct route and 779 km the paved route through Эрдэнэт and Булган.
 - **Эрдэнэт, Булган, Мөрөн by the app's speed model (review finding truth-15).** The paved-preferring route avoids «Баянгол - Хөтөл», about 53 km of highway=tertiary in two ways, w819818764 (45.5 km) and w224934844 (7.7 km), both `surface=ground`, `source=bing`, and goes round by the Дархан junction, about 46 km longer. The pipeline keeps the tag as it is. If that road is paved now, the fix belongs in OSM (`surface=asphalt` on both ways); the next weekly build picks it up.
-- **Unknown surface on major roads.** Before gap filling, 268 km of trunk and 225 km of primary road had no `surface` tag, including about half of the УБ – Дархан highway, tagged way by way. The pipeline now writes 126 km of it as paved (see "Surface gaps on main roads" above): УБ → Дархан by the app's speed model went from 107 km paved / 118 km unknown (4.0 h) to 197 / 29 km (3.8 h). What is left on that road is the northbound carriageway between 48.70° N and 48.85° N: w1335068218 (A0401, 17.9 km, no surface) runs into w1334999344 (trunk, 10.4 km, no ref, no name, no surface), so the run does not end on paved road of its own number. Adding `ref=А0401` and `surface=asphalt` to both ways in OSM, if that is what is on the ground, closes it. 146 km of trunk, 221 km of primary and 480 km of secondary road remain untagged; treating `unknown` on trunk and primary like `unpaved` would push routes off the main highways."""
+- **Unknown surface on major roads.** Before gap filling, 268 km of trunk and 225 km of primary road had no `surface` tag, including about half of the УБ – Дархан highway, tagged way by way. The pipeline now writes 154 km of it as paved (see "Surface gaps on main roads" above): УБ → Дархан by the app's speed model went from 107 km paved / 118 km unknown (4.0 h) to 197 / 29 km (3.8 h), and to 225 / 1 km (3.8 h) since trunk road fills up to 40 km and takes in unnumbered trunk (review finding qa-13). The last 29 km were the northbound carriageway between 48.70° N and 48.85° N: w1335068218 (A0401, 17.9 km, no surface) runs into w1334999344 (trunk, 10.4 km, no ref, no name, no surface) before paved A0401 again; the same 28 km close УБ → Мөрөн (747 → 775 km paved) and УБ → Сүхбаатар (292 → 320). Adding `ref=А0401` and `surface=asphalt` to both ways in OSM, if that is what is on the ground, would make the rule unnecessary there. 118 km of trunk, 221 km of primary and 480 km of secondary road remain untagged; treating `unknown` on trunk and primary like `unpaved` would push routes off the main highways."""
 
 EARTH_RADIUS_M = 6371008.8
 RAD = math.pi / 180
@@ -747,6 +747,7 @@ def main() -> int:
         all(KIND_RANK.get(p["kind"]) == p["rank"] or (p["kind"] == "airport" and p["rank"] == RANK_INTERNATIONAL_AIRPORT) for p in P),
     )
     checks.add("place nodes index into the graph", all(0 <= p["node"] < g.N for p in P))
+    checks.add("every place is within 25 km of its node (the app routes to it)", all(p["snapM"] <= 25_000 for p in P), f"max {max((p['snapM'] for p in P), default=0) / 1000:.1f} km")
     if P:
         plat = np.array([p["lat"] for p in P])
         plon = np.array([p["lon"] for p in P])
@@ -961,8 +962,16 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
             L.append(
                 f"- Surface gaps on main roads: {fmt_int(sf.get('filled_km', 0))} km of trunk and primary road without a surface tag, in "
                 f"{sf.get('filled_runs', 0)} stretches, written as paved: each lies between paved trunk/primary road of the same number "
-                f"(or name, when it has no number) at both ends, touches no unpaved road of that number and is at most {sf.get('max_run_km', 0):g} km long "
-                f"(the longest filled: {sf.get('longest_filled_km', 0):g} km). Trunk and primary in the main component, before → after: "
+                f"(or name, when it has no number) at both ends, touches no unpaved road of that number and is at most {sf.get('max_run_km', 0):g} km long, "
+                f"{sf.get('trunk_max_run_km', 40):g} km when it is all trunk road (the longest filled: {sf.get('longest_filled_km', 0):g} km). "
+                + (
+                    "On trunk road, untagged trunk with no number and no name that carries a numbered run on to paved road of its number joins that run: "
+                    + "; ".join(f"{r['ref']} {r['km']:g} km, {r['unnumbered_km']:g} km of it unnumbered" for r in sf.get("trunk_joined", []))
+                    + ". "
+                    if sf.get("trunk_joined")
+                    else ""
+                )
+                + f"Trunk and primary in the main component, before → after: "
                 f"paved {fmt_int(before.get('paved', 0))} → {fmt_int(after.get('paved', 0))} km, unknown {fmt_int(before.get('unknown', 0))} → {fmt_int(after.get('unknown', 0))} km, "
                 f"unpaved {fmt_int(before.get('unpaved', 0))} km unchanged. Untagged stretches left unknown: "
                 + ", ".join(f"{k} {v}" for k, v in sf.get("rejected", {}).items())
@@ -1162,6 +1171,26 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
                 + "; ".join(pst.get("same_wikidata_merged", []))
                 + "."
             )
+        if "lakes_on_their_shore" in pst:
+            L.append(
+                "- Lakes are reached on their shore: at the shore point nearest a settlement within 3 km of the water (the higher-ranked one, "
+                "then the one nearer its aimag centre), else at the shore point nearest a road of the graph; the app names the first kind "
+                f"«Нуур, Хатгал орчмоос». {len(pst['lakes_on_their_shore'])} lakes: " + "; ".join(pst["lakes_on_their_shore"]) + "."
+            )
+        if "dropped_far_from_road" in pst:
+            far_dropped = pst["dropped_far_from_road"]
+            L.append(
+                f"- Places more than 25 km from the road network, which the app cannot route to, are left out ({len(far_dropped)})"
+                + (": " + "; ".join(far_dropped) if far_dropped else "")
+                + "."
+            )
+        if "camps_dropped" in pst:
+            L.append(
+                "- Camps (tourism=camp_site) are kept only when the name says they take visitors (бааз, жуулчны, кэмп, амралт, сувилал, отог, …) or "
+                "they carry a business's contact tags, and nothing in the name says household, seasonal camp (өвөлжөө, хаваржаа, намаржаа, зуслан, "
+                "«… ахын …»), mine, well, bridge, post or road note; mountain and wilderness huts are not camps; a camp_site named «… рашаан» is "
+                f"the spring, kept as a sight. Left out ({len(pst['camps_dropped'])}): " + "; ".join(pst["camps_dropped"]) + "."
+            )
         if pst.get("ub_districts_from_boundaries"):
             L.append(f"- UB districts added from admin_level 6 boundaries (no place node of that name): {', '.join(pst['ub_districts_from_boundaries'])}.")
         drops = pst.get("dropped", {})
@@ -1190,7 +1219,7 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
             L.append(f"- {kind} ({len(items)}): " + ", ".join(f"{p['name']} {p['snapKm']} km" for p in shown) + more + ".")
         L.append("")
         L.append(
-            "Lakes are placed in the middle of the water, and camps and bag centres in the steppe are reached on tracks that are not in OSM. "
+            "Lakes are put on their shore (below), and camps and bag centres in the steppe are reached on tracks that are not in OSM. "
             "Distances here are to the nearest graph node (a junction); the router snaps to the nearest point of a road, which can be much closer: "
             "every pass listed lies within 2 km of a road. The app says so when a route ends more than 2 km short of the chosen place."
         )

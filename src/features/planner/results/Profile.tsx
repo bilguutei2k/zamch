@@ -5,17 +5,19 @@
  * arrives, or if it cannot be had, the heights of the forecast points. Each
  * pass sits at its own height, labelled with the number it has in the list
  * under the chart (passes too close to tell apart share one label, «1–5»).
- * Below, the air temperature you meet at each place when you pass it,
- * computed the way the plan computes it, with the extreme-cold threshold.
- * A written summary, the numbered passes and a table follow.
+ * Below, the air temperature you meet: a dot at each forecast point, its
+ * forecast at the moment you pass it, joined by straight lines (tempAlong),
+ * with the extreme-cold threshold. A written summary names the coldest and
+ * warmest forecast points; the numbered passes and a table follow.
  */
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Forecast, Route, TimelineStop, TripPlan } from '../../../contracts';
-import { HAZARD_THRESHOLDS, fetchElevationProfile, type ElevationProfile, type PlannedTrip } from '../../../forecast';
+import { HAZARD_THRESHOLDS, fetchElevationProfile, type ElevationProfile } from '../../../forecast';
 import { formatElevation, formatInt, formatKm, formatTemp } from '../../../lib/format';
 import type { ForecastState } from '../controller';
 import {
+  belowLine,
   denseSpacingKm,
   forecastWindow,
   groundAt,
@@ -24,7 +26,10 @@ import {
   profilePoints,
   sampleSpacingKm,
   tempAlong,
+  tempExtremes,
+  tripStops,
   type GroundSample,
+  type TempExtreme,
   type TempSample,
 } from './logic';
 import { useChartBox } from './marks';
@@ -52,10 +57,7 @@ function ticks(min: number, max: number, step: number): number[] {
 
 type PassStop = TimelineStop & { place: NonNullable<TimelineStop['place']> };
 
-type DenseState =
-  | { status: 'idle' | 'loading' }
-  | { status: 'ok'; profile: ElevationProfile }
-  | { status: 'error' };
+type DenseState = { status: 'idle' | 'loading' } | { status: 'ok'; profile: ElevationProfile } | { status: 'error' };
 
 /**
  * True once the element has come within about a screen of the viewport, and
@@ -88,11 +90,20 @@ function useNearView(ref: { current: Element | null }): boolean {
  */
 function useDenseGround(route: Route, passes: readonly PassStop[], start: boolean): DenseState {
   const key = passes.map((s) => `${s.place.id}@${Math.round(s.distM)}`).join(',');
-  const [state, setState] = useState<{ route: Route; key: string; s: DenseState } | null>(null);
+  const [state, setState] = useState<{
+    route: Route;
+    key: string;
+    s: DenseState;
+  } | null>(null);
   useEffect(() => {
     if (!start) return;
     const ac = new AbortController();
-    const input = passes.map((s) => ({ id: s.place.id, distM: s.distM, lat: s.place.lat, lon: s.place.lon }));
+    const input = passes.map((s) => ({
+      id: s.place.id,
+      distM: s.distM,
+      lat: s.place.lat,
+      lon: s.place.lon,
+    }));
     fetchElevationProfile(route, input, { signal: ac.signal }).then(
       (profile) => {
         if (!ac.signal.aborted) setState({ route, key, s: { status: 'ok', profile } });
@@ -108,7 +119,17 @@ function useDenseGround(route: Route, passes: readonly PassStop[], start: boolea
   return { status: start ? 'loading' : 'idle' };
 }
 
-export function Profile({ forecast, route, plan, now }: { forecast: ForecastState; route: Route; plan: TripPlan; now: number }) {
+export function Profile({
+  forecast,
+  route,
+  plan,
+  now,
+}: {
+  forecast: ForecastState;
+  route: Route;
+  plan: TripPlan;
+  now: number;
+}) {
   const passes = plan.stops.filter((s): s is PassStop => s.kind === 'pass' && !!s.place);
   const settled = forecast.status === 'ok' || forecast.status === 'error';
   const sectionRef = useRef<HTMLElement>(null);
@@ -118,7 +139,9 @@ export function Profile({ forecast, route, plan, now }: { forecast: ForecastStat
 
   let body;
   if (forecast.status === 'ok') {
-    body = <ProfileChart forecast={forecast.forecast} dense={profile} route={route} plan={plan} passes={passes} now={now} />;
+    body = (
+      <ProfileChart forecast={forecast.forecast} dense={profile} route={route} plan={plan} passes={passes} now={now} />
+    );
   } else if (forecast.status === 'error' && profile) {
     body = <ProfileChart forecast={null} dense={profile} route={route} plan={plan} passes={passes} now={now} />;
   } else if (forecast.status === 'error' && (dense.status === 'loading' || dense.status === 'idle')) {
@@ -162,16 +185,16 @@ function ProfileChart({
   now: number;
 }) {
   const [ref, width, font] = useChartBox<HTMLDivElement>(328);
-  const pts = forecast ? profilePoints(forecast.points, route, plan.departure, plan.speedFactor) : [];
+  const window = forecast ? forecastWindow(forecast) : null;
+  const pts = forecast ? profilePoints(forecast.points, route, plan.departure, plan.speedFactor, window) : [];
   const ground: GroundSample[] = dense
     ? groundLine(dense)
     : pts.map((p) => ({ distM: p.distM, elevation: p.elevation }));
   if (ground.length < 2) {
     return <p class="meta">Зам богино тул өндрийн зураглал хийх цэг хүрэлцэхгүй.</p>;
   }
-  const temps = forecast
-    ? tempAlong(forecast.points, route, plan.departure, plan.speedFactor, forecastWindow(forecast))
-    : [];
+  const temps = forecast ? tempAlong(forecast.points, route, plan.departure, plan.speedFactor, window) : [];
+  const known = temps.filter((t): t is TempSample & { temp: number } => t.temp !== null);
 
   const passes: PassInfo[] = passStops.map((s, i) => {
     const own = dense?.passes.find((p) => p.id === s.place.id);
@@ -222,16 +245,19 @@ function ProfileChart({
   eMin = Math.floor(eMin / eStep) * eStep;
   eMax = Math.ceil(eMax / eStep) * eStep;
   if (eMax === eMin) eMax = eMin + eStep;
-  const bandH = passes.length ? lineH + 6 : 0;
+  // Without passes, half a line so the top tick's label clears the title above.
+  const bandH = passes.length ? lineH + 6 : Math.ceil(lineH / 2);
   const eTop = bandH;
   const ye = (e: number) => eTop + plotH - ((e - eMin) / (eMax - eMin)) * plotH;
-  const withAxis = temps.length === 0;
+  const withAxis = known.length === 0;
   const eH = eTop + plotH + (withAxis ? axisH : 2);
   const area =
     `M${x(ground[0].distM)},${eTop + plotH} ` +
     ground.map((p) => `L${x(p.distM).toFixed(1)},${ye(p.elevation).toFixed(1)}`).join(' ') +
     ` L${x(ground[ground.length - 1].distM)},${eTop + plotH} Z`;
-  const ridge = ground.map((p, i) => `${i ? 'L' : 'M'}${x(p.distM).toFixed(1)},${ye(p.elevation).toFixed(1)}`).join(' ');
+  const ridge = ground
+    .map((p, i) => `${i ? 'L' : 'M'}${x(p.distM).toFixed(1)},${ye(p.elevation).toFixed(1)}`)
+    .join(' ');
 
   // Each label just above the highest marker of its group.
   const labels = passLabels(
@@ -246,7 +272,6 @@ function ProfileChart({
 
   /* Temperature panel. */
   const coldC = HAZARD_THRESHOLDS.cold.tempC;
-  const known = temps.filter((t): t is TempSample & { temp: number } => t.temp !== null);
   let tMin = known.length ? Math.min(...known.map((t) => t.temp)) : -10;
   let tMax = known.length ? Math.max(...known.map((t) => t.temp)) : 0;
   const showCold = known.length > 0 && tMin <= coldC + 8;
@@ -262,33 +287,31 @@ function ProfileChart({
   const tTicks = ticks(tMin, tMax, tStep).filter((t) => !showCold || Math.abs(yt(t) - yt(coldC)) >= lineH);
 
   // The line, broken where the forecast does not reach; below the threshold drawn again in the cold colour.
-  const path = (pred: (t: number) => boolean) => {
-    let d = '';
-    let open = false;
-    for (const s of temps) {
-      if (s.temp === null || !pred(s.temp)) {
-        open = false;
-        continue;
-      }
-      d += `${open ? 'L' : 'M'}${x(s.distM).toFixed(1)},${yt(s.temp).toFixed(1)}`;
-      open = true;
+  const xy = (d: number, t: number) => `${x(d).toFixed(1)},${yt(t).toFixed(1)}`;
+  let tempPath = '';
+  let open = false;
+  for (const s of temps) {
+    if (s.temp === null) {
+      open = false;
+      continue;
     }
-    return d;
-  };
-  const tempPath = path(() => true);
-  const coldPath = showCold ? path((t) => t <= coldC) : '';
+    tempPath += `${open ? 'L' : 'M'}${xy(s.distM, s.temp)}`;
+    open = true;
+  }
+  const coldPath = showCold
+    ? belowLine(temps, coldC)
+        .map((run) => run.map((p, i) => `${i ? 'L' : 'M'}${xy(p.distM, p.temp)}`).join(''))
+        .join('')
+    : '';
+  const dots = pts.filter((p): p is typeof p & { temp: number } => p.temp !== null);
 
   const highest = ground.reduce((a, b) => (b.elevation > a.elevation ? b : a));
-  // The plan's own coldest moment (planTrip also checks the stops), so this sentence and the summary agree.
-  const planned = forecast ? (plan as Partial<PlannedTrip>).coldest : undefined;
-  const coldest = planned
-    ? { temp: planned.value, distM: planned.distM, eta: planned.time }
-    : known.length
-      ? known.reduce((a, b) => (b.temp < a.temp ? b : a))
-      : null;
-  const warmest = known.length ? known.reduce((a, b) => (b.temp > a.temp ? b : a)) : null;
+  const extremes = forecast ? tempExtremes(pts, tripStops(plan)) : null;
   const spacing = dense ? denseSpacingKm(dense.spacingM) : forecast ? sampleSpacingKm(forecast.points) : null;
   const when = (t: number) => etaText(t, plan.departure, now);
+  // «Баруунбүрэн орчимд −27° (314 км, 16:00)»; the start needs no distance.
+  const extremeText = (e: TempExtreme) =>
+    `${e.place ? `${e.place} орчимд ` : ''}${formatTemp(e.temp)} (${e.distM >= 500 ? `${formatKm(e.distM)}, ` : ''}${when(e.eta)})`;
 
   return (
     <>
@@ -325,10 +348,10 @@ function ProfileChart({
           ))}
           {withAxis && xAxis(eTop + plotH)}
         </svg>
-        {temps.length > 0 && (
+        {known.length > 0 && (
           <>
             <p class="chart__title" aria-hidden="true">
-              Замд таарах агаарын температур
+              Замын дагуух агаарын температур
             </p>
             <svg width={w} height={tH} viewBox={`0 0 ${w} ${tH}`} aria-hidden="true" focusable="false">
               {tTicks.map((t) => (
@@ -342,13 +365,27 @@ function ProfileChart({
               {showCold && (
                 <g>
                   <line x1={left} x2={left + iw} y1={yt(coldC)} y2={yt(coldC)} class="profile__cold" />
-                  <text x={left - 6} y={yt(coldC) + font * 0.35} text-anchor="end" class="chart__axis chart__axis--cold">
+                  <text
+                    x={left - 6}
+                    y={yt(coldC) + font * 0.35}
+                    text-anchor="end"
+                    class="chart__axis chart__axis--cold"
+                  >
                     {formatTemp(coldC)}
                   </text>
                 </g>
               )}
               <path d={tempPath} class="profile__temp" />
               {coldPath && <path d={coldPath} class="profile__temp profile__temp--cold" />}
+              {dots.map((p) => (
+                <circle
+                  key={`d${p.distM}`}
+                  cx={x(p.distM)}
+                  cy={yt(p.temp)}
+                  r={showCold && p.temp <= coldC ? 3 : 2.5}
+                  class={showCold && p.temp <= coldC ? 'profile__dot profile__dot--cold' : 'profile__dot'}
+                />
+              ))}
               {/* Over the line, with a paper halo, so the label reads wherever the temperature runs. */}
               {showCold && (
                 <text x={left + iw - 2} y={yt(coldC) - 5} text-anchor="end" class="chart__label chart__label--cold">
@@ -364,19 +401,17 @@ function ProfileChart({
         <p>
           Замын хамгийн өндөр цэг {formatKm(highest.distM)} орчимд, далайн түвшнээс{' '}
           {formatElevation(Math.round(highest.elevation / 10) * 10)} өндөрт.
-          {coldest && warmest && (
-            <>
-              {' '}
-              Замд хамгийн хүйтэн нь {formatTemp(coldest.temp)} ({formatKm(coldest.distM)}, {when(coldest.eta)}), хамгийн
-              дулаан нь {formatTemp(warmest.temp)} ({formatKm(warmest.distM)}, {when(warmest.eta)}).
-            </>
-          )}
-          {!forecast && ' Урьдчилсан мэдээгүй тул замд таарах температурыг харуулах боломжгүй.'}
+          {extremes &&
+            ` Урьдчилсан мэдээ авсан газруудаас хамгийн хүйтэн нь ${extremeText(extremes.coldest)}${
+              extremes.warmest ? `, хамгийн дулаан нь ${extremeText(extremes.warmest)}` : ''
+            }.`}
+          {!forecast && ' Урьдчилсан мэдээгүй тул замын дагуух температурыг харуулах боломжгүй.'}
+          {forecast && !extremes && ' Энэ аяллыг урьдчилсан мэдээ хамрахгүй тул замын дагуух температурыг харуулах боломжгүй.'}
         </p>
         {passes.length > 0 && (
           <>
             <p class="profile__passes-h" id="prof-passes">
-              Замд таарах даваанууд
+              Замын дагуух даваанууд
             </p>
             <ol class="profile__passes" aria-labelledby="prof-passes">
               {passes.map((p) => (
@@ -394,35 +429,41 @@ function ProfileChart({
             </ol>
           </>
         )}
-        {spacing !== null && (
+        {(spacing !== null || dots.length > 1) && (
           <p class="meta">
-            Өндрийг ойролцоогоор {spacing} км тутамд авсан тул зарим {dense ? 'жижиг даваа' : 'даваа, хөндий'} харагдахгүй
-            байж болно.
+            {spacing !== null &&
+              `Өндрийг ойролцоогоор ${spacing} км тутамд авсан тул зарим ${dense ? 'жижиг даваа' : 'даваа, хөндий'} харагдахгүй байж болно.`}
+            {spacing !== null && dots.length > 1 && ' '}
+            {dots.length > 1 &&
+              'Температурын шугам дээрх цэгүүд нь урьдчилсан мэдээ авсан газрууд, тэдгээрийн хоорондох утга ойролцоо.'}
           </p>
         )}
         {pts.length > 0 && (
           <details class="profile__table">
             <summary>Хүснэгтээр харах</summary>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Зай</th>
-                  <th scope="col">Өндөр</th>
-                  <th scope="col">Цаг</th>
-                  <th scope="col">Температур</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pts.map((p, i) => (
-                  <tr key={i}>
-                    <td class="num">{formatKm(p.distM)}</td>
-                    <td class="num">{formatElevation(p.elevation)}</td>
-                    <td class="num">{when(p.eta)}</td>
-                    <td class="num">{p.temp === null ? '—' : formatTemp(p.temp)}</td>
+            {/* Scrolls inside its own box on a narrow screen or with large text, never the page. */}
+            <div class="profile__scroll" role="region" aria-label="Өндөр ба температурын хүснэгт" tabIndex={0}>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Зай</th>
+                    <th scope="col">Өндөр</th>
+                    <th scope="col">Цаг</th>
+                    <th scope="col">Температур</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {pts.map((p, i) => (
+                    <tr key={i}>
+                      <td class="num">{formatKm(p.distM)}</td>
+                      <td class="num">{formatElevation(p.elevation)}</td>
+                      <td class="num profile__when">{etaText(p.eta, plan.departure, now, true)}</td>
+                      <td class="num">{p.temp === null ? '—' : formatTemp(p.temp)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </details>
         )}
       </div>

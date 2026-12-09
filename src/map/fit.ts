@@ -5,12 +5,12 @@
  * the panel can import it without pulling in the engine chunk.
  */
 
-import { mercY } from './projection';
+import { mercY, type View } from './projection';
 
 /** Tiles are used from this zoom; below it the detail map draws the same outline as the overview. */
 export const TILES_MINZOOM = 6;
-/** The small rings of towns, villages and passes on the way are drawn from this zoom. */
-export const STOP_RINGS_MINZOOM = 6;
+/** The small rings of towns, villages and passes on the way are drawn from this zoom, where they are named. */
+export const STOP_RINGS_MINZOOM = 7;
 /** Fuel stations on the route are drawn from this zoom. */
 export const FUEL_MINZOOM = 8;
 
@@ -21,8 +21,17 @@ export interface Insets {
   left: number;
 }
 
-/** An end ring's outer radius on the detail map, px (style.ts MARKS.end: radius 6, stroke 3). */
-const END_RING_PX = 7.5;
+/** An end ring's outer radius, px (marks.ts: radius 6 and a 3 px stroke outside it). */
+const END_RING_PX = 9;
+/**
+ * The zoom buttons' column at the top right where there is a mouse: 36 px
+ * buttons with their border and an 8 px margin (map.css). Both maps keep it
+ * free from the first paint, so the buttons arriving with the detail map
+ * cover nothing.
+ */
+export const ZOOM_CONTROLS_PX = 46;
+/** …and its height: two buttons, their borders and the margin above. */
+export const ZOOM_CONTROLS_H = 83;
 /** An end label above or below its ring reaches this far from the ring's centre, px (1 em gap, a 15 px line). */
 const END_LABEL_REACH_PX = 34;
 /** Share of the map's width kept at each side: a long route spans about three quarters of it. */
@@ -72,4 +81,21 @@ export function fittedZoom(bbox: readonly [number, number, number, number], w: n
   const availW = Math.max(1, w - insets.left - insets.right);
   const availH = Math.max(1, h - insets.top - insets.bottom);
   return Math.min(maxZoom, Math.log2(Math.min(availW / spanX, availH / spanY)));
+}
+
+/** Pixels per degree of longitude at a MapLibre zoom. */
+export const zoomScale = (zoom: number): number => (WORLD_PX * 2 ** zoom) / 360;
+/** The MapLibre zoom of a view. */
+export const viewZoom = (v: View): number => Math.log2((v.k * 360) / WORLD_PX);
+
+const invMercY = (y: number): number => (Math.atan(Math.exp((y * Math.PI) / 180)) * 360) / Math.PI - 90;
+
+/** MapLibre's camera for a view on a w × h map: the point at the map's centre, and the zoom. */
+export function viewCamera(v: View, w: number, h: number): { center: [number, number]; zoom: number } {
+  return { center: [v.cx + (w / 2 - v.sx) / v.k, invMercY(v.cy - (h / 2 - v.sy) / v.k)], zoom: viewZoom(v) };
+}
+
+/** The view of a MapLibre camera on a w × h map (north up). */
+export function cameraView(center: { lng: number; lat: number }, zoom: number, w: number, h: number): View {
+  return { k: zoomScale(zoom), cx: center.lng, cy: mercY(center.lat), sx: w / 2, sy: h / 2 };
 }

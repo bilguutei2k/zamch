@@ -18,7 +18,7 @@
   min-height: 100svh;
 }
 
-/* The same header on every screen: wordmark at the left gutter, «Тухай» and
+/* The same header on every screen: wordmark at the left gutter, «Замчийн тухай» and
    the theme control at the right gutter, across the whole window. */
 .header {
   display: flex;
@@ -606,6 +606,19 @@
 .combo__opt.is-active {
   background: var(--paper);
   box-shadow: inset 3px 0 0 var(--ink);
+}
+
+/* Contrast themes drop the background and the inset bar (a11y-perf-3). */
+@media (forced-colors: active) {
+  .combo__opt.is-active {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  .combo__opt.is-active .combo__sub {
+    color: HighlightText;
+  }
 }
 
 .combo__opt--geo {

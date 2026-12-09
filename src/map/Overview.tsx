@@ -6,20 +6,27 @@
  * map is not available (offline, no WebGL, lost context, failed load) or not
  * loaded yet. Colours come from the --m-* custom properties (palette.ts).
  *
+ * The view, the marks and their labels come from layout.ts, which the detail
+ * map follows too: the same fit, the same rings, the same label positions,
+ * sizes, weights and halos, so the swap to the detail map changes only the
+ * picture under the route.
+ *
  * Work is split by what it depends on, so that a new departure time (new
  * stop times, new conditions) only redraws the route's colours and the label
- * text: the view and the outline follow the size and the route; the label
- * layout follows only the labels' geometry (times are measured as «00:00»).
+ * text: the outline follows the view; the label layout follows only the
+ * labels' geometry (times are measured as «00:00»).
  */
 
 import { useMemo } from 'preact/hooks';
 import { LINKED_QUERY, useRouteFocus } from '../app/focus';
-import type { OutlineFile, Place, Route, TimelineStop } from '../contracts';
-import { centreSize, darkRanges, hiddenPlaces, isMainStop, routePieces, stopLabel, tripDeparture, type Tone } from './data';
+import type { OutlineFile, Place, Route } from '../contracts';
+import { darkRanges, routePieces, snapLinks, type Tone } from './data';
+import { FUEL_MINZOOM } from './fit';
 import { pointAtDist, sliceByDist } from './geometry';
-import { placeLabels, type Box, type LabelItem, type Placement } from './labels';
-import { countryBBox } from './outline';
-import { atLeast, fitView, pathData, project, type View } from './projection';
+import type { Box } from './labels';
+import { layoutMap, type LayoutMark } from './layout';
+import { atZoom, CASING_WIDTH, DARK_WIDTH, FOCUS_WIDTH, MARK_SPECS, ROUTE_WIDTH } from './marks';
+import { pathData, project, type View } from './projection';
 import type { MapEnd, MapTrip } from './trip';
 
 interface Props {
@@ -29,59 +36,18 @@ interface Props {
   to: MapEnd | null;
   /** Drawn when given. */
   trip: MapTrip | null;
+  /** The view (layout.ts tripView or homeView), the same the detail map fits. */
+  view: View;
+  zoom: number;
   width: number;
   height: number;
-  /** Overlays on the map (legend, note), in px: labels keep clear of them. */
+  /** Overlays on the map (the note, the dock), in px: labels keep clear of them. */
   obstacles: readonly Box[];
-  /** Room the overlays take at the top and bottom, kept clear when fitting a route. */
-  insetTop: number;
-  insetBottom: number;
+  /** The zoom buttons' column at the top right, px: kept free for the detail map's buttons. */
+  controls: number;
   fontsReady: boolean;
 }
 
-type Weight = 400 | 500 | 600;
-export type MarkKind = 'end' | 'stop' | 'place';
-
-interface Mark {
-  item: LabelItem;
-  kind: MarkKind;
-  text: string;
-  size: number;
-  weight: Weight;
-}
-
-const FONT_STACK = "'IBM Plex Sans Variable', 'IBM Plex Sans', system-ui, sans-serif";
-let measureCtx: CanvasRenderingContext2D | null | undefined;
-
-/** Text width in px with the page font (an estimate where there is no canvas). */
-export function textWidth(text: string, size: number, weight: Weight): number {
-  if (measureCtx === undefined) {
-    try {
-      measureCtx = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
-    } catch {
-      measureCtx = null;
-    }
-  }
-  if (!measureCtx) return text.length * size * (weight >= 600 ? 0.6 : 0.56);
-  measureCtx.font = `${weight} ${size}px ${FONT_STACK}`;
-  return measureCtx.measureText(text).width;
-}
-
-/**
- * Label priority: the trip's ends, the capital, the aimag centres the trip
- * passes (by size), its passes (in order), then the other aimag centres by size.
- */
-export function labelPriority(kind: MarkKind, place: { kind: string; name: string } | null | undefined, order: number): number {
-  if (kind === 'end') return 1000 - order;
-  if (place?.kind === 'capital') return 900;
-  const size = centreSize(place);
-  if (kind === 'stop') return size >= 0 ? 700 + size : 600 - Math.min(order, 99);
-  return 100 + size;
-}
-
-/** Labels keep this far from the map's left and right, and top and bottom edges, px. */
-const EDGE_X = 8;
-const EDGE_Y = 4;
 /** Half the length of the bar across each end of a pointed-at stretch, px. */
 const TICK_HALF = 13;
 /** A pointed-at stretch shorter than this on screen is marked as a point, px. */
@@ -109,74 +75,25 @@ function tickPath(route: Route, view: View, at: readonly number[]): string {
   return d;
 }
 
-/** Outer radii of the marks (circle plus outline), px. */
-const R_END = 7;
-const R_STOP = 4.5;
-const R_DOT = 3;
-
 const TONE_CLASS: Record<Tone, string> = { none: '', cold: ' ov__route--cold', caution: ' ov__route--caution', severe: ' ov__route--severe' };
 
-/** The route as a pixel polyline [x0, y0, x1, y1, …], points closer than 3 px dropped, for labels to keep off. */
-function routePixels(route: Route, view: View): number[] {
-  const c = route.coords;
-  const n = c.length / 2;
-  const out: number[] = [];
-  let lx = Infinity;
-  let ly = Infinity;
-  for (let i = 0; i < n; i++) {
-    const [x, y] = project(view, c[2 * i], c[2 * i + 1]);
-    if (i < n - 1 && (x - lx) ** 2 + (y - ly) ** 2 < 9) continue;
-    out.push(x, y);
-    lx = x;
-    ly = y;
-  }
-  return out;
-}
+const LABEL_CLASS: Record<LayoutMark['kind'], string> = {
+  end: 'ov__label ov__label--end',
+  main: 'ov__label ov__label--main',
+  stop: 'ov__label ov__label--stop',
+  place: 'ov__label ov__label--place',
+};
 
-/** A time label measured as if every digit were 0, so its box does not change with the departure. */
-const steadyText = (s: string) => s.replace(/\d/g, '0');
-
-interface End {
-  lat: number;
-  lon: number;
-  label: string;
-}
-
-/** The trip's ends: from the route when there is one, else as chosen. */
-function tripEnds(trip: MapTrip | null, from: MapEnd | null, to: MapEnd | null): End[] {
-  if (!trip) return [from, to].filter((e): e is MapEnd => !!e);
-  const c = trip.route.coords;
-  const n = c.length / 2;
-  if (n === 0) return [];
-  const start = trip.stops.find((s) => s.kind === 'start');
-  const end = trip.stops.find((s) => s.kind === 'end');
-  return [
-    { lon: c[0], lat: c[1], label: start ? stopLabel(start, start.eta) : (from?.label ?? '') },
-    { lon: c[2 * n - 2], lat: c[2 * n - 1], label: end ? stopLabel(end, start?.eta) : (to?.label ?? '') },
-  ];
+/** A ring as the detail map draws it: a paper disc with the ink stroke outside its radius. */
+function Ring({ m }: { m: LayoutMark }) {
+  const stroke = MARK_SPECS[m.kind === 'place' ? 'stop' : m.kind].stroke;
+  return <circle class={`ov__ring ov__ring--${m.kind}`} cx={m.x} cy={m.y} r={m.r - stroke / 2} style={{ strokeWidth: stroke }} />;
 }
 
 export function Overview(props: Props) {
-  const { outline, places, from, to, trip, width, height, obstacles, insetTop, insetBottom, fontsReady } = props;
+  const { outline, places, from, to, trip, view, zoom, width, height, obstacles, controls, fontsReady } = props;
   const route = trip?.route ?? null;
   const spans = trip?.spans;
-  const stops = trip?.stops;
-
-  // The view follows the size and the route, never the plan. A long route spans
-  // about four fifths of the width: the end labels grow inward (towardOrder).
-  const view: View = useMemo(() => {
-    if (route) {
-      const side = Math.max(28, Math.round(width * 0.1));
-      return fitView(atLeast(route.bbox, 1.6), width, height, {
-        top: insetTop + 24,
-        bottom: insetBottom + 20,
-        left: side,
-        right: side,
-      });
-    }
-    const pad = Math.max(12, Math.round(Math.min(width, height) * 0.04));
-    return fitView(countryBBox(outline), width, height, { top: pad, right: pad, bottom: pad, left: pad });
-  }, [route, outline, width, height, insetTop, insetBottom]);
 
   const base = useMemo(() => {
     const roads = (cls: 1 | 2) =>
@@ -193,8 +110,6 @@ export function Overview(props: Props) {
       primary: roads(2),
     };
   }, [outline, view]);
-
-  const routePx = useMemo(() => (route ? routePixels(route, view) : null), [route, view]);
 
   // Desktop: the point or stretch the results column points at, drawn as on the detail map:
   // a wash in the focus colour with a bar across each end, or a ring.
@@ -231,85 +146,38 @@ export function Overview(props: Props) {
     };
   }, [route, spans, view]);
 
-  // What to mark and name. Cheap: a projection and a text measure per mark.
-  const marks = useMemo(() => {
-    const out: Mark[] = [];
-    const inView = (x: number, y: number) => x >= 0 && y >= 0 && x <= width && y <= height;
-    const sz = (n: number) => (width < 340 ? n - 1 : width < 480 ? n : width < 900 ? n + 1 : n + 2);
-    const add = (kind: MarkKind, id: string, x: number, y: number, r: number, text: string, size: number, weight: Weight, priority: number, must = kind === 'end') => {
-      const w = text ? Math.ceil(textWidth(steadyText(text), size, weight)) + 2 : 0;
-      const h = text ? Math.ceil(size * 1.25) : 0;
-      out.push({ item: { id, x, y, r, w, h, priority, must, trip: kind !== 'place' }, kind, text, size, weight });
-    };
+  // A chosen place the road does not reach: a dashed connector to the route's end and a small ring.
+  const snap = useMemo(() => {
+    if (!route) return [];
+    return snapLinks(route, from, to).features.map((f) =>
+      f.geometry.type === 'LineString'
+        ? { d: pathData(view, [f.geometry.coordinates], false) }
+        : { at: project(view, f.geometry.coordinates[0], f.geometry.coordinates[1]) },
+    );
+  }, [route, from, to, view]);
 
-    const ends = tripEnds(trip, from, to);
-    const at = ends.map((e) => project(view, e.lon, e.lat));
-    if (ends.length === 2 && Math.hypot(at[0][0] - at[1][0], at[0][1] - at[1][1]) < 2 * R_END) {
-      // Both ends on one spot (the same place twice, or two places this close at this scale): one mark, one name.
-      const [a, b] = ends;
-      const label = a.label === b.label ? a.label : `${a.label} → ${b.label}`;
-      add('end', 'end0', at[0][0], at[0][1], R_END, label, sz(13), 600, labelPriority('end', null, 0));
-    } else {
-      ends.forEach((e, i) => add('end', `end${i}`, at[i][0], at[i][1], R_END, e.label, sz(13), 600, labelPriority('end', null, i)));
-      // With a route, each end's label grows towards the middle of the route, never past its end.
-      if (route && at.length === 2) {
-        const [x0, y0, x1, y1] = [Math.min(at[0][0], at[1][0]), Math.min(at[0][1], at[1][1]), Math.max(at[0][0], at[1][0]), Math.max(at[0][1], at[1][1])];
-        const [cx, cy] = project(view, (route.bbox[0] + route.bbox[2]) / 2, (route.bbox[1] + route.bbox[3]) / 2);
-        out.forEach((m, i) => {
-          const [x, y] = at[i];
-          const tx: -1 | 1 = x1 - x0 > 1 ? (x <= (x0 + x1) / 2 ? 1 : -1) : x <= cx ? 1 : -1;
-          const ty: -1 | 1 = y1 - y0 > 1 ? (y <= (y0 + y1) / 2 ? 1 : -1) : y <= cy ? 1 : -1;
-          m.item.toward = { x: tx, y: ty };
-        });
-      }
-    }
-
-    if (route && stops) {
-      stops.forEach((s: TimelineStop, i) => {
-        if (!isMainStop(s)) return;
-        const [lon, lat] = pointAtDist(route, s.distM);
-        const [x, y] = project(view, lon, lat);
-        if (!inView(x, y)) return;
-        add('stop', `stop${i}`, x, y, R_STOP, stopLabel(s, tripDeparture(stops)), sz(11), 500, labelPriority('stop', s.place, i), s.place?.kind === 'capital');
-      });
-    }
-
-    const hide = hiddenPlaces(ends, stops ?? []);
-    for (const p of places ?? []) {
-      if ((p.kind !== 'aimag' && p.kind !== 'capital') || hide(p)) continue;
-      const [x, y] = project(view, p.lon, p.lat);
-      if (!inView(x, y)) continue;
-      const capital = p.kind === 'capital';
-      add('place', p.id, x, y, R_DOT, p.name, sz(capital ? 12 : 11), capital ? 600 : 500, labelPriority('place', p, 0), capital);
-    }
-    return out;
-    // fontsReady: measure again once the page font has loaded.
-  }, [trip, route, stops, from, to, places, view, width, height, fontsReady]);
-
-  // The layout depends only on the labels' geometry: a new departure (new times) keeps it.
-  const layoutKey = useMemo(() => {
-    const r1 = (v: number) => Math.round(v * 10) / 10;
-    const parts = marks.map(({ item: m }) => `${m.id}:${r1(m.x)},${r1(m.y)},${m.r},${m.w},${m.h},${m.priority}`);
-    parts.push(obstacles.map((o) => `${r1(o.x0)},${r1(o.y0)},${r1(o.x1)},${r1(o.y1)}`).join(';'));
-    parts.push(`${width}x${height}`);
-    return parts.join('|');
-  }, [marks, obstacles, width, height]);
-
-  const placement: Placement = useMemo(
+  // Fuel stations from the zoom the detail map draws them at.
+  const fuel = useMemo(
     () =>
-      placeLabels(
-        marks.map((m) => m.item),
-        // No label nearer the map's edge than this: one that touches it reads as cut.
-        { x0: EDGE_X, y0: EDGE_Y, x1: width - EDGE_X, y1: height - EDGE_Y },
-        obstacles,
-        routePx ? [routePx] : [],
-      ),
-    // routePx follows the route and the view, both already in the marks' positions.
-    [layoutKey, routePx],
+      trip && zoom >= FUEL_MINZOOM
+        ? trip.fuel
+            .map((f) => project(view, f.item.lon, f.item.lat))
+            .filter(([x, y]) => x >= -8 && y >= -8 && x <= width + 8 && y <= height + 8)
+        : [],
+    [trip, zoom, view, width, height],
   );
 
-  const byId = new Map(marks.map((m) => [m.item.id, m]));
-  const shown = marks.filter((m) => !placement.hidden.has(m.item.id));
+  // The marks and their labels. Times are measured as «00:00», so a new departure (new times)
+  // gives the same boxes and the same placement.
+  const layout = useMemo(
+    () => layoutMap({ view, width, height, outline, places, trip, from, to, obstacles, controls }),
+    // fontsReady: measure again once the page font has loaded.
+    [view, width, height, outline, places, trip, from, to, obstacles, controls, fontsReady],
+  );
+
+  const shown = layout.marks.filter((m) => !m.hidden);
+  const casingW = atZoom(CASING_WIDTH, zoom);
+  const routeW = atZoom(ROUTE_WIDTH, zoom);
 
   return (
     <svg class="ov" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true" focusable="false">
@@ -324,22 +192,41 @@ export function Overview(props: Props) {
       {lines && (
         <g class="ov__trip">
           {lines.dark.map((d, i) => (
-            <path key={`d${i}`} class="ov__dark" d={d} />
+            <path key={`d${i}`} class="ov__dark" d={d} style={{ strokeWidth: atZoom(DARK_WIDTH, zoom) }} />
           ))}
-          {focusMark && 'band' in focusMark && <path class="ov__focus-band" d={focusMark.band} />}
-          <path class="ov__casing" d={lines.casing} />
+          {focusMark && 'band' in focusMark && (
+            <path class="ov__focus-band" d={focusMark.band} style={{ strokeWidth: atZoom(FOCUS_WIDTH, zoom) }} />
+          )}
+          <path class="ov__casing" d={lines.casing} style={{ strokeWidth: casingW }} />
+          {snap.map((s, i) => (s.d ? <path key={`sc${i}`} class="ov__snap-casing" d={s.d} /> : null))}
+          {snap.map((s, i) => (s.d ? <path key={`s${i}`} class="ov__snap" d={s.d} /> : null))}
+          {fuel.map(([x, y], i) => (
+            <g key={`f${i}`} class="ov__fuel">
+              <rect class="ov__fuel-halo" x={x - 6} y={y - 6} width={12} height={12} />
+              <rect class="ov__fuel-box" x={x - 3.25} y={y - 3.25} width={6.5} height={6.5} />
+            </g>
+          ))}
           {lines.pieces.map((p, i) => (
-            <path key={`p${i}`} class={`ov__route ov__route--${p.surface}${TONE_CLASS[p.tone]}`} d={p.d} />
+            <path
+              key={`p${i}`}
+              class={`ov__route ov__route--${p.surface}${TONE_CLASS[p.tone]}`}
+              d={p.d}
+              style={{
+                strokeWidth: routeW,
+                strokeDasharray: p.surface === 'unpaved' ? `${2.2 * routeW} ${1.4 * routeW}` : p.surface === 'unknown' ? `0 ${1.8 * routeW}` : undefined,
+              }}
+            />
           ))}
           {focusMark && 'ticks' in focusMark && <path class="ov__focus-tick" d={focusMark.ticks} />}
+          {snap.map((s, i) => (s.at ? <circle key={`sp${i}`} class="ov__snap-place" cx={s.at[0]} cy={s.at[1]} r={3.75} /> : null))}
         </g>
       )}
 
-      {shown.map(({ item: m, kind }) =>
-        kind === 'place' ? (
-          <circle key={m.id} class="ov__dot" cx={m.x} cy={m.y} r={2.5} />
+      {shown.map((m) =>
+        m.kind === 'place' ? (
+          <circle key={m.id} class="ov__dot" cx={m.x} cy={m.y} r={m.placeKind === 'village' ? 2.4 : 3} />
         ) : (
-          <circle key={m.id} class={kind === 'end' ? 'ov__ring ov__ring--end' : 'ov__ring'} cx={m.x} cy={m.y} r={kind === 'end' ? 5.5 : 3.5} />
+          <Ring key={m.id} m={m} />
         ),
       )}
       {focusMark && 'x' in focusMark && (
@@ -348,19 +235,20 @@ export function Overview(props: Props) {
           <circle class="ov__focus-ring" cx={focusMark.x} cy={focusMark.y} r={11} />
         </g>
       )}
-      {placement.labels.map((l) => {
-        const m = byId.get(l.id);
-        if (!m) return null;
+      {shown.map((m) => {
+        const l = m.label;
+        if (!l) return null;
+        const text = m.texts[l.variant];
         return (
           <text
-            key={l.id}
-            class={m.kind === 'end' ? 'ov__label ov__label--end' : m.kind === 'place' ? 'ov__label ov__label--place' : 'ov__label'}
+            key={m.id}
+            class={`${LABEL_CLASS[m.kind]}${m.placeKind === 'town' || m.placeKind === 'village' ? ' ov__label--minor' : ''}`}
             x={l.tx}
-            y={l.box.y0 + m.size * 0.98}
+            y={l.box.y0 + m.size * 0.95}
             text-anchor={l.anchor}
             style={{ fontSize: `${m.size}px`, fontWeight: m.weight }}
           >
-            {m.text}
+            {text}
           </text>
         );
       })}

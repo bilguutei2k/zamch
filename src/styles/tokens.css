@@ -31,12 +31,15 @@
   --severe: #a61b1b;
   --severe-tint: #f6d9d5;
 
-  /* Departure grid, three steps >= 3:1 between neighbours (WCAG 1.4.11). The
-     grid maps the best level to --score-2, the most prominent step in both
-     themes (results.css, --hours-good/mid/bad); rows carry the frame. */
+  /* Departure grid (results.css, --hours-good/mid). --score-2 «тохиромжтой»: a
+     green, so it is never read as the darkness ink of the strip and map;
+     --score-1 «дунд зэрэг»: a grey. Each >= 3:1 against the paper and the two
+     >= 3:1 against each other (WCAG 1.4.11): light 9.6, 3.09, 3.10; dark 9.9,
+     3.07, 3.23 (checked by results/hours-contrast.test.ts). --score-0 is unused
+     («тохиромжгүй» takes the severe colours). */
   --score-0: #ffffff;
-  --score-1: #949087;
-  --score-2: #2c2f35;
+  --score-1: #8f8b82;
+  --score-2: #13482f;
 
   /* Elevation fill in the profile chart. */
   --terrain: #e4e1d9;
@@ -107,8 +110,8 @@
     --severe-tint: #4a1f1a;
 
     --score-0: #1a1d21;
-    --score-1: #6b717a;
-    --score-2: #e2e4e7;
+    --score-1: #5d636b;
+    --score-2: #84cca6;
 
     --terrain: #23272c;
   }
@@ -136,8 +139,8 @@
   --severe-tint: #4a1f1a;
 
   --score-0: #1a1d21;
-  --score-1: #6b717a;
-  --score-2: #e2e4e7;
+  --score-1: #5d636b;
+  --score-2: #84cca6;
 
   --terrain: #23272c;
 }

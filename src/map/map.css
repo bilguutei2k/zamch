@@ -36,19 +36,51 @@
 }
 
 .map__canvas {
-  /* MapLibre makes its container position: relative, so size it in flow. */
+  /* MapLibre makes its container position: relative, so size it in flow; over the overview. */
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
+  /* The detail map fades in over the overview, which shows the same view (MapView FADE_MS). */
+  transition: opacity 150ms ease-out;
 }
 
 /* Kept alive but not shown (and not focusable) while the overview stands in. */
 .map__canvas--hidden {
   visibility: hidden;
+  opacity: 0;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map__canvas {
+    transition: none;
+  }
 }
 
 .map__overview {
   position: absolute;
   inset: 0;
+}
+
+/*
+ * The home map (no trip yet): on a phone the box takes Mongolia's shape,
+ * so there is no empty paper above and below the country and the line that
+ * explains the app stays in the first screen.
+ */
+@media (max-width: 759px) {
+  .planner__map:has(> .map--home) {
+    height: auto;
+  }
+
+  .map--home {
+    height: auto;
+  }
+
+  .map--home .map__stage {
+    flex: none;
+    aspect-ratio: 2 / 1;
+  }
 }
 
 .map__fallback {
@@ -123,7 +155,6 @@
 
 .ov__casing {
   stroke: var(--m-paper);
-  stroke-width: 7;
   stroke-linecap: round;
 }
 
@@ -134,7 +165,6 @@
  */
 .ov__dark {
   stroke: var(--m-night-band);
-  stroke-width: 13;
   stroke-linecap: butt;
 }
 
@@ -147,7 +177,6 @@
 .ov__focus-band {
   stroke: var(--m-focus);
   stroke-opacity: 0.4;
-  stroke-width: 19;
   stroke-linecap: butt;
 }
 
@@ -170,20 +199,12 @@
 
 .ov__route {
   stroke: var(--m-ink);
-  stroke-width: 3;
 }
 
-.ov__route--paved {
-  stroke-linecap: round;
-}
-
-.ov__route--unpaved {
-  stroke-dasharray: 6 4;
-}
-
+/* Widths and dashes follow the zoom, as on the detail map (set inline by Overview.tsx). */
+.ov__route--paved,
 .ov__route--unknown {
   stroke-linecap: round;
-  stroke-dasharray: 0 5.4;
 }
 
 .ov__route--cold {
@@ -207,24 +228,68 @@
 .ov__ring {
   fill: var(--m-paper);
   stroke: var(--m-ink);
-  stroke-width: 1.75;
 }
 
-.ov__ring--end {
-  stroke-width: 2.75;
+/* A chosen place the road does not reach: a dashed connector to the route's end, a small ring. */
+.ov__snap-casing {
+  fill: none;
+  stroke: var(--m-paper);
+  stroke-width: 4;
+  stroke-linecap: round;
 }
 
+.ov__snap {
+  fill: none;
+  stroke: var(--m-ink2);
+  stroke-width: 1.5;
+  stroke-dasharray: 3.75 3;
+}
+
+.ov__snap-place {
+  fill: var(--m-paper);
+  stroke: var(--m-ink2);
+  stroke-width: 1.5;
+}
+
+/* A fuel station: an open square with a paper halo, under the route line. */
+.ov__fuel-halo {
+  fill: var(--m-paper);
+}
+
+.ov__fuel-box {
+  fill: var(--m-surface);
+  stroke: var(--m-ink2);
+  stroke-width: 1.5;
+}
+
+/* Labels as the detail map draws them: the same sizes and weights, a halo of the same width. */
 .ov__label {
   font-family: var(--font);
   fill: var(--m-label);
   paint-order: stroke;
   stroke: var(--m-label-halo);
-  stroke-width: 3px;
+  stroke-width: 2px;
   stroke-linejoin: round;
+}
+
+.ov__label--minor {
+  fill: var(--m-label-minor);
+}
+
+.ov__label--end,
+.ov__label--main,
+.ov__label--stop {
+  stroke: var(--m-paper);
+  stroke-width: 3px;
 }
 
 .ov__label--end {
   fill: var(--m-ink);
+  stroke-width: 4px;
+}
+
+.ov__label--stop {
+  fill: var(--m-label-minor);
 }
 
 /* ------------------------------------------------------------------ */
@@ -261,6 +326,12 @@
   min-height: calc(4em + 1px);
 }
 
+/* Before the route, the credits already sit on the row they keep once the
+   legend comes (its last row, flush right), so they do not drop a row. */
+.map__foot--trip > .map__attr {
+  align-self: flex-end;
+}
+
 /*
  * With a legend, the credits sit at the right end of its last row: the list
  * ends in a blank as wide as the credits (measured into --attr-w by
@@ -281,6 +352,12 @@
   position: absolute;
   right: var(--s1);
   bottom: 0;
+  /* Its held credits may lie over the button's row: only the links take a tap. */
+  pointer-events: none;
+}
+
+.map__foot--keyed .map__attr a {
+  pointer-events: auto;
 }
 
 .map-key li {
@@ -294,9 +371,7 @@
   flex: none;
 }
 
-/* A mark not drawn at this zoom: its entry keeps its place, so the strip keeps its height.
-   The same for the tile credits while the detail map is on its way. */
-.map-key .map-key__held,
+/* The tile credits while the detail map is on its way: their place is kept, so nothing moves when they show. */
 .map__attr .map__attr-held {
   visibility: hidden;
 }
@@ -344,8 +419,68 @@
   color: var(--ink-2);
 }
 
-/* «Дэлгэрэнгүй газрын зураг харах» and «Замыг бүтнээр нь харах»: plain text buttons on the map. */
-.map__more,
+/*
+ * «Дэлгэрэнгүй зураг харах»: a text button in the strip under the map, on
+ * the credits' row, never over the map. Once offered, its place is kept
+ * (hidden) while the detail map loads and after, so the strip and the map
+ * above it keep their height.
+ */
+.map__more {
+  /* Wraps inside the strip only when large text makes it wider than the map. */
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 24px;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--ink);
+  font: 500 var(--t-s) var(--font);
+  line-height: max(24px, 1.5em);
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.map__more--held {
+  visibility: hidden;
+}
+
+.map__more:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+
+@media (hover: hover) {
+  .map__more:hover {
+    text-decoration-thickness: 2px;
+  }
+}
+
+/* The credits share the button's row: the legend keeps no room for them at its end. */
+.map__foot--more .map-key::after {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  /* 44 px tall to the touch, one 24 px row in the layout: the target reaches
+     up over the legend's row (nothing there takes a tap), so the strip is as
+     tall with the button as with the credits row it holds, and nothing moves
+     when the route brings the button. */
+  .map__more {
+    position: relative;
+  }
+
+  .map__more::before {
+    content: '';
+    position: absolute;
+    inset: calc(24px - var(--hit)) 0 0;
+  }
+}
+
+/* «Замыг бүтнээр нь харах»: a plain text button on the detail map, once the view has left the route. */
 .map__refit {
   min-height: 36px;
   margin: 0;
@@ -369,27 +504,23 @@
 }
 
 @media (hover: hover) {
-  .map__more:hover,
   .map__refit:hover {
     background: var(--paper);
   }
 }
 
-.map__more:focus-visible,
 .map__refit:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
 @media (pointer: coarse) {
-  .map__more,
   .map__refit {
     min-height: var(--hit);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .map__more,
   .map__refit {
     transition: none;
   }

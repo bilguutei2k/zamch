@@ -11,6 +11,8 @@ from typing import Optional
 
 import numpy as np
 import shapely
+import shapely.affinity
+import shapely.ops
 from shapely.geometry import MultiPolygon, Point, Polygon
 from shapely.ops import polylabel
 
@@ -103,6 +105,12 @@ CITY_DISTRICT_RADIUS_M = 6000.0
 NAME_OVERRIDES: dict[str, tuple[str, Optional[str]]] = {
     # «Сургуулийн төв» (school centre) typed with п for л and в for ө; a hamlet in Баян-Өлгий.
     "n725122490": ("Сургуупиин Твв", None),
+    # A stray й in the genitive of Хужирт («Хужиртын»); a pass in Жаргалант, Архангай.
+    "n4884768315": ("Цагаан Хужиртыйн даваа", "Цагаан Хужиртын даваа"),
+    # The sanatorium's reception desk; the place is the sanatorium.
+    "n7679423886": ("Бигэр элсэн сувилал хүлээн авах", "Бигэр элсэн сувилал"),
+    # «Нижний» is Russian («lower»); a lake on the border in the far north-east of Дорнод.
+    "w61561596": ("Нижний Мукэй", None),
 }
 
 # Other names people search a settlement by that OSM does not carry as alt_name, keyed by
@@ -114,6 +122,48 @@ EXTRA_ALT: dict[tuple[str, str], tuple[str, ...]] = {
     # and the archaeological site «Хархорум» (w245259484: name:en Karakorum).
     ("Хархорин", "Өвөрхангай"): ("Хархорум", "Каракорум"),
 }
+# --- Camps (review round 4, qa-6) ---------------------------------------------------------
+# tourism=camp_site in Mongolia marks tourist ger camps, but also herders' seasonal camps («Бааяа
+# ахын өвөлжөө»), a relative's household («Лхагва Ах»), mines, wells, bridges and notes about the
+# road. The app calls every camp «Жуулчны бааз», which invites strangers to a family's winter camp.
+# So a camp is kept only when it is a camp_site and either its name says it takes visitors
+# (CAMP_WORDS) or it carries a business's contact tags (CAMP_CONTACT_TAGS), and nothing in its name
+# says it is a household or a seasonal camp (CAMP_HOUSEHOLD) or something other than a camp
+# (CAMP_OTHER). Mountain and wilderness huts are shelters, not tourist camps. A camp_site named
+# after a mineral spring («Ононгийн халуун рашаан») is the spring: a sight.
+CAMP_WORDS = re.compile(
+    r"бааз|\bбаз\b|жуулчин|жуулчны|\bжб\b|кэмп|кемп|камп|амралт|резорт|ресорт|сувилал|\bотог\b|каравансерай|лодж", re.IGNORECASE
+)
+CAMP_CONTACT_TAGS = ("phone", "website", "email", "operator", "opening_hours", "internet_access", "contact:")
+CAMP_HOUSEHOLD = re.compile(
+    r"өвөлжөө|хаваржаа|намаржаа|зуслан|\b(?:ахын|эгчийн|ах|эгч|эмээ|айл)\b|(?:^|\s)гэр$|ийнх$", re.IGNORECASE
+)
+CAMP_OTHER = re.compile(
+    r"уурхай|худаг|цооног|гүүр|\bпост\b|застав|кабел|судалгаа|\bххк\b|төхк|трейд|транс|салдаг|\bрүү\b|замд$|^зам$|аймаг|кэймп",
+    re.IGNORECASE,
+)
+# Names that only say what the place is, without a name of its own.
+CAMP_GENERIC = {"жуулчны бааз", "кемпинг", "кэмпинг", "майхантай буудаллах газар", "отоглох цэг", "амралтын газар", "бааз"}
+_SPRING = re.compile(r"\bрашаан$", re.IGNORECASE)
+
+
+def camp_verdict(tags: dict[str, str], name: str) -> Optional[str]:
+    """None to keep a camp, "sight" for a spring, else the reason it is left out."""
+    if tags.get("tourism") != "camp_site":
+        return "camp: a mountain or wilderness hut, not a tourist camp"
+    if _SPRING.search(name):
+        return "sight"
+    if name.strip().lower() in CAMP_GENERIC:
+        return "camp: no name of its own"
+    if CAMP_HOUSEHOLD.search(name):
+        return "camp: a household or a seasonal camp"
+    if CAMP_OTHER.search(name):
+        return "camp: a mine, well, bridge, post or road note"
+    if CAMP_WORDS.search(name) or any(k.startswith(CAMP_CONTACT_TAGS) for k in tags):
+        return None
+    return "camp: nothing says it takes visitors"
+
+
 # A mountain pass farther than this from every road in the graph is not on a road anyone can
 # route over (review finding qa-6); it is left out of places.json.
 PASS_MAX_ROAD_M = 2000.0
@@ -257,6 +307,8 @@ class Candidate:
     wikidata: Optional[str] = None
     # The polygon of an area feature, kept until anchor_destinations() has placed it.
     geom: Optional[shapely.Geometry] = None
+    # A lake's polygon, kept until reach_lakes() has put the lake on its shore.
+    shore: Optional[shapely.Geometry] = None
 
     @property
     def family(self) -> str:
@@ -460,8 +512,17 @@ def collect_candidates(
             drops["camp: lowercase note, not a name"] += 1
             continue
         name, extra_alt = place_name(f.tags, kind, f.id)
+        if name and kind == "camp":
+            verdict = camp_verdict(f.tags, name)
+            if verdict == "sight":
+                kind = "sight"
+            elif verdict:
+                drops[verdict] += 1
+                camps = name_report.setdefault("camps_dropped", [])
+                camps.append(f"{name} ({f.id}): {verdict.removeprefix('camp: ')}")
+                continue
         if not name:
-            reason = "name dropped by hand (garbled)" if f.id in NAME_OVERRIDES else "Latin letters mixed in, or a Russian name"
+            reason = "name dropped by hand (garbled or Russian)" if f.id in NAME_OVERRIDES else "Latin letters mixed in, or a Russian name"
             drops[f"{family}: {reason}"] += 1
             examples = name_report.setdefault("dropped_examples", [])
             if len(examples) < 40:
@@ -500,6 +561,8 @@ def collect_candidates(
             changed.append(f"{pick_name(f.tags)} -> {name}")
         c = _base(f, name, kind, pt, osm_place=f.tags.get("place"), extra_alt=extra_alt)
         c.area_km2 = km2
+        if kind == "lake":
+            c.shore = f.geom
         if kind in NEW_KINDS:
             c.wikidata = f.tags.get("wikidata")
             if not isinstance(f.geom, Point):
@@ -576,6 +639,93 @@ def snap_area_sights(cands: list[Candidate], node_lat: np.ndarray, node_lon: np.
             moved.append(f"{c.name} ({c.id}): {c.snap_m / 1000:.1f} -> {best[0] / 1000:.1f} km")
             c.snap_m, c.node, c.lat, c.lon = best
     report["sights_reached_at_their_edge"] = moved
+
+
+# --- Lakes (review round 4, qa-5) -----------------------------------------------------------
+# A lake is a destination people drive to on its shore, not at its middle: a route to the
+# centroid of Хөвсгөл нуур ended 70 km up the track along the west shore, and Увс нуур's middle is
+# 33 km from any road. reach_lakes() puts each lake on its shore:
+# - beside a settlement on the shore (within LAKE_SETTLEMENT_M of it): at the shore point nearest
+#   that settlement. With several, the higher-ranked, then the one nearer its aimag centre, where
+#   people come from (Хөвсгөл нуур: Хатгал at the south end, not Ханх at the north end);
+# - otherwise at the shore point nearest a road of the graph.
+# The app names such a lake «Нуур, Хатгал орчмоос» (src/places/search.ts).
+LAKE_SETTLEMENT_M = 3000.0
+# The app cannot route to a place farther than this from its nearest road node (src/routing,
+# too-far-from-road); such a place is left out of the index.
+MAX_SNAP_M = 25_000.0
+
+
+def _local(geom: shapely.Geometry, lat0: float) -> shapely.Geometry:
+    """Lon/lat geometry in metres on a local flat projection around lat0."""
+    return shapely.affinity.scale(geom, xfact=M_PER_DEG * math.cos(lat0 * RAD), yfact=M_PER_DEG, origin=(0, 0))
+
+
+def reach_lakes(cands: list[Candidate], node_lat: np.ndarray, node_lon: np.ndarray, report: dict) -> list[Candidate]:
+    """Puts each lake on its shore (see LAKE_SETTLEMENT_M) and re-snaps it. Returns the lakes moved,
+    so their aimag and soum can be assigned again."""
+    grid = GridIndex(node_lat, node_lon, cell_deg=0.05)
+    settlements = [c for c in cands if c.kind in ("capital", "aimag", "town", "village")]
+    centres = {c.aimag: c for c in cands if c.kind == "aimag" and c.aimag}
+    moved: list[Candidate] = []
+    lines: list[str] = []
+    for c in cands:
+        shore, c.shore = c.shore, None
+        if c.kind != "lake" or shore is None:
+            continue
+        lat0 = shore.centroid.y
+        k_lon = math.cos(lat0 * RAD)
+        polys = [g for g in getattr(shore, "geoms", [shore]) if isinstance(g, Polygon)]
+        if not polys:
+            continue
+        rings = shapely.MultiLineString([p.exterior for p in polys])
+        local = _local(rings, lat0)
+        minx, miny, maxx, maxy = shore.bounds
+        pad = LAKE_SETTLEMENT_M / M_PER_DEG
+        near: list[tuple[int, float, float, Candidate]] = []
+        for st in settlements:
+            if not (miny - pad <= st.lat <= maxy + pad and minx - pad / k_lon <= st.lon <= maxx + pad / k_lon):
+                continue
+            pt = _local(Point(st.lon, st.lat), lat0)
+            d = local.distance(pt)
+            if d <= LAKE_SETTLEMENT_M:
+                centre = centres.get(st.aimag or "")
+                to_centre = haversine_m(st.lat, st.lon, centre.lat, centre.lon) if centre else 0.0
+                near.append((-st.rank, to_centre, d, st))
+        if near:
+            st = min(near, key=lambda t: t[:3])[3]
+            p = shapely.ops.nearest_points(rings, Point(st.lon, st.lat))[0]
+            lat, lon = round(p.y, 5), round(p.x, 5)
+            i, d = grid.nearest(lat, lon)
+            how = f"shore at {st.name}"
+        else:
+            best = (math.inf, -1, c.lat, c.lon)
+            for poly in polys:
+                # Vertices about 500 m apart at most, so a long straight shore is sampled too.
+                ring = np.asarray(shapely.segmentize(poly.exterior, 0.005).coords)
+                step = max(1, len(ring) // 3000)
+                for lon, lat in ring[::step].tolist():
+                    lat, lon = round(lat, 5), round(lon, 5)
+                    j, dj = grid.nearest(lat, lon)
+                    if j >= 0 and dj < best[0]:
+                        best = (dj, j, lat, lon)
+            d, i, lat, lon = best
+            how = "shore nearest a road"
+        if i < 0:
+            continue
+        lines.append(f"{c.name} ({c.id}): {how}, {haversine_m(c.lat, c.lon, lat, lon) / 1000:.1f} km from its middle; road {c.snap_m / 1000:.1f} -> {d / 1000:.1f} km")
+        c.lat, c.lon, c.node, c.snap_m = lat, lon, i, d
+        moved.append(c)
+    report["lakes_on_their_shore"] = lines
+    return moved
+
+
+def drop_unreachable(cands: list[Candidate], report: dict) -> list[Candidate]:
+    """Leaves out places farther than MAX_SNAP_M from the road network: the app cannot route to them."""
+    far = [c for c in cands if c.snap_m > MAX_SNAP_M]
+    report["dropped_far_from_road"] = [f"{c.name} ({c.kind} {c.id}, {c.aimag}): {c.snap_m / 1000:.1f} km" for c in sorted(far, key=lambda c: -c.snap_m)]
+    gone = {id(c) for c in far}
+    return [c for c in cands if id(c) not in gone]
 
 
 def dedupe_wikidata(cands: list[Candidate], report: dict) -> list[Candidate]:

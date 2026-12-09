@@ -68,7 +68,7 @@ export interface RankDeparturesInput {
   endLabel?: string;
 }
 
-/** Leaving between 23:00 and 05:00 on the given clock. */
+/** Leaving from 23:00, or before 05:00 (23:00–04:59), on the given clock. */
 export function isNightStart(departure: number, utcOffsetS: number = UB_OFFSET_S): boolean {
   const h = localParts(departure, utcOffsetS).hour;
   return h >= DEPARTURE_SCORE.nightFromHour || h < DEPARTURE_SCORE.nightToHour;

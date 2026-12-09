@@ -5,6 +5,8 @@
  */
 
 import type { Profile } from '../../contracts';
+import { formatCoord } from '../../lib/format';
+import { parseRef } from './url';
 
 export interface RecentPlan {
   a: string;
@@ -38,7 +40,7 @@ export function loadRecent(storage: Storage | null = safeStorage()): RecentPlan[
     const raw = storage.getItem(RECENT_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isRecent).slice(0, RECENT_MAX) : [];
+    return Array.isArray(parsed) ? parsed.filter(isRecent).slice(0, RECENT_MAX).map(withPlaceNames) : [];
   } catch {
     return [];
   }
@@ -58,6 +60,25 @@ export function saveRecent(entry: RecentPlan, storage: Storage | null = safeStor
     }
   }
   return list;
+}
+
+const OWN = 'Миний байршил';
+const OWN_SUFFIX = ` (${OWN.toLowerCase()})`;
+
+/**
+ * An end kept by an earlier version as «Улаанбаатар (миний байршил)» (or
+ * «Миний байршил»): listed and opened by its place, since it is where the
+ * person was then, not where they are now (qa-15).
+ */
+function placeName(label: string, param: string): string {
+  if (label.endsWith(OWN_SUFFIX)) return label.slice(0, -OWN_SUFFIX.length);
+  if (label !== OWN) return label;
+  const ref = parseRef(param);
+  return ref?.kind === 'point' ? formatCoord(ref.lat, ref.lon) : label;
+}
+
+function withPlaceNames(r: RecentPlan): RecentPlan {
+  return { ...r, aLabel: placeName(r.aLabel, r.a), bLabel: placeName(r.bLabel, r.b) };
 }
 
 function safeStorage(): Storage | null {

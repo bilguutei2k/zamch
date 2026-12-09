@@ -47,8 +47,38 @@ class SurfaceFillTest(unittest.TestCase):
         self.assertEqual(fill(dead_end), [False, False, False, False])  # the branch to 3 ends nowhere
         gravel = [(0, 1, 5000, PRIMARY, P, "A14", 0), (1, 2, 6000, PRIMARY, U, "A14", 0), (2, 3, 5000, PRIMARY, P, "A14", 0), (2, 5, 5000, PRIMARY, X, "A14", 0)]
         self.assertEqual(fill(gravel), [False, False, False, False])
-        long = [(0, 1, 5000, TRUNK, P, "A0401", 0), (1, 2, 26000, TRUNK, U, "A0401", 0), (2, 3, 5000, TRUNK, P, "A0401", 0)]
+        long = [(0, 1, 5000, PRIMARY, P, "A14", 0), (1, 2, 26000, PRIMARY, U, "A14", 0), (2, 3, 5000, PRIMARY, P, "A14", 0)]
         self.assertEqual(fill(long), [False, False, False])
+        long_trunk = [(0, 1, 5000, TRUNK, P, "A0401", 0), (1, 2, 41000, TRUNK, U, "A0401", 0), (2, 3, 5000, TRUNK, P, "A0401", 0)]
+        self.assertEqual(fill(long_trunk), [False, False, False])
+
+    def test_trunk_fills_up_to_40_km(self):
+        trunk = [(0, 1, 5000, TRUNK, P, "A0401", 0), (1, 2, 20000, TRUNK, U, "A0401", 0), (2, 3, 19000, TRUNK, U, "A0401", 0), (3, 4, 5000, TRUNK, P, "A0401", 0)]
+        self.assertEqual(fill(trunk), [False, True, True, False])
+        mixed = [(0, 1, 5000, TRUNK, P, "A0401", 0), (1, 2, 20000, TRUNK, U, "A0401", 0), (2, 3, 10000, PRIMARY, U, "A0401", 0), (3, 4, 5000, TRUNK, P, "A0401", 0)]
+        self.assertEqual(fill(mixed), [False, False, False, False])  # not all trunk: 25 km
+
+    def test_unnumbered_trunk_joins_a_numbered_run(self):
+        # УБ – Дархан: 18 km of untagged A0401, a roundabout and 10 km of trunk with no number and no
+        # name, then paved A0401. A side ramp (2-6) that leads nowhere is pruned, not a reason to refuse.
+        chain = [
+            (0, 1, 5000, TRUNK, P, "A0401", 0),
+            (1, 2, 18000, TRUNK, U, "A0401", 0),
+            (2, 3, 100, TRUNK, U, None, 0),
+            (3, 2, 100, TRUNK, U, None, 0),
+            (3, 4, 10000, TRUNK, U, None, 0),
+            (4, 5, 5000, TRUNK, P, "A0401", 0),
+            (2, 6, 300, TRUNK, U, None, 0),
+        ]
+        self.assertEqual(fill(chain), [False, True, True, True, True, False, False])
+        # The same with the unnumbered part ending on another road: left unknown.
+        elsewhere = [(0, 1, 5000, TRUNK, P, "A0401", 0), (1, 2, 18000, TRUNK, U, "A0401", 0), (2, 3, 10000, TRUNK, U, None, 0), (3, 4, 5000, TRUNK, P, "A0501", 0)]
+        self.assertEqual(fill(elsewhere), [False, False, False, False])
+        # Unnumbered primary is not joined, and an unnumbered stretch alone is never filled.
+        primary = [(0, 1, 5000, PRIMARY, P, "A14", 0), (1, 2, 8000, PRIMARY, U, "A14", 0), (2, 3, 5000, PRIMARY, U, None, 0), (3, 4, 5000, PRIMARY, P, "A14", 0)]
+        self.assertEqual(fill(primary), [False, False, False, False])
+        too_long = [(0, 1, 5000, TRUNK, P, "A0401", 0), (1, 2, 25000, TRUNK, U, "A0401", 0), (2, 3, 16000, TRUNK, U, None, 0), (3, 4, 5000, TRUNK, P, "A0401", 0)]
+        self.assertEqual(fill(too_long), [False, False, False, False])
 
     def test_minor_roads_and_unnumbered_unnamed_roads_are_left_alone(self):
         track = [(0, 1, 5000, TRACK, P, None, 1), (1, 2, 600, TRACK, U, None, 1), (2, 3, 5000, TRACK, P, None, 1)]

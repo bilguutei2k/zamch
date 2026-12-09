@@ -8,6 +8,7 @@ import {
   forecastReady,
   forecastRetryable,
   graphOffline,
+  graphProgress,
   momentInline,
   pastDeparture,
   routeFound,
@@ -57,8 +58,8 @@ describe('announcements', () => {
     const found = routeFound(776_000, 11 * 3600 + 27 * 60, fromLocal(2026, 12, 8, 20, 26), now);
     expect(plain(found)).toBe('Зам олдлоо: 776 км, замд 11 цаг 27 мин. Өнөөдөр 20:26 цагт хүрнэ.');
     expect(plain(routeFound(776_000, 3600, null, now))).toBe('Зам олдлоо: 776 км, замд 1 цаг.');
-    expect(forecastReady('Урьдчилсан мэдээгээр замд цаг агаарын анхаарах нөхцөл таарахгүй.')).toBe(
-      'Замын дагуух цаг агаарын урьдчилсан мэдээ ирлээ. Урьдчилсан мэдээгээр замд цаг агаарын анхаарах нөхцөл таарахгүй.',
+    expect(forecastReady('Урьдчилсан мэдээгээр замд цаг агаарын хувьд анхаарах зүйл байхгүй.')).toBe(
+      'Замын дагуух цаг агаарын урьдчилсан мэдээ ирлээ. Урьдчилсан мэдээгээр замд цаг агаарын хувьд анхаарах зүйл байхгүй.',
     );
   });
 });
@@ -79,6 +80,24 @@ describe('notices', () => {
       'Холбоос дахь гарах цаг (өнөөдөр 08:00) өнгөрсөн тул дараагийн бүтэн цагаар тооцоолсон.',
     );
     expect(pastDeparture(fromLocal(2026, 12, 1, 8, 0), now)).toContain('(12-р сарын 1-ний 08:00)');
+    // Another year says which (qa-11).
+    expect(pastDeparture(fromLocal(2020, 9, 13, 20, 27), now)).toBe(
+      'Холбоос дахь гарах цаг (2020 оны 9-р сарын 13-ны 20:27) өнгөрсөн тул дараагийн бүтэн цагаар тооцоолсон.',
+    );
+  });
+
+  it('never end on «Дахин оролдоно уу.» where a «Дахин оролдох» button follows (copy-2)', () => {
+    for (const kind of ['unreachable', 'timeout', 'rate-limited', 'server', 'bad-response'] as const) {
+      expect(forecastRetryable({ kind })).toBe(true);
+      expect(forecastErrorText({ kind })).not.toMatch(/оролдоно уу/i);
+    }
+    expect(forecastErrorText({ kind: 'rate-limited', limit: 'hourly' })).not.toMatch(/оролдоно уу/i);
+  });
+
+  it('give what has arrived and the whole with the same precision (copy-13)', () => {
+    expect(plain(graphProgress(1_000_000, 1_902_800))).toBe('Замын сүлжээг татаж байна: 1.0 / 1.9 МБ.');
+    expect(plain(graphProgress(0, 1_902_800))).toBe('Замын сүлжээг татаж байна: 0.0 / 1.9 МБ.');
+    expect(plain(graphProgress(640_000, null))).toBe('Замын сүлжээг татаж байна: 0.6 МБ.');
   });
 
   it('do not offer a retry the service will refuse until tomorrow', () => {

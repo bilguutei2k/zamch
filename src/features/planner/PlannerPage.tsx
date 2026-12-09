@@ -25,7 +25,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import type { Place, Profile } from '../../contracts';
 import { navigate } from '../../app/router';
 import type { Theme } from '../../app/theme';
-import { SNAP_NOTE_M, formatIsoDate, formatMB, placeSubtitle } from '../../lib/format';
+import { SNAP_NOTE_M, formatIsoDate, placeSubtitle } from '../../lib/format';
 import { DEFAULT_FORECAST_DAYS } from '../../forecast';
 import { DAY, HOUR, nowS } from '../../lib/time';
 import { MapView, type MapTrip } from '../../map/MapView';
@@ -46,6 +46,7 @@ import {
   ROUTE_FAILURE,
   ROUTING,
   dateGenitive,
+  graphAmount,
   graphErrorText,
   graphOffline,
   graphProgress,
@@ -54,7 +55,7 @@ import type { Endpoint, PlannerController, PlannerState, PlaceIndexLike } from '
 import { loadRecent, type RecentPlan } from './recent';
 import { coverage } from './results/summary-logic';
 import { useResultsModule } from './results/lazy';
-import { Summary, SummaryHold, type SummaryLayout } from './results/Summary';
+import { Summary, SummaryHold, mayRunLong, type SummaryLayout } from './results/Summary';
 import { TripBar, TripForm } from './TripForm';
 import { usePlanner } from './usePlanner';
 import { parsePlanParams, parseRef, planHash, type EndpointRef, type PlanInputs } from './url';
@@ -95,10 +96,15 @@ function skipToResults(e: MouseEvent): void {
   document.getElementById('results')?.focus();
 }
 
-function openRecent(r: RecentPlan): void {
+function openRecent(r: RecentPlan, c: PlannerController): void {
   const a = parseRef(r.a);
   const b = parseRef(r.b);
-  if (a && b) navigate(planHash({ a, b, t: null, p: r.p }));
+  if (!a || !b) return;
+  // A trip planned from «Миний байршил» starts where the person was then: it
+  // opens under the name the list gives it, not as their position now (qa-15).
+  c.forgetOwnPosition(r.a);
+  c.forgetOwnPosition(r.b);
+  navigate(planHash({ a, b, t: null, p: r.p }));
 }
 
 /** Data saver on, or a 2G connection: nothing is downloaded ahead of need. */
@@ -246,7 +252,7 @@ export function PlannerPage({ params, theme }: Props) {
           onProfile={(p: Profile) => go({ p })}
           onPreview={onPreview}
         />
-        {!chosen && <Recent index={index} />}
+        {!chosen && <Recent index={index} c={c} />}
       </div>
 
       {chosen && (
@@ -298,11 +304,12 @@ function answerPending(state: PlannerState): boolean {
 
 /**
  * What the dock says about the connection; null when online or when the head
- * already says it. How old a forecast from the stored copy is, the summary
- * says next to the forecast.
+ * already says it. With a plan shown, the summary says it next to the
+ * forecast (its age, or why there is none), so the dock stays quiet.
  */
 function offlineMessage(state: PlannerState, chosen: boolean): DockMessage | null {
   if (state.online) return null;
+  if (state.route.status === 'ok' && state.plan) return null;
   const g = state.graph;
   if (g.status === 'ready') return { text: OFFLINE, tone: 'quiet' };
   if (g.status === 'error' && g.kind === 'network') {
@@ -339,6 +346,7 @@ function summaryLayout(state: PlannerState, now: number): SummaryLayout {
     paved: state.inputs.p === 'paved',
     snap: (farFromRoad(from) ? 1 : 0) + (farFromRoad(to) ? 1 : 0),
     coverage: mayOutrunForecast(state.departure, now),
+    long: mayRunLong(from, to),
   };
 }
 
@@ -395,8 +403,10 @@ function HeadStatus({ state, c }: { state: PlannerState; c: PlannerController })
 
   if (r.status === 'error') {
     const offline = r.kind === 'network' && !state.online;
+    // Offline it starts again by itself; a browser that cannot route gains nothing from a retry.
+    const retry = !offline && r.kind !== 'unsupported';
     return (
-      <Notice tone={offline ? 'quiet' : 'error'} action={offline ? undefined : { label: RETRY, onClick: () => c.retryGraph() }}>
+      <Notice tone={offline ? 'quiet' : 'error'} action={retry ? { label: RETRY, onClick: () => c.retryGraph() } : undefined}>
         <p>{graphErrorText(r, state.online, graphBytes(state))}</p>
       </Notice>
     );
@@ -426,7 +436,7 @@ function Download({ state }: { state: PlannerState }) {
         aria-valuemin={0}
         aria-valuemax={g.total ?? undefined}
         aria-valuenow={g.total ? g.loaded : undefined}
-        aria-valuetext={g.total ? `${formatMB(g.loaded)} / ${formatMB(g.total)}` : formatMB(g.loaded)}
+        aria-valuetext={graphAmount(g.loaded, g.total)}
       >
         <div class="progress__bar" style={{ transform: `scaleX(${g.phase === 'build' ? 1 : ratio})` }} />
       </div>
@@ -472,7 +482,7 @@ function recentLines(list: RecentPlan[], index: PlaceIndexLike | null): string[]
  * The last trips planned on this device, right under the form. Read before
  * the first paint, so the map below does not move when they appear.
  */
-function Recent({ index }: { index: PlaceIndexLike | null }) {
+function Recent({ index, c }: { index: PlaceIndexLike | null; c: PlannerController }) {
   const [recent] = useState<RecentPlan[]>(loadRecent);
   if (recent.length === 0) return null;
   const lines = recentLines(recent, index);
@@ -482,7 +492,7 @@ function Recent({ index }: { index: PlaceIndexLike | null }) {
       <ul class="recent__list">
         {recent.map((r, i) => (
           <li key={`${r.a}|${r.b}|${r.p}`}>
-            <button type="button" class="recent__btn" onClick={() => openRecent(r)}>
+            <button type="button" class="recent__btn" onClick={() => openRecent(r, c)}>
               <span class="recent__trip">{lines[i]}</span>
               {r.p === 'paved' && <span class="meta"> · хатуу хучилттай замаар</span>}
             </button>
@@ -502,7 +512,7 @@ function Intro({ state, c }: { state: PlannerState; c: PlannerController }) {
       {state.places === 'error' && <PlacesError state={state} c={c} />}
       <p class="intro__lead">
         Монголын аль ч хоёр газрын хооронд машинаар явах замыг олж, хэдэн цагт хаана явж байх, замд ямар цаг агаар
-        таарах, хэзээ харанхуй болох, шатахуун түгээх станц хаана байгааг харуулна.
+        байх, хэзээ харанхуй болох, шатахуун түгээх станц хаана байгааг харуулна.
       </p>
       {/* The date wraps like the words around it: at 200% text a 360 px screen holds no unbreakable run that long. */}
       <p class="meta intro__data">

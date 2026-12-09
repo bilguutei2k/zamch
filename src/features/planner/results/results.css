@@ -68,10 +68,6 @@
 }
 
 /* Summary: its layout and held slots are in summary.css; the forecast's lines here. */
-.summary__paved {
-  margin-top: var(--s2);
-}
-
 .summary__headline {
   font: 600 var(--t-m) var(--font);
   color: var(--ink);
@@ -171,6 +167,23 @@
 
 .strip__text > div {
   display: contents;
+}
+
+/* Very large text on a phone: each key over its value, so a value such as
+   «17:35 – маргааш 02:23» keeps the full width (the strip is the container). */
+.strip {
+  container-type: inline-size;
+}
+
+@container (max-width: 15em) {
+  .strip__text {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--s1);
+  }
+
+  .strip__text > div + div > dt {
+    margin-top: var(--s2);
+  }
 }
 
 .strip__text dd {
@@ -302,7 +315,7 @@
     border-left-color: var(--line-strong);
   }
 
-  .best__btn:hover .best__when > .num {
+  .best__btn:hover .best__win {
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -323,12 +336,37 @@
   grid-area: when;
   min-width: 0;
   font: 600 var(--t-m) var(--font);
+  /* Large text: the line wraps at its spaces (ranges are held together by
+     keepRanges), and a word wider than the column breaks rather than run
+     under «сонгосон» or past the screen. */
+  overflow-wrap: anywhere;
+  /* The parts sit on one line with a «·» between them. A part that moves to
+     the next line starts at the edge: its «·» hangs left of the column and the
+     clip hides it, so no line starts with a dot. */
+  --sep: 0.8em;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--sep);
+  overflow: hidden;
 }
 
+.best__win {
+  font-variant-numeric: tabular-nums;
+}
+
+/* «хүрэх 18:23» moves to the next line whole; only a line too narrow for it breaks it. */
 .best__arr {
+  margin-left: calc(-1 * var(--sep));
   font-weight: 400;
   color: var(--ink-2);
-  white-space: nowrap;
+}
+
+.best__arr::before {
+  content: '·';
+  display: inline-block;
+  width: var(--sep);
+  text-align: center;
 }
 
 .best__mark {
@@ -350,12 +388,12 @@
 }
 
 /*
- * Hour grid. Three absolute steps; the good hours carry the most ink in light
- * and the most light in dark, so the eye goes to them. tokens.css names the
- * steps by prominence (--score-2 is the most prominent in both themes), hence
- * good = --score-2. An unsuitable hour is marked in the severe colours (the
- * tint with a 1 px line, ≥ 3:1 against the paper in both themes), never drawn
- * as an absence. Hours already past are not drawn at all; hours the forecast
+ * Hour grid. Three absolute steps: «тохиромжтой» a green (--score-2), never
+ * the dark ink that means darkness in the strip and on the map; «дунд зэрэг»
+ * a grey (--score-1); each ≥ 3:1 against the paper and against each other
+ * (tokens.css). An unsuitable hour is marked in the severe colours (the tint
+ * with a 1 px line, ≥ 3:1 against the paper in both themes), never drawn as
+ * an absence. Hours already past are not drawn at all; hours the forecast
  * does not reach are dashed. No row frames: every hour that is a choice shows
  * on its own, and blank paper only ever means time gone by.
  */
@@ -373,7 +411,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .hours {
-    --hours-on-mid: #fff; /* --ink on the dark middle step is 4.2:1; white is 5:1 */
+    --hours-on-mid: #fff; /* --ink on the dark middle step is under 4.5:1; white is 6:1 */
   }
 }
 
@@ -413,16 +451,38 @@
   white-space: nowrap;
 }
 
+/* The keys come first, under the caption, so the colours are known before the days. */
+.hours .hours__keys {
+  margin: 0 0 var(--s3);
+}
+
 .hours__grid {
   width: 100%;
   font: 400 var(--t-xs) var(--font);
 }
 
-/* Wide: day label, then 24 hours as two halves of 12 side by side, under one scale. */
+/*
+ * Wide: day label, then 24 hours as two halves of 12 side by side, under one
+ * scale. The label column is as wide as the longest day name, so a name is
+ * never cut, whatever the text size or spacing (WCAG 1.4.12): one column for
+ * every row through subgrid; without it, each row at least 4.75em.
+ */
 .hours__row {
   display: grid;
-  grid-template-columns: 4.75em minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(4.75em, max-content) minmax(0, 1fr) minmax(0, 1fr);
   margin-bottom: 4px;
+}
+
+@supports (grid-template-columns: subgrid) {
+  .hours__grid {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .hours__row {
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
 }
 
 .hours__day {
@@ -432,7 +492,6 @@
   padding-right: 6px;
   color: var(--ink-2);
   white-space: nowrap;
-  overflow: hidden;
 }
 
 .hours__band {
@@ -559,10 +618,16 @@
  * has its own scale (00 03 06 09, 12 15 18 21) on ticks at the left edges of
  * those columns, so every hour is on a label or next to one, and the only
  * numbers inside the cells are the ranks of the list. A row that would hold
- * only past hours, or only hours the forecast does not cover, is left out.
+ * only past hours, only hours the forecast does not cover, or fewer than
+ * three hours to come is left out (Departures.tsx).
  */
 @media (max-width: 479.98px), (pointer: coarse) and (max-width: 679.98px) {
+  .hours__grid {
+    display: block;
+  }
+
   .hours__row {
+    grid-column: auto;
     grid-template-columns: minmax(0, 1fr);
     row-gap: 6px;
     margin-bottom: var(--s3);
@@ -637,11 +702,12 @@
   font-weight: 600;
 }
 
-.hours__legend {
-  margin-top: var(--s2);
+/* «Бусад өдрүүд (3)»: under the days a phone shows first. */
+.hours__more {
+  margin-top: var(--s1);
 }
 
-.hours__legend > p {
+.hours__rule {
   margin-top: var(--s2);
   font: 400 var(--t-xs) var(--font);
   color: var(--ink-2);
@@ -929,28 +995,17 @@
   color: var(--ink);
 }
 
+/* «−21° · 7 ШТС»: the dot as in the facts that follow, not in the temperature's weight. */
+.tl__sep {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
 .tl__chips {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s1);
   margin-top: var(--s1);
-}
-
-/* A station: the map's open square. */
-.tl__fuel-mark {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  margin-right: 6px;
-  border: 1.5px solid var(--ink);
-  border-radius: 1px;
-  background: var(--paper);
-  vertical-align: 0;
-}
-
-/* After a village's name in the same line. */
-.tl__fact + .tl__fuel {
-  margin-left: 4px;
 }
 
 .tl__day {
@@ -1075,6 +1130,15 @@
   stroke-dasharray: 4 3;
 }
 
+/* A forecast point on the temperature line: where the value was read. */
+.profile__dot {
+  fill: var(--ink);
+}
+
+.profile__dot--cold {
+  fill: var(--cold);
+}
+
 /* A pass on the ground line: the timeline's pass diamond. */
 .profile__pass-mark {
   fill: var(--paper);
@@ -1138,6 +1202,13 @@
   text-underline-offset: 3px;
 }
 
+/* Narrow screen or large text: the table scrolls inside its own box (focusable, with the
+   global focus ring, so a keyboard can scroll it), never the page. */
+.profile__scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
 .profile__table table {
   width: 100%;
   font: 400 var(--t-s) var(--font);
@@ -1153,6 +1224,16 @@
 .profile__table th:first-child,
 .profile__table td:first-child {
   text-align: left;
+}
+
+.profile__table th:last-child,
+.profile__table td:last-child {
+  padding-right: 0;
+}
+
+/* «Маргааш 00:11» may take two lines, so the four columns fit a 320 px screen. */
+.profile__table .profile__when {
+  white-space: normal;
 }
 
 .profile__table th {
@@ -1196,10 +1277,11 @@
 }
 
 .fuel__list li {
-  display: grid;
-  /* Wide enough for «1571–1579 км» (6.9em). */
-  grid-template-columns: 7em minmax(0, 1fr);
-  gap: var(--s3);
+  /* The kilometres in a column wide enough for «1571–1579 км» (6.9em); with
+     very large text the place moves under them instead of off the screen. */
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
   padding: var(--s2) 0;
   border-bottom: 1px solid var(--line);
   font: 400 var(--t-s) var(--font);
@@ -1207,12 +1289,15 @@
 
 /* The kilometres on the first line of the row, never broken («1020–1024 км»). */
 .fuel__km {
+  flex: 0 0 7em;
   align-self: start;
   color: var(--ink-3);
   white-space: nowrap;
 }
 
 .fuel__what {
+  flex: 1 1 10em;
+  min-width: 0;
   display: grid;
 }
 

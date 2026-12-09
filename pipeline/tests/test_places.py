@@ -69,12 +69,12 @@ class PlacesTest(unittest.TestCase):
             Feature("w", 4, {"natural": "water", "name": "Тест нуур"}, lake_poly),
             Feature("w", 5, {"natural": "water", "name": "Цөөрөм"}, pond),
             Feature("n", 6, {"tourism": "camp_site", "name": "гуанз"}, Point(103, 47)),
-            Feature("n", 7, {"tourism": "camp_site", "name": "Хустай"}, Point(103, 47)),
+            Feature("n", 7, {"tourism": "camp_site", "name": "Хустай бааз"}, Point(103, 47)),
             Feature("n", 8, {"mountain_pass": "yes"}, Point(103, 47)),
         ]
         drops = collections.Counter()
         out = collect_candidates(feats, country, drops)
-        self.assertEqual([(c.id, c.name, c.kind) for c in out], [("n1", "Хужирт", "town"), ("w4", "Тест нуур", "lake"), ("n7", "Хустай", "camp")])
+        self.assertEqual([(c.id, c.name, c.kind) for c in out], [("n1", "Хужирт", "town"), ("w4", "Тест нуур", "lake"), ("n7", "Хустай бааз", "camp")])
         self.assertEqual(drops["settlement: outside Mongolia"], 1)
         self.assertEqual(drops["settlement: no Cyrillic name"], 1)
         self.assertEqual(drops["camp: lowercase note, not a name"], 1)

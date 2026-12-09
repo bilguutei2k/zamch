@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Place } from '../contracts';
 import {
   describeSpan,
+  edgePeak,
   formatCoord,
   formatDate,
   formatDateLong,
@@ -212,15 +213,25 @@ describe('hazards', () => {
 
   it('says where a condition starts and ends with a verb of its own', () => {
     expect(hazardEdge('visibility', false, 'start')).toBe('Үзэгдэх орчин муудна');
-    expect(hazardEdge('visibility', true, 'start')).toBe('Үзэгдэх орчин маш муудна');
+    expect(hazardEdge('visibility', true, 'start')).toBe('Үзэгдэх орчин эрс муудна');
     expect(hazardEdge('visibility', false, 'end')).toBe('Үзэгдэх орчин сайжирна');
     expect(hazardEdge('wind', false, 'start')).toBe('Салхи ширүүснэ');
+    expect(hazardEdge('wind', true, 'start')).toBe('Салхи эрс ширүүснэ');
     expect(hazardEdge('wind', true, 'end')).toBe('Салхи намдана');
     expect(hazardEdge('snow', false, 'end')).toBe('Цас орохоо болино');
     expect(hazardEdge('snow', true, 'start')).toBe('Их цас орж эхэлнэ');
     expect(hazardEdge('blizzard', true, 'start')).toBe('Хүчтэй цасан шуурга эхэлнэ');
     expect(hazardEdge('cold', true, 'start')).toBe('Хэт хүйтэн эхэлнэ');
-    expect(hazardEdge('cold', false, 'end')).toBe('Их хүйтэн дуусна');
+    expect(hazardEdge('cold', false, 'end')).toBe('Хүйтэн суларна');
+    expect(hazardEdge('cold', true, 'end')).toBe('Хүйтэн суларна');
+  });
+
+  it('gives the peak after a start verb without repeating it', () => {
+    expect(plain(edgePeak('wind', 24))).toBe('24 м/с хүртэл');
+    expect(plain(edgePeak('blizzard', 21))).toBe('салхи 21 м/с хүртэл');
+    expect(edgePeak('cold', -30.2)).toBe('−30° хүртэл');
+    expect(edgePeak('dark', 1)).toBe('');
+    expect(edgePeak('wind', undefined)).toBe('');
   });
 
   it('describes spans with their peak', () => {
@@ -280,7 +291,9 @@ describe('place subtitles', () => {
 
 describe('snap note', () => {
   it('says how far the road ends from the place, only beyond 2 km', () => {
-    expect(snapNote('Хөвсгөл нуур', 15_878)).toBe('Хөвсгөл нуур: хамгийн ойрын зам 16\u00a0км зайтай, энэ хэсгийг тооцоогүй.');
+    expect(snapNote('Хөвсгөл нуур', 15_878)).toBe(
+      'Хөвсгөл нуур: хамгийн ойрын зам 16\u00a0км зайтай. Зам хүртэлх энэ 16\u00a0км-ийг зай, хугацаанд оруулаагүй.',
+    );
     expect(snapNote('Дархан', 1_900)).toBeNull();
     expect(snapNote('Дархан', NaN)).toBeNull();
   });

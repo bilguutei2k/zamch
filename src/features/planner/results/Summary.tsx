@@ -1,20 +1,22 @@
 /**
  * The answer at the top of the planner: arrival, distance, driving time, the
- * notes that qualify them (paved comparison, where the road ends short of a
- * chosen place), darkness, surfaces, and the forecast's main finding.
+ * notes that qualify them (nonstop on a long trip, paved comparison, where
+ * the road ends short of a chosen place), darkness, surfaces, and the
+ * forecast's main finding.
  *
  * On phones the map sits right below it, so the parts that arrive later
- * have slots: the paved comparison and a note for a chosen place far from
- * any road (both known from the inputs), the darkness and surface lines, and
- * the forecast's finding, each sized for the usual answer (summary.css),
- * never for the rarest one, so no blank band is left under a usual answer;
- * a longer one (several conditions, a forecast from the stored copy) moves
- * the map down once, by a line or two. The arrival in
- * Ховд time shares the label's line, so it needs no room of its own.
- * SummaryHold draws the same slots, with dashes for the numbers and the
- * state of the answer (download, routing) written over the empty ones; a
- * final state (no route, offline without the road network) drops the dashes
- * and keeps only what happened.
+ * have slots: the notes (known from the inputs), the darkness and surface
+ * lines, and the forecast's finding (offline, with the age of the stored
+ * copy), each sized for the usual answer (summary.css), never for the rarest
+ * one. Once the forecast has come or failed, nothing more is coming and no
+ * slot keeps more height than its text: no blank band is left under the
+ * answer, and the blocks are always the same distance apart. A longer
+ * answer (several conditions) moves the map down once, by a line or two.
+ * The arrival in Ховд time shares the label's line, so it needs no room of
+ * its own. SummaryHold draws the same slots, with dashes for the numbers
+ * and the state of the answer (download, routing) written over the empty
+ * ones; a final state (no route, offline without the road network) drops
+ * the dashes and keeps only what happened.
  */
 
 import type { ComponentChildren } from 'preact';
@@ -32,6 +34,7 @@ import {
   snapNote,
 } from '../../../lib/format';
 import { HOVD_OFFSET_S, UB_OFFSET_S, offsetForAimag } from '../../../lib/time';
+import { LONG_TRIP_S } from '../../../forecast';
 import { FORECAST_LOADING, RETRY, forecastErrorText, forecastFromCache, forecastRetryable } from '../copy';
 import type { ForecastState } from '../controller';
 import {
@@ -52,10 +55,11 @@ import './summary.css';
 /**
  * What the summary holds room for, known before the route: the comparison
  * with the fastest route (paved profile), a note for each chosen place that
- * lies more than SNAP_NOTE_M from the nearest road, and the sentence on what
+ * lies more than SNAP_NOTE_M from the nearest road, the sentence on what
  * the forecast does not cover when the departure is close enough to the
- * forecast's end for the trip to run past it. A position from a link or the
- * device cannot be told in advance: its note, if any, arrives with the route.
+ * forecast's end for the trip to run past it, and the nonstop note of a
+ * long trip (mayRunLong). A position from a link or the device cannot be
+ * told in advance: its note, if any, arrives with the route.
  */
 export interface SummaryLayout {
   paved: boolean;
@@ -63,7 +67,31 @@ export interface SummaryLayout {
   snap: number;
   /** The trip may run past the forecast's end. */
   coverage: boolean;
+  /** The trip is likely to take longer than LONG_TRIP_S (mayRunLong): the nonstop note's line is held. */
+  long?: boolean;
 }
+
+/**
+ * Two ends this far apart in a straight line (km) make a trip over
+ * LONG_TRIP_S: the roads of Mongolia run about 1.35 times the straight line
+ * at about 70 km/h (Улаанбаатар–Өлгий: 1250 km apart, 1682 km, 23½ hours;
+ * –Чойбалсан, 566 km apart, under 14 hours; –Улиастай, 751 km, over).
+ * Nearer to the line a guess can be wrong and the summary moves once.
+ */
+export const LONG_TRIP_LINE_KM = 660;
+
+/** Whether the trip between two ends will likely run over LONG_TRIP_S, from the inputs alone (SummaryLayout.long). */
+export function mayRunLong(a: { lat: number; lon: number } | null, b: { lat: number; lon: number } | null): boolean {
+  if (!a || !b) return false;
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLon = (b.lon - a.lon) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h)) > LONG_TRIP_LINE_KM;
+}
+
+/** The line under the numbers of a trip over LONG_TRIP_S, whose times assume no stop. */
+export const LONG_TRIP_NOTE = 'Зогсолтгүй явбал. Ийм урт замд хоноглох хэрэгтэй тул үүнээс хожуу хүрнэ.';
 
 export interface SummaryEnds {
   /** Display names of the two ends, for the snap notes. */
@@ -107,6 +135,7 @@ const navigatorOnline = () => typeof navigator === 'undefined' || navigator.onLi
 function layoutClass(layout: SummaryLayout, online: boolean, extra = ''): string {
   let c = 'sec summary';
   if (!online) c += ' summary--offline';
+  if (layout.long) c += ' summary--long';
   if (layout.paved) c += ' summary--paved';
   if (layout.coverage) c += ' summary--coverage';
   if (layout.snap > 0) c += ` summary--snap${Math.min(2, layout.snap)}`;
@@ -152,23 +181,33 @@ export function Summary({
   const notes = snapNotes(route, ends);
   const west = offsetForAimag(destinationAimag) === HOVD_OFFSET_S;
   const darkS = shownDarkS(plan);
+  const long = plan.durationS > LONG_TRIP_S;
+  // Nothing more is coming once the forecast has come or failed: the slots give up their held height.
+  const settled = forecast.status === 'ok' || forecast.status === 'error';
 
   return (
-    <section class={layoutClass(layout, online)} aria-labelledby="sum-h">
+    <section class={layoutClass(layout, online, settled ? 'summary--settled' : '')} aria-labelledby="sum-h">
       <h2 id="sum-h" class="vh">
         Аяллын товч
       </h2>
-      {/* The day before the time, as it is said: «Хүрэх: маргааш» over «08:30». */}
+      {/*
+       * The day before the time, as it is said: «Хүрэх: маргааш» over «08:30».
+       * Read in this order: «Хүрэх: маргааш 11:30, Улаанбаатарын цагаар.
+       * Ховдын цагаар 10:30.»; the Ховд time is drawn on the label's line (summary.css).
+       */}
       <p class="summary__arrive">
         <span class="summary__label">Хүрэх: {dayInline(plan.arrival, now)}</span>
-        {west && (
-          <span class="summary__west">
-            <span class="vh">. </span>
-            {westText(plan.arrival, now)}
-          </span>
-        )}
         <span class="vh"> </span>
         <span class="summary__time num">{formatTime(plan.arrival)}</span>
+        {west && (
+          <>
+            <span class="vh">, Улаанбаатарын цагаар. </span>
+            <span class="summary__west">
+              {westText(plan.arrival, now)}
+              <span class="vh">.</span>
+            </span>
+          </>
+        )}
       </p>
       <dl class="summary__nums">
         <div>
@@ -183,6 +222,7 @@ export function Summary({
       </dl>
       <div class="summary__slots">
           <div class="summary__notes">
+            {long && <p class="summary__long">{LONG_TRIP_NOTE}</p>}
             {layout.paved && fastest && <p class="summary__paved">{pavedComparison(route, fastest, plan.speedFactor)}</p>}
             {notes.map((n) => (
               <p key={n} class="summary__snap">
@@ -225,7 +265,8 @@ export function Summary({
             ) : (
               <>
                 <Headline plan={plan} coverage={coverage} now={now} />
-                {forecast.forecast.fromCache && (
+                {/* Offline the forecast's age is always said, even of a copy fresh enough to stand for a new one. */}
+                {(forecast.forecast.fromCache || !online) && (
                   <WxNote tone="quiet" onRetry={online ? onRetryForecast : undefined}>
                     {forecastFromCache(forecast.forecast.fetchedAt, now, online)}
                   </WxNote>

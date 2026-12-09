@@ -238,7 +238,7 @@ function coveredPart(c: Coverage): string {
 }
 
 /** The summary's (and the shared text's) line when the forecast finds nothing on a trip it covers. */
-export const ALL_CLEAR = 'Урьдчилсан мэдээгээр замд цаг агаарын анхаарах нөхцөл таарахгүй.';
+export const ALL_CLEAR = 'Урьдчилсан мэдээгээр замд цаг агаарын хувьд анхаарах зүйл байхгүй.';
 
 /**
  * The one line naming the most serious thing on the trip, honest about what
@@ -256,7 +256,7 @@ export function headline(plan: TripPlan, cov: Coverage, now: number): Headline {
   if (ranked.length === 0) {
     const text =
       cov.state === 'partial'
-        ? `Урьдчилсан мэдээ хамрах ${coveredPart(cov)}-т цаг агаарын анхаарах нөхцөл таарахгүй.`
+        ? `Урьдчилсан мэдээ хамрах ${coveredPart(cov)}-т цаг агаарын хувьд анхаарах зүйл байхгүй.`
         : ALL_CLEAR;
     return { text, also: null, coverage: covLine, tone: 'none' };
   }
@@ -271,7 +271,7 @@ export function headline(plan: TripPlan, cov: Coverage, now: number): Headline {
   }
   return {
     text: stretchSentence(topStretch, plan.departure, now),
-    also: otherKinds.length ? `Мөн замд ${otherKinds.join(', ')} таарна.` : null,
+    also: otherKinds.length ? `Мөн замд ${otherKinds.join(', ')} тохиолдоно.` : null,
     coverage: covLine,
     tone: top.severe ? 'severe' : top.kind === 'cold' ? 'cold' : 'caution',
   };
@@ -305,11 +305,11 @@ const visibilityShown = (c: Conditions) => c.visibility !== null && c.visibility
 
 /**
  * The weather at a place and moment after its temperature, one fact each:
- * «үүлэрхэг», «мэдрэгдэх −32°», «салхигүй», «цагт 2 см цас», «үзэгдэх орчин 300 м».
+ * «үүлэрхэг», «мэдрэгдэх нь −32°», «салхигүй», «цагт 2 см цас», «үзэгдэх орчин 300 м».
  */
 export function conditionsFacts(c: Conditions): string[] {
   const parts = [lowerFirst(weatherText(c.code))];
-  if (feelsShown(c)) parts.push(`мэдрэгдэх ${formatTemp(c.feels)}`);
+  if (feelsShown(c)) parts.push(`мэдрэгдэх нь ${formatTemp(c.feels)}`);
   parts.push(windText(c.wind, c.gust, c.windDir));
   if (snowShown(c)) parts.push(`цагт ${formatSnow(c.snowfall)} цас`);
   if (visibilityShown(c)) parts.push(`үзэгдэх орчин ${formatVisibility(c.visibility!)}`);
@@ -318,7 +318,7 @@ export function conditionsFacts(c: Conditions): string[] {
 
 /**
  * The whole weather line as plain text, worded as in the timeline:
- * «−26° · үүлэрхэг · мэдрэгдэх −30° · салхигүй». For the map's stop popover.
+ * «−26° · үүлэрхэг · мэдрэгдэх нь −30° · салхигүй». For the map's stop popover.
  */
 export function conditionsLine(c: Conditions): string {
   return [formatTemp(c.temp), ...conditionsFacts(c)].join(' · ');
@@ -449,7 +449,7 @@ export function extremesLine(plan: Pick<TripPlan, 'minTemp' | 'maxGust'>, cov: C
   return cov.state === 'partial' ? `Урьдчилсан мэдээ хамрах хэсэгт ${text}.` : `${capitalize(text)}.`;
 }
 
-/** From this nonstop driving time the summary says the times leave out rest stops. */
+/** From this nonstop driving time the timeline says the times leave out rest stops (the summary says it from LONG_TRIP_S). */
 export const REST_NOTE_S = 12 * 3600;
 
 /* ------------------------------------------------------------------ */

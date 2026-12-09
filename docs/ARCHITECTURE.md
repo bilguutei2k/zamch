@@ -46,11 +46,11 @@ All produced by `npm run data` (= `python3 pipeline/build_data.py`).
   in the name is the format version, so a page from an older deploy never
   reads a file it cannot decode; `GRAPH_FILE` in `src/routing/format.ts`).
   The build deletes a stale `graph.bin.gz`.
-- `places.json` — `PlacesFile` (see `src/contracts.ts`). 1033 places at the
-  2026-12-05 extract: 1 capital, 21 aimag centres, 323 towns, 125 villages,
-  100 city quarters and districts, 118 passes, 92 lakes, 5 border
-  crossings, 157 tourist camps, 18 airports, 12 protected areas
-  (`park`) and 61 sights.
+- `places.json` — `PlacesFile` (see `src/contracts.ts`). 917 places at the
+  2026-12-05 extract: 1 capital, 21 aimag centres, 323 towns, 121 villages,
+  100 city quarters and districts, 118 passes, 89 lakes, 5 border
+  crossings, 44 tourist camps, 18 airports, 12 protected areas
+  (`park`) and 65 sights.
 - `fuel.json` — `FuelFile`.
 - `meta.json` — `DataMeta`.
 - `outline.json` — `OutlineFile`: country, aimag and large-lake outlines and the trunk/primary roads, simplified, for the SVG overview map (≤ 150 KB raw).
@@ -68,11 +68,27 @@ checked by the validator (no Latin letters, capitalised, duplicates merged).
   stretch of trunk or primary road with no surface tag counts as paved
   (for speed and for drawing) when both ends join paved trunk/primary road
   with the same `ref` (or, with no ref, the same name), it touches no unpaved
-  road of that ref, and it is at most 25 km long. Refs are compared after
-  folding Cyrillic look-alikes («А0401» = A0401, «AO303» = A0303), and a way
-  tagged «A0301;A0401» counts for both. 125.8 km in 50 stretches at the
-  2026-12-05 extract; the About page says so. Anything longer or without a
-  matching ref stays «хучилт тодорхойгүй».
+  road of that ref, and it is at most 25 km long (40 km when it is all
+  trunk road). On trunk road, untagged trunk with no ref and no name that
+  carries a numbered run on to paved road of its number joins that run
+  (A0401 north of Улаанбаатар: 28.4 km, 10.5 km of it unnumbered). Refs are
+  compared after folding Cyrillic look-alikes («А0401» = A0401, «AO303» =
+  A0303), and a way tagged «A0301;A0401» counts for both. 154.2 km in 51
+  stretches at the 2026-12-05 extract; the About page says so. Anything
+  longer or without a matching ref stays «хучилт тодорхойгүй».
+- **Lakes on their shore** (`places.py`): a lake is placed on its shore
+  point nearest a settlement within 3 km of the water (the place it is
+  reached from, «Нуур, Хатгал орчмоос, Хөвсгөл аймаг» when that settlement
+  is within 3.5 km), else on the shore point nearest a road of the graph
+  (Хөвсгөл нуур at Хатгал; Увс нуур on its shore nearest a road).
+- **Places the app cannot reach** (more than 25 km from the road network)
+  are left out (6 at the 2026-12-05 extract).
+- **Camps** (`tourism=camp_site`) are kept only with evidence that they take
+  visitors: a name that says so (бааз, жуулчны, кэмп, амралт, сувилал,
+  отог, …) or a business's contact tags, and nothing in the name that says
+  household, seasonal camp (өвөлжөө, хаваржаа, …), mine, well, bridge,
+  post or road note. 44 kept; wild campsites named after a lake or valley
+  are dropped rather than called «Жуулчны бааз».
 - **Soum centres as towns** (`places.py`): a `place=village` becomes a town
   when it is its soum's `admin_centre` or is named like its soum, at most one
   per soum and none where a town already qualifies (21 soums). Towns get a
@@ -198,9 +214,29 @@ plane decoding).
   of that kind come first («УБ хот», «Мөрөн сум»). Numbers match exactly
   («13-р хороолол» never finds «1-р хороолол»); a number still being typed
   at the end only has to start one. One-letter typo matches are dropped
-  once any proper match exists. Enter takes a place only on an exact or
-  prefix match (`bestMatch`); otherwise the list stays open and its count
-  is announced.
+  once any proper match exists. A query with ө or ү lists names with
+  those exact letters before names found only by reading ө as о («мөр»
+  finds Бөхмөрөн before Морингийн даваа); a query in plain о/у does not,
+  since people type о for ө («мор» still finds Мөрөн first). A 4–5 letter
+  query may miss one vowel of a name of rank 70 or more («мөрн» → Мөрөн).
+- The name of an aimag leads with what people mean by it (`front()`): a
+  city of exactly that name that is itself an aimag centre (Сүхбаатар),
+  then the aimag's centre, then the aimag's lakes, parks and sights named
+  after it (a lake followed by the settlement it is reached from), then
+  the capital's district of that name, then soum centres («хөвсгөл» →
+  Мөрөн, Хөвсгөл нуур, Хатгал, Хөвсгөл сум). A district's name puts the
+  district first («баянзүрх»). The same order holds once 4 or more letters
+  begin only one aimag or district name («хөвс», «баянз»), so the list
+  does not jump while typing; «сум» or «дүүрэг» in the query still decides
+  the kind.
+- Enter takes a place only when the query names it without doubt
+  (`bestMatch`): the only result whose name the query spells out or
+  begins; the only place with that whole name; of several, the one that
+  clearly outranks the rest as a settlement (capital > aimag centre >
+  district of the capital > soum centre: «Мөрөн», «Баянзүрх», «Ховд»,
+  «Хөвсгөл аймаг» → Мөрөн). Otherwise the list opens with its first place
+  highlighted (`PlaceField.tsx`) and its count is announced; Enter again
+  takes that place.
 - `locate(p)` names a position by the settlement it lies in (the name alone,
   within `INSIDE_RADIUS_M`: 15 km for the capital, 4 km for an aimag centre,
   2 km for a town, 1 km for a village or quarter) or is near («Хужирт
@@ -308,20 +344,59 @@ drawn on the device from the page's own font (no glyph files). See
   callback. On a coarse pointer (touch) it does not start on its own when
   the whole route fits only below `TILES_MINZOOM` (6): there it would draw
   the overview's outline without tiles, so the overview stays with the
-  «Дэлгэрэнгүй газрын зураг харах» button. The framing maths (padding, the
+  «Дэлгэрэнгүй зураг харах (0.5 МБ)» text button in the map's foot (its
+  slot is kept after the detail map loads, so nothing moves). The framing
+  maths (padding, the
   fitted zoom, `TILES_MINZOOM`, `STOP_RINGS_MINZOOM`, `FUEL_MINZOOM`) is in
   `src/map/fit.ts`, free of MapLibre, so the panel decides before loading
   the engine. `hasWebGL2()` is a feature test; a context MapLibre cannot
   create counts as no WebGL.
+- **One camera, one label layout** (`src/map/layout.ts`, `marks.ts`): the
+  overview and the detail map share the fitted view and a single label
+  layout, so the detail map draws every ring and label exactly where the
+  overview drew it (it uses only the layout's positions, never MapLibre's
+  own placement, and cancels MapLibre's baseline shift for top- and
+  bottom-anchored labels). The swap is a 150 ms fade (instant under reduced
+  motion). End labels (weight 600, ink) sit inside the map and off the
+  route; when the chosen point and the route's end differ visibly, a
+  connector joins them. Every ring on the route is named or not drawn (the
+  name goes without its time when space is short); small town and pass
+  rings start at zoom 7. Labels stay put during a pinch or drag and are
+  placed again when the map comes to rest. The phone home map is a 2:1 box
+  matching the country's shape: every dot drawn has a name inside the
+  outline (about 10 of the 21 aimag centres fit at 360 px).
 
 - **Road graph prefetch**: on idle once either end is chosen (in the form or
   from a link). **Low data** (`isLowData` in `src/pwa/config.ts`:
   Save-Data, or an effective connection of 2G): no prefetch; the download
   starts only once both ends are chosen, with its size on screen. The
-  overview map stays, with a button «Дэлгэрэнгүй газрын зураг харах (0.5 МБ)»
+  overview map stays, with the button «Дэлгэрэнгүй зураг харах (0.5 МБ)»
   that loads MapLibre on request (`MAP_DOWNLOAD_BYTES` = 464 000: engine
-  chunk 303 KB, MapLibre's worker 151 KB, stylesheet 10 KB, gzip -9 of the
-  2026-12-08 build; re-measure when the engine chunk changes).
+  chunk 303 KB, MapLibre's worker 151 KB, stylesheet 10 KB, gzip -9;
+  re-measured on the round-4 build of 2026-12-08, 463 955 bytes;
+  re-measure when the engine chunk changes).
+- **Early road-network request** (`index.html`, `src/routing/early.ts`):
+  when the hash already names both ends, an inline script in `index.html`
+  asks for `GRAPH_FILE` at low priority before the app's code has loaded
+  (`window.zamchGraph`). `RoutingClient.load` reads that response on the
+  page and transfers the buffer to the worker (`'graph'`, with
+  `'graph-progress'` messages for progress and stalls), so the file is
+  requested once. An early request that fails fails the load as a normal
+  one would; a retry downloads normally. On a 1.6 Mbps phone it moved the
+  download's start from 2.0 s to 0.2 s and the first answer from 12.2 s to
+  11.6 s: the file's size, not its start, is the cost.
+- **The clock moves** (`controller.ts` `tick`): every minute and when the
+  page is shown again. Departure hours that have gone by leave the ranking;
+  a departure that has gone by (the default next hour, or a link's time)
+  moves to the next whole hour and is announced; the results redraw only
+  when a :00 or :30 boundary is crossed or the grid loses an hour. Shown
+  again more than an hour after the forecast was fetched, a new forecast is
+  asked for while the current one stays on screen.
+- **Recent trips** (`recent.ts`): a trip from «Миний байршил» is kept and
+  listed under its place's name, and opening it names the start by its
+  place, as the list does; entries kept as «X (миний байршил)» by earlier
+  versions are read under the plain name.
+
 - **Results ↔ map** (`src/app/focus.ts`, ≥ 1024 px): results rows, strip
   segments, hazard chips and fuel rows call `setRouteFocus({fromM, toM?})` on
   hover or focus (the timeline, strip text and fuel list are one tab stop
@@ -344,6 +419,24 @@ drawn on the device from the page's own font (no glyph files). See
   settlement's own stop folds into the end row instead of being passed. The own position stays «Миний байршил» with the finest
   place as its subtitle («Зайсан, Хан-Уул дүүрэг, Улаанбаатар»); shared text
   and the page title use the same rule: «Улаанбаатар (миний байршил)».
+- **Temperature along the route** (`results/logic.ts` `tempAlong`): the
+  profile draws it straight between forecast points by distance, each
+  point read at the time it is passed, with a dot at each point; the
+  extremes it names are forecast points (`tempExtremes`), with the place
+  the point stands for or the nearest stop within 10 km (`pointPlace`).
+  The plan's own figures (`minTemp`, the hazard stretches, the departure
+  ranking) still read each sample's nearest point at the sample's time
+  (`evaluate.ts`), so the summary's «Хамгийн хүйтэн» can be up to a degree
+  colder than the profile's coldest forecast point; the profile says
+  «Урьдчилсан мэдээ авсан газруудаас хамгийн хүйтэн нь …» for that reason.
+- **Summary space** (`results/Summary.tsx`): before the answer the summary
+  holds the slots the inputs predict (paved comparison, snap notes,
+  forecast coverage, offline age, and the nonstop note of a trip whose ends
+  are over `LONG_TRIP_LINE_KM` apart, `mayRunLong`); once the forecast has
+  arrived or failed (`summary--settled`) no slot keeps extra height. Every
+  block is `--sum-gap` (16 px) apart in every state. Offline, the summary
+  always says how old the forecast is, and the dock says nothing more while
+  a plan is shown.
 
 ## Platform (`src/pwa`, CI)
 

@@ -41,6 +41,7 @@ import {
   PLACES_ERROR_OFFLINE,
   ROUTE_FAILURE,
   departureChanged,
+  departurePassed,
   forecastErrorText,
   forecastReady,
   graphErrorText,
@@ -134,6 +135,12 @@ export interface PlannerState {
   departure: number;
   /** The link's departure had already passed, so the next whole hour is used instead. */
   departureAdjusted: boolean;
+  /**
+   * The clock as the page last read it, unix seconds: read again every minute
+   * and when the page is shown again (tick), so an open plan never keeps a
+   * departure or a departure hour that has gone by (qa-2).
+   */
+  now: number;
   places: 'loading' | 'ready' | 'error';
   meta: DataMeta | null;
   from: EndpointState;
@@ -171,7 +178,7 @@ export type PlaceIndexLike = PlaceSearch & {
   pointNames?(p: LatLon, maxM?: number): Located[];
   /** placeSubtitle, told apart from a namesake's (src/places PlaceIndex.subtitle). */
   subtitle?(place: Place): string;
-  /** The place Enter picks: only a name the query spells out or begins (src/places PlaceIndex.bestMatch). */
+  /** The place Enter picks: only one the query names without doubt (src/places PlaceIndex.bestMatch). */
   bestMatch?(query: string): Place | undefined;
 };
 
@@ -261,6 +268,27 @@ const MAX_AUTO_RETRY_S = 30 * MINUTE;
 const DEPARTURE_ANNOUNCE_MS = 300;
 /** The connection dropping is announced after this pause, unless a failure has said it already. */
 export const OFFLINE_ANNOUNCE_MS = 1000;
+/** A page shown again asks for a new forecast once the one it has is older than this (the on-device cache's own window). */
+export const FORECAST_FRESH_S = HOUR;
+/**
+ * What the page shows from the clock changes only at :00 and :30 (departure
+ * times every 30 minutes, the 30-minute grace, day words at midnight), so
+ * the minute tick redraws the plan only when it crosses one of them.
+ */
+const NOW_STEP_S = 30 * MINUTE;
+/** The half-hour step a clock time falls in. */
+const nowStep = (t: number): number => Math.floor(t / NOW_STEP_S);
+
+/**
+ * An end as the recent list keeps it. A position from this device goes by
+ * its place («Улаанбаатар», not «Улаанбаатар (миний байршил)»): opened again
+ * later, it is where the person was then (qa-15).
+ */
+export function recentLabel(e: Endpoint): string {
+  if (e.label !== MY_POSITION) return e.plainLabel;
+  const own = ` (${MY_POSITION.toLowerCase()})`;
+  return e.plainLabel.endsWith(own) ? e.plainLabel.slice(0, -own.length) : formatCoord(e.lat, e.lon);
+}
 
 export function errorKind<K extends string>(err: unknown, kinds: readonly K[], fallback: K): K {
   if (err && typeof err === 'object' && 'kind' in err) {
@@ -384,6 +412,8 @@ export class PlannerController {
   private offlineTimer: ReturnType<typeof setTimeout> | undefined;
   private lastProgressAt = 0;
   private disposed = false;
+  /** The departure moved because the clock passed it (tick), not because the person chose another. */
+  private departurePassed = false;
 
   constructor(deps: PlannerDeps) {
     this.deps = deps;
@@ -391,6 +421,7 @@ export class PlannerController {
       inputs: EMPTY_INPUTS,
       departure: nextWholeHour(deps.now()),
       departureAdjusted: false,
+      now: deps.now(),
       places: 'loading',
       meta: null,
       from: { status: 'empty' },
@@ -474,6 +505,43 @@ export class PlannerController {
    */
   markOwnPosition(ref: EndpointRef, nearby: string): void {
     this.ownPositions.set(refToParam(ref), nearby);
+  }
+
+  /**
+   * A trip opened again from the recent list starts where the person was
+   * then, which is not «Миний байршил» now: the position goes by its place
+   * name, as the list shows it (qa-15). `param` as in the URL.
+   */
+  forgetOwnPosition(param: string): void {
+    this.ownPositions.delete(param);
+  }
+
+  /**
+   * The clock moved: every minute, and with `shown` when the page is shown
+   * again (qa-2). Departure hours that have gone by leave the ranking; a
+   * departure that has gone by (the default next whole hour, or a link's
+   * time) moves to the next whole hour and is said; shown again more than an
+   * hour after the forecast was fetched, a new forecast is asked for (the
+   * current one stays on screen meanwhile).
+   */
+  tick(shown = false): void {
+    if (this.disposed) return;
+    const now = this.deps.now();
+    const gone = now - PAST_GRACE_S;
+    let ranking = this.state.ranking;
+    if (ranking.status === 'ok' && ranking.options.some((o) => o.departure < gone)) {
+      const options = ranking.options.filter((o) => o.departure >= gone);
+      ranking = { status: 'ok', options, best: this.deps.bestDepartures(options, BEST_COUNT) };
+    }
+    if (ranking !== this.state.ranking || nowStep(now) !== nowStep(this.state.now)) this.set({ now, ranking });
+    if (this.state.departure < gone) {
+      this.departurePassed = true;
+      this.reconcile();
+    }
+    const f = this.state.forecast;
+    if (shown && f.status === 'ok' && this.state.online && now - f.forecast.fetchedAt > FORECAST_FRESH_S) {
+      this.refreshForecast();
+    }
   }
 
   /** The browser's online/offline events. What failed for lack of a connection is tried again. */
@@ -747,7 +815,9 @@ export class PlannerController {
     const past = inputs.t !== null && inputs.t < now - PAST_GRACE_S;
     const departure = inputs.t !== null && !past ? inputs.t : nextWholeHour(now);
     const departureMoved = departure !== this.state.departure;
-    this.set({ from, to, departure, departureAdjusted: past });
+    const passed = this.departurePassed;
+    this.departurePassed = false;
+    this.set({ from, to, departure, departureAdjusted: past, now });
 
     const key =
       from.status === 'ok' && to.status === 'ok' ? `${refKey(inputs.a)}|${refKey(inputs.b)}|${inputs.p}` : null;
@@ -771,19 +841,23 @@ export class PlannerController {
     } else if (departureMoved && !this.state.rerouting) {
       // (While a new route is on its way, it is planned with this departure when it arrives.)
       this.computePlan();
-      this.announceDeparture();
+      this.announceDeparture(passed);
     }
   }
 
-  /** After a pause, say what the new departure means: when, arrival, the main finding. */
-  private announceDeparture(): void {
+  /**
+   * After a pause, say what the new departure means: when, arrival, the main
+   * finding; `passed`: the clock went past the previous one.
+   */
+  private announceDeparture(passed = false): void {
     clearTimeout(this.departureTimer);
     const gen = this.generation;
     this.departureTimer = setTimeout(() => {
       const plan = this.state.plan;
       if (this.disposed || gen !== this.generation || !plan) return;
       const finding = this.deps.describePlan?.(plan, this.state) ?? null;
-      this.deps.announce(departureChanged(plan.departure, plan.arrival, this.deps.now(), finding));
+      const say = passed ? departurePassed : departureChanged;
+      this.deps.announce(say(plan.departure, plan.arrival, this.deps.now(), finding));
     }, DEPARTURE_ANNOUNCE_MS);
   }
 
@@ -929,8 +1003,8 @@ export class PlannerController {
         a: refToParam(from.ref),
         b: refToParam(to.ref),
         p: profile,
-        aLabel: from.plainLabel,
-        bLabel: to.plainLabel,
+        aLabel: recentLabel(from),
+        bLabel: recentLabel(to),
         at: this.deps.now(),
       });
     } catch {

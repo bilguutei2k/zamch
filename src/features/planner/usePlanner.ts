@@ -19,6 +19,9 @@ import { coverage, headline } from './results/summary-logic';
 
 let controller: PlannerController | null = null;
 
+/** How often the open page reads the clock again. */
+const CLOCK_MS = 60_000;
+
 function defer(fn: () => void): void {
   // Let the plan paint first; ranking is the heaviest synchronous step.
   setTimeout(fn, 30);
@@ -69,6 +72,15 @@ export function getPlanner(): PlannerController {
     });
     window.addEventListener('online', () => c.setOnline(true));
     window.addEventListener('offline', () => c.setOnline(false));
+    // The page's clock: every minute while it is seen, and at once when it is
+    // shown again (a phone restoring the tab hours later), so an open plan
+    // never keeps a departure that has gone by (qa-2).
+    setInterval(() => {
+      if (document.visibilityState !== 'hidden') c.tick();
+    }, CLOCK_MS);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') c.tick(true);
+    });
     // The country outline (shared with the map, fetched once) replaces the
     // bounding box in «is this point in Mongolia». Without it the box is used.
     const useOutline = () =>

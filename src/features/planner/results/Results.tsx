@@ -57,7 +57,7 @@ export function Results({ state, route, plan, c, onDeparture }: Props) {
 
   return (
     <div class="results">
-      <TripStrip plan={plan} route={route.route} forecastOk={forecastOk} now={now} />
+      <TripStrip plan={plan} route={route.route} forecast={state.forecast.status} coverage={cov} now={now} />
       <Departures
         ranking={state.ranking}
         forecast={state.forecast}
@@ -86,6 +86,7 @@ export function Results({ state, route, plan, c, onDeparture }: Props) {
           forecastLoaded: forecastOk,
           coverage: cov,
           snap: route.route.snap,
+          paved: state.inputs.p === 'paved',
           // The share sheet carries the link separately.
           url: '',
         })}

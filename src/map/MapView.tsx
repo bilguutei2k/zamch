@@ -40,8 +40,9 @@ import { formatMB } from '../lib/format';
 import { isLowData, type ConnectionHint } from '../pwa/config';
 import type { EngineStatus, MapEngine, ViewState } from './engine';
 import { legendFacts, smallRings } from './data';
-import { fitInsets, fittedZoom, TILES_MINZOOM } from './fit';
+import { TILES_MINZOOM, viewZoom, ZOOM_CONTROLS_PX } from './fit';
 import type { Box } from './labels';
+import { FIT_MAX_ZOOM, homeView, tripView } from './layout';
 import { Legend } from './Legend';
 import { loadOutline } from './outline';
 import { Overview } from './Overview';
@@ -95,6 +96,27 @@ export const REFIT_LABEL = 'Замыг бүтнээр нь харах';
 
 /** Longest wait for the forecast before the detail map starts anyway, ms. */
 const SETTLE_WAIT_MS = 8000;
+
+/** The button in the strip under the overview that fetches the detail map. */
+export const MORE_LABEL = 'Дэлгэрэнгүй зураг харах';
+
+/** How long the detail map takes to fade in over the overview, ms (map.css). */
+const FADE_MS = 150;
+
+/**
+ * Where no detail map is coming (offline, no WebGL, data saver), the overview
+ * zooms in no further than this: without streets, a town-sized view is an
+ * empty box; this keeps the roads around it in view.
+ */
+const OVERVIEW_MAX_ZOOM = 9;
+
+function reducedMotionNow(): boolean {
+  try {
+    return matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
 
 function lowData(): boolean {
   try {
@@ -318,6 +340,8 @@ export function MapView({
   const [asked, setAsked] = useState(false);
   const [low] = useState(lowData);
   const coarse = useMedia('(pointer: coarse)');
+  // The detail map has zoom buttons where there is a mouse or a trackpad (engine.ts).
+  const fine = useMedia('(any-pointer: fine)');
   const dockH = useDockOverlap(mapRef);
   const linked = useMedia(LINKED_QUERY);
   const linkedRef = useRef(linked);
@@ -367,9 +391,10 @@ export function MapView({
   // whole route fits only below TILES_MINZOOM: there it draws the same outline, no tiles.
   const route = trip?.route ?? null;
   const overviewEnough = useMemo(() => {
-    if (!coarse || !route || size.w === 0 || size.h === 0) return false;
-    const bottom = { top: 0, right: 0, bottom: dockH, left: 0 };
-    return fittedZoom(route.bbox, size.w, size.h, fitInsets(size.w, size.h, bottom)) < TILES_MINZOOM;
+    if (!coarse || !trip || size.w === 0 || size.h === 0) return false;
+    const overlay = { top: 0, right: 0, bottom: dockH, left: 0 };
+    return viewZoom(tripView({ trip, from, to, width: size.w, height: size.h, overlay, controls: 0 })) < TILES_MINZOOM;
+    // The route decides, not the plan's times.
   }, [coarse, route, size.w, size.h, dockH]);
   const auto = !low && !overviewEnough;
 
@@ -476,25 +501,30 @@ export function MapView({
   useEffect(() => engine.current?.setInsets(insets), [insets, detail]);
 
   const vars = useMemo(() => paletteVars(theme), [theme]);
-  const overview = !showDetail && !!outline && size.w > 0 && size.h > 0;
+  // The detail map fades in over the overview (instantly under reduced motion); the overview
+  // stays under it until the fade is over.
+  const [fading, setFading] = useState(false);
+  useEffect(() => {
+    if (!showDetail) return;
+    setFading(true);
+    const t = setTimeout(() => setFading(false), reducedMotionNow() ? 0 : FADE_MS + 50);
+    return () => clearTimeout(t);
+  }, [showDetail]);
+  const overview = (!showDetail || fading) && !!outline && size.w > 0 && size.h > 0;
   const facts = useMemo(() => (trip ? legendFacts(trip.route, trip.spans, KIND_ORDER) : null), [trip]);
   const legendShown = !!facts && (showDetail || overview);
-  // The detail map is on its way by itself: the strip under the map holds the detail map's
-  // keys and credits (hidden) from the start, so it keeps its height when the map swaps.
-  const expectDetail = !!trip && auto && online && hasWebGL2() && (detail === 'off' || detail === 'loading');
-  const holdDetail = showDetail || expectDetail;
-  const detailKey = useMemo(
-    () =>
-      trip && holdDetail
-        ? { zoom: showDetail ? view.zoom : -1, fuel: trip.fuel.length > 0, rings: smallRings(trip.stops) }
-        : null,
-    [trip, holdDetail, showDetail, view.zoom],
-  );
   const offer = !!trip && online && !asked && !auto && detail === 'off';
+  // The detail map is on its way (by itself, or the reader may ask for it): the strip under the
+  // map holds the detail map's keys and credits (hidden) from the start, so it keeps its height
+  // when the map swaps.
+  const expectDetail = !!trip && online && hasWebGL2() && (auto || offer) && (detail === 'off' || detail === 'loading');
+  const holdDetail = showDetail || expectDetail;
+  // The zoom buttons' column (a mouse) is kept free on the overview too while the detail map may come.
+  const controls = fine && !!trip && (holdDetail || detail === 'loading' || detail === 'lost') ? ZOOM_CONTROLS_PX : 0;
+
   const note = trip && !showDetail ? (!online && detail === 'off' ? NOTE.offline : NOTE[detail]) : undefined;
   const noteShown = note && (overview || outlineFailed) ? note : null;
-  const [noteRef, noteBox] = useOverlayBox<HTMLDivElement>(noteShown ?? offer);
-
+  const [noteRef, noteBox] = useOverlayBox<HTMLDivElement>(noteShown);
   const insetBottom = Math.max(noteBox ? size.h - noteBox.y0 : 0, dockH);
 
   const obstacles = useMemo(() => {
@@ -502,50 +532,80 @@ export function MapView({
     if (dockH > 0 && size.w > 0) out.push({ x0: 0, y0: size.h - dockH, x1: size.w, y1: size.h });
     return out;
   }, [noteBox, dockH, size.w, size.h]);
+
+  // The overview's view: the whole country, or the route fitted as the detail map fits it
+  // (layout.ts tripView). Where no detail map is coming, it does not zoom in as far: without
+  // streets, a town-sized view would be an empty box.
+  const ovView = useMemo(() => {
+    if (!outline || size.w === 0 || size.h === 0) return null;
+    if (!trip) return homeView(outline, size.w, size.h);
+    return tripView({
+      trip,
+      from,
+      to,
+      width: size.w,
+      height: size.h,
+      overlay: { top: 0, right: 0, bottom: insetBottom, left: 0 },
+      controls,
+      maxZoom: holdDetail || detail === 'loading' ? FIT_MAX_ZOOM : OVERVIEW_MAX_ZOOM,
+    });
+    // The route and the ends decide, not the plan's times; fontsReady: end labels measured again.
+  }, [outline, route, from, to, size.w, size.h, insetBottom, controls, holdDetail, detail, fontsReady]);
+  const ovZoom = ovView ? viewZoom(ovView) : 0;
+
+  const detailKey = useMemo(
+    () =>
+      trip ? { zoom: showDetail ? view.zoom : ovView ? ovZoom : -1, fuel: trip.fuel.length > 0, rings: smallRings(trip.stops) } : null,
+    [trip, showDetail, view.zoom, ovView, ovZoom],
+  );
   const [attrRef, attrWidth] = useWidthVar<HTMLParagraphElement>(holdDetail);
   const refitShown = showDetail && !view.whole;
+  // Once offered, the button's place in the strip is kept (hidden) while the map loads, so nothing moves.
+  const offeredOnce = useRef(false);
+  if (offer) offeredOnce.current = true;
+  const moreSlot = !!trip && offeredOnce.current;
 
   const refit = () => {
     engine.current?.fitTrip();
     // The button goes once the route is back in view; focus stays on the map, not on nothing.
     canvas.current?.querySelector<HTMLElement>('.maplibregl-canvas')?.focus();
   };
+  const home = !trip && !(from && to);
 
   return (
-    <div class="map" style={dockH > 0 ? { ...vars, '--map-dock': `${dockH}px` } : vars} data-detail={detail}>
+    <div
+      class={home ? 'map map--home' : 'map'}
+      style={dockH > 0 ? { ...vars, '--map-dock': `${dockH}px` } : vars}
+      data-detail={detail}
+    >
       <div class="map__stage" ref={mapRef}>
-        <div class={showDetail ? 'map__canvas' : 'map__canvas map__canvas--hidden'} ref={canvas} />
-        {overview && outline && (
-          <div class="map__overview" role="img" aria-label={describe(from, to, !!trip)}>
+        {overview && outline && ovView && (
+          <div class="map__overview" role={showDetail ? undefined : 'img'} aria-label={showDetail ? undefined : describe(from, to, !!trip)} aria-hidden={showDetail ? 'true' : undefined}>
             <Overview
               outline={outline}
               places={places}
               from={!trip && preview?.field === 'from' ? preview.end : from}
               to={!trip && preview?.field === 'to' ? preview.end : to}
               trip={trip}
+              view={ovView}
+              zoom={ovZoom}
               width={size.w}
               height={size.h}
               obstacles={obstacles}
-              insetTop={0}
-              insetBottom={insetBottom}
+              controls={controls}
               fontsReady={fontsReady}
             />
           </div>
         )}
+        <div class={showDetail ? 'map__canvas' : 'map__canvas map__canvas--hidden'} ref={canvas} />
         {!showDetail && !outline && outlineFailed && (
           <p class="map__fallback">
             {online ? 'Газрын зургийг татаж чадсангүй.' : 'Газрын зургийг интернэтгүй үед харуулах боломжгүй.'}
           </p>
         )}
-        {(noteShown || offer) && (
+        {noteShown && (
           <div class="map__note" ref={noteRef}>
-            {noteShown ? (
-              <p>{noteShown}</p>
-            ) : (
-              <button type="button" class="map__more" onClick={() => setAsked(true)}>
-                Дэлгэрэнгүй газрын зураг харах ({formatMB(MAP_DOWNLOAD_BYTES)})
-              </button>
-            )}
+            <p>{noteShown}</p>
           </div>
         )}
         {refitShown && (
@@ -556,28 +616,41 @@ export function MapView({
       </div>
       <div
         // Both ends chosen: a row of keys is held before the route arrives, so the strip does not grow then.
-        class={`map__foot${legendShown ? ' map__foot--keyed' : ''}${from && to ? ' map__foot--trip' : ''}`}
+        class={`map__foot${legendShown ? ' map__foot--keyed' : ''}${from && to ? ' map__foot--trip' : ''}${moreSlot ? ' map__foot--more' : ''}`}
         style={attrWidth ? { '--attr-w': attrWidth } : undefined}
       >
         {legendShown && <Legend facts={facts!} detail={detailKey} />}
+        {moreSlot && (
+          <button
+            type="button"
+            class={offer ? 'map__more' : 'map__more map__more--held'}
+            onClick={() => setAsked(true)}
+            aria-hidden={offer ? undefined : 'true'}
+            tabIndex={offer ? undefined : -1}
+          >
+            {MORE_LABEL} ({formatMB(MAP_DOWNLOAD_BYTES)})
+          </button>
+        )}
         <p class="map__attr" ref={attrRef}>
-          ©{' '}
-          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">
-            OpenStreetMap
-          </a>
           {holdDetail && (
+            // The tiles' credits come first and are held (hidden) until the detail map shows,
+            // so «© OpenStreetMap» stays flush right in every state.
             <span class={showDetail ? undefined : 'map__attr-held'} aria-hidden={showDetail ? undefined : 'true'}>
-              {' '}
-              ·{' '}
-              <a href="https://openfreemap.org" target="_blank" rel="noopener">
+              <a href="https://openfreemap.org" target="_blank" rel="noopener" tabIndex={showDetail ? undefined : -1}>
                 OpenFreeMap
               </a>{' '}
               ·{' '}
-              <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">
+              <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener" tabIndex={showDetail ? undefined : -1}>
                 OpenMapTiles
-              </a>
+              </a>{' '}
+              ·{' '}
             </span>
           )}
+          {/* «©» never ends a line apart from its name. */}
+          ©{'\u00a0'}
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">
+            OpenStreetMap
+          </a>
         </p>
       </div>
     </div>

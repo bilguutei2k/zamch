@@ -3,14 +3,22 @@
  * so they win over the first version of these rules in results.css whatever
  * the order the two files load in.
  *
- * Below 1024 px the map sits right under the summary. The parts that arrive
- * after the first paint have slots in rem (so they grow with the reader's
- * text size), sized for the usual answer at each width: the hold
- * (SummaryHold) and a usual answer have the same height, the map does not
- * move, and no blank band is left under the answer. A longer answer (several
- * conditions, a forecast from the stored copy, a place the road ends short
- * of) grows the summary by a line or two, once.
+ * Below 1024 px the map sits right under the summary. While the answer is
+ * on its way, the parts that arrive later have slots in rem (so they grow
+ * with the reader's text size), sized for the usual answer at each width:
+ * the hold (SummaryHold) and a usual answer have the same height, and the
+ * map does not move. Once the forecast has come or failed
+ * (.summary--settled) nothing more is coming and the slots let go: each
+ * block is as tall as its text, and the blocks are always --sum-gap apart,
+ * so no blank band is left under a shorter answer. A longer answer (several
+ * conditions, a place the road ends short of) grows the summary by a line
+ * or two, once.
  */
+
+.summary {
+  /* The one distance between the summary's blocks, in every state and at every width. */
+  --sum-gap: var(--s4);
+}
 
 /* Arrival: the label with its day («Хүрэх: маргааш»), then the time on a
    line of its own. The arrival in Ховд time sits at the end of the label's
@@ -47,11 +55,15 @@
   font: 600 2.75rem/1.1 var(--font);
 }
 
+/* Two columns that start at the same x whatever the values («—», «9 км»,
+   «1682 км»), so nothing moves sideways when the route arrives. */
 .summary .summary__nums {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  /* Under half the width for the first column, so very large text still
+     leaves the second one room. */
+  grid-template-columns: minmax(min(7.5rem, 45%), max-content) minmax(0, 1fr);
   gap: var(--s2) var(--s6);
-  margin-top: var(--s3);
+  margin-top: var(--sum-gap);
 }
 
 .summary .summary__nums dt {
@@ -62,10 +74,12 @@
 .summary .summary__nums dd {
   margin: 0;
   font: 600 var(--t-l) var(--font);
+  /* «11 цаг 23 мин» wraps after «цаг» when large text leaves the column too narrow. */
+  white-space: normal;
 }
 
 .summary .summary__notes {
-  margin-top: var(--s2);
+  margin-top: var(--sum-gap);
   font: 400 var(--t-s) var(--font);
   color: var(--ink-2);
 }
@@ -74,10 +88,17 @@
   display: none;
 }
 
-.summary.summary--paved .summary__notes,
-.summary.summary--snap1 .summary__notes,
-.summary.summary--snap2 .summary__notes {
+/* A held note keeps its slot while empty (the hold, the dashes). */
+.summary.summary--long:not(.summary--settled) .summary__notes,
+.summary.summary--paved:not(.summary--settled) .summary__notes,
+.summary.summary--snap1:not(.summary--settled) .summary__notes,
+.summary.summary--snap2:not(.summary--settled) .summary__notes {
   display: block;
+}
+
+.summary .summary__notes p {
+  margin: 0;
+  text-wrap: pretty;
 }
 
 .summary .summary__notes p + p {
@@ -85,7 +106,7 @@
 }
 
 .summary .summary__facts {
-  margin-top: var(--s3);
+  margin-top: var(--sum-gap);
   font: 400 var(--t-s) var(--font);
   color: var(--ink-2);
 }
@@ -111,7 +132,7 @@
 }
 
 .summary .summary__wx {
-  margin-top: var(--s4);
+  margin-top: var(--sum-gap);
 }
 
 .summary .summary__wx .meta,
@@ -179,7 +200,7 @@
 
 .summary .summary__status {
   align-self: start;
-  margin-top: var(--s3);
+  margin-top: var(--sum-gap);
 }
 
 /* A final state (the planner page writes it as a Notice: no route, the road
@@ -196,24 +217,35 @@
 }
 
 /*
- * Slot sizes, for the usual answer. A line of small text is 1.25rem, of body
- * text 1.5rem. Phones first; then 480–759 px, 760–1023 px (the 680 px
- * measure) and the column beside the map from 1024 px (440 px, 520 px from
- * 1280 px), where the results below the summary are what would move.
+ * Slot sizes for the usual answer, held until the forecast has come or
+ * failed. A line of small text is 1.25rem, of body text 1.5rem; each note
+ * counts the --s1 before it, and the first gives it back. Phones first;
+ * then 480–759 px, 760–1023 px (the 680 px measure) and the column beside
+ * the map from 1024 px (440 px, 520 px from 1280 px), where the results
+ * below the summary are what would move.
  */
 .summary {
-  /* Paved comparison: three lines. */
-  --sum-paved: 3.75rem;
-  /* One snap note («Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай, …»), with the gap before it: two lines. */
+  /* The nonstop note of a long trip: two lines. */
+  --sum-long: calc(2.5rem + var(--s1));
+  /* Paved comparison: two lines. */
+  --sum-paved: calc(2.5rem + var(--s1));
+  /* One snap note («Богдхан уул: хамгийн ойрын зам 4 км зайтай. Зам хүртэлх …»): two lines. */
   --sum-snap: calc(2.5rem + var(--s1));
   /* Surfaces, each whole: two lines (two or three of them side by side). */
   --sum-surface: 2.5rem;
   /* The forecast's finding: two lines of headline and one of extremes. */
-  --sum-wx: calc(3rem + var(--s1) + 1.25rem);
+  --sum-headline: 3rem;
+  --sum-wx: calc(var(--sum-headline) + var(--s1) + 1.25rem);
 }
 
-.summary .summary__notes {
-  min-height: calc(var(--sum-paved-on, 0rem) + var(--sum-snap-on, 0rem) + var(--sum-snap-first, 0rem));
+.summary:not(.summary--settled) .summary__notes {
+  min-height: calc(
+    var(--sum-long-on, 0rem) + var(--sum-paved-on, 0rem) + var(--sum-snap-on, 0rem) - var(--s1)
+  );
+}
+
+.summary--long {
+  --sum-long-on: var(--sum-long);
 }
 
 .summary--paved {
@@ -228,17 +260,11 @@
   --sum-snap-on: calc(2 * var(--sum-snap));
 }
 
-/* Without the paved comparison the first note has no gap before it. */
-.summary--snap1:not(.summary--paved),
-.summary--snap2:not(.summary--paved) {
-  --sum-snap-first: calc(-1 * var(--s1));
-}
-
-.summary .summary__facts {
+.summary:not(.summary--settled) .summary__facts {
   min-height: calc(1.25rem + 2px + var(--sum-surface));
 }
 
-.summary .summary__wx {
+.summary:not(.summary--settled) .summary__wx {
   min-height: calc(var(--sum-wx) + var(--sum-coverage-on, 0rem) + var(--sum-offline-on, 0rem));
 }
 
@@ -252,28 +278,30 @@
   --sum-coverage-on: calc(3.75rem + var(--s1));
 }
 
+/* Measured with the usual answers (Улаанбаатар to Мөрөн, Өлгий, across the city, a paved choice). */
 @media (min-width: 480px) {
   .summary {
-    --sum-paved: 2.5rem;
+    --sum-long: calc(1.25rem + var(--s1));
     --sum-surface: 1.25rem;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 1023.98px) {
+  .summary {
+    --sum-headline: 1.5rem;
   }
 }
 
 @media (min-width: 760px) and (max-width: 1023.98px) {
   .summary {
+    --sum-paved: calc(1.25rem + var(--s1));
     --sum-snap: calc(1.25rem + var(--s1));
   }
 }
 
-/* The 440 px column: two surfaces take two lines. */
-@media (min-width: 1024px) and (max-width: 1279.98px) {
+/* The column beside the map (440 px, 520 px from 1280 px): two surfaces share a line, three take two. */
+@media (min-width: 1024px) {
   .summary {
-    --sum-surface: 2.5rem;
-  }
-}
-
-@media (min-width: 1280px) {
-  .summary {
-    --sum-snap: calc(1.25rem + var(--s1));
+    --sum-long: calc(2.5rem + var(--s1));
   }
 }

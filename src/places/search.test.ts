@@ -97,9 +97,9 @@ describe('PlaceIndex.search', () => {
     for (const [q, expected] of Object.entries(cases)) expect([q, top(q)]).toEqual([q, expected]);
   });
 
-  it('finds Хөвсгөл for khovsgol, hovsgol and huvsgul, and its aimag centre after it', () => {
+  it('reads khovsgol, hovsgol, huvsgul as the aimag Хөвсгөл: its centre, its lake, then the soum of that name', () => {
     for (const q of ['khovsgol', 'hovsgol', 'huvsgul', 'Ховсгол', 'Хөвсгөл']) {
-      expect(names(q, 3)).toEqual(['Хөвсгөл', 'Хөвсгөл нуур', 'Мөрөн']);
+      expect(names(q, 3)).toEqual(['Мөрөн', 'Хөвсгөл нуур', 'Хөвсгөл']);
     }
   });
 
@@ -350,9 +350,10 @@ describe('PlaceIndex.search: kind words, numbers, weak matches (qa-4, qa-5, desi
   });
 
   it('puts the place of the kind the word names first', () => {
-    // «Хөвсгөл аймаг» is the aimag: its centre Мөрөн before the soum named Хөвсгөл.
-    expect(names('Хөвсгөл аймаг').slice(0, 2)).toEqual(['Мөрөн', 'Хөвсгөл']);
-    expect(names('Хөвсгөл').slice(0, 2)).toEqual(['Хөвсгөл', 'Хөвсгөл нуур']);
+    // «Хөвсгөл аймаг» is the aimag: its centre Мөрөн, its lake, then the soum named Хөвсгөл.
+    expect(names('Хөвсгөл аймаг')).toEqual(['Мөрөн', 'Хөвсгөл нуур', 'Хөвсгөл']);
+    // A soum centre is a soum centre: «Хөвсгөл сум» is the one in Дорноговь.
+    expect(top('Хөвсгөл сум')).toBe('Хөвсгөл');
     const idx = new PlaceIndex([
       place({ id: 'd', name: 'Сүхбаатар', kind: 'district', lat: 47.92, lon: 106.92, aimag: 'Улаанбаатар', soum: 'Сүхбаатар', rank: 30 }),
       place({ id: 'a', name: 'Сүхбаатар', kind: 'aimag', lat: 50.23, lon: 106.21, aimag: 'Сэлэнгэ', soum: 'Сүхбаатар', rank: 80 }),
@@ -446,6 +447,85 @@ describe('PlaceIndex.subtitle for destinations', () => {
     expect(idx.bestMatch('ULN')?.id).toBe('air');
     expect(idx.search('нисэх буудал').map((p) => p.id)).toContain('air');
     expect(idx.search('Хустай')[0].id).toBe('park');
+  });
+});
+
+describe('PlaceIndex: aimag and district names, exact letters, a missed vowel (review 4: qa-4, qa-14, design-phone-16)', () => {
+  const idx = new PlaceIndex([
+    place({ id: 'ub', name: 'Улаанбаатар', kind: 'capital', lat: 47.92, lon: 106.92, aimag: 'Улаанбаатар', rank: 100 }),
+    place({ id: 'muren', name: 'Мөрөн', kind: 'aimag', lat: 49.64, lon: 100.16, aimag: 'Хөвсгөл', soum: 'Мөрөн', rank: 90 }),
+    place({ id: 'muren2', name: 'Мөрөн', kind: 'town', lat: 47.38, lon: 110.29, aimag: 'Хэнтий', soum: 'Мөрөн', rank: 70 }),
+    place({ id: 'muren3', name: 'Мөрөн', kind: 'village', lat: 48.1, lon: 99.6, aimag: 'Архангай', soum: 'Тариат', rank: 45 }),
+    place({ id: 'lake', name: 'Хөвсгөл нуур', kind: 'lake', lat: 50.43114, lon: 100.16054, aimag: 'Хөвсгөл', soum: 'Алаг-Эрдэнэ', rank: 50 }),
+    place({ id: 'hatgal', name: 'Хатгал', kind: 'town', lat: 50.4414, lon: 100.1474, aimag: 'Хөвсгөл', soum: 'Алаг-Эрдэнэ', rank: 70 }),
+    place({ id: 'hovsgol', name: 'Хөвсгөл', kind: 'town', lat: 43.6, lon: 109.65, aimag: 'Дорноговь', soum: 'Хөвсгөл', rank: 70 }),
+    place({ id: 'uliastai', name: 'Улиастай', kind: 'aimag', lat: 47.74, lon: 96.84, aimag: 'Завхан', rank: 90 }),
+    place({ id: 'zavhan', name: 'Завхан', kind: 'town', lat: 49.3, lon: 93.6, aimag: 'Увс', soum: 'Завхан', rank: 70 }),
+    place({ id: 'sukh', name: 'Сүхбаатар', kind: 'aimag', lat: 50.23, lon: 106.21, aimag: 'Сэлэнгэ', soum: 'Сүхбаатар', rank: 90 }),
+    place({ id: 'baruun', name: 'Баруун-Урт', kind: 'aimag', lat: 46.68, lon: 113.28, aimag: 'Сүхбаатар', rank: 90 }),
+    place({ id: 'sukhd', name: 'Сүхбаатар', kind: 'district', lat: 47.92, lon: 106.92, aimag: 'Улаанбаатар', soum: 'Сүхбаатар', rank: 40 }),
+    place({ id: 'bzd', name: 'Баянзүрх', kind: 'district', lat: 47.92, lon: 106.98, aimag: 'Улаанбаатар', soum: 'Баянзүрх', rank: 40 }),
+    place({ id: 'bzs', name: 'Баянзүрх', kind: 'town', lat: 50.1, lon: 98.9, aimag: 'Хөвсгөл', soum: 'Баянзүрх', rank: 70 }),
+    place({ id: 'e1', name: 'Эрдэнэ', kind: 'town', lat: 47.7, lon: 107.6, aimag: 'Төв', soum: 'Эрдэнэ', rank: 70 }),
+    place({ id: 'e2', name: 'Эрдэнэ', kind: 'town', lat: 44.4, lon: 111.1, aimag: 'Дорноговь', soum: 'Эрдэнэ', rank: 70 }),
+    place({ id: 'bukh', name: 'Бөхмөрөн', kind: 'town', lat: 49.68, lon: 90.15, aimag: 'Увс', soum: 'Бөхмөрөн', rank: 70 }),
+    place({ id: 'morin', name: 'Морингийн даваа', kind: 'pass', lat: 47.85, lon: 106.75, aimag: 'Улаанбаатар', rank: 25 }),
+    place({ id: 'mort', name: 'Чингис хааны морьт хөшөө', kind: 'sight', lat: 47.81, lon: 107.53, aimag: 'Улаанбаатар', rank: 35 }),
+  ]);
+  const ids = (q: string, limit?: number) => idx.search(q, limit).map((p) => p.id);
+
+  it('leads an aimag name with its centre, its namesake lake and the settlement it is reached from, then the namesake soum', () => {
+    expect(ids('хөвсгөл')).toEqual(['muren', 'lake', 'hatgal', 'hovsgol']);
+    expect(ids('khovsgol')).toEqual(['muren', 'lake', 'hatgal', 'hovsgol']);
+    // The order holds while the name is typed, once four letters name only one aimag.
+    expect(ids('хөвс')).toEqual(['muren', 'lake', 'hatgal', 'hovsgol']);
+    expect(ids('завхан')).toEqual(['uliastai', 'zavhan']);
+  });
+
+  it('puts a city of the very name first, then the aimag centre, the district, the soum', () => {
+    expect(ids('сүхбаатар')).toEqual(['sukh', 'baruun', 'sukhd']);
+    expect(ids('Сүхбаатар аймаг')[0]).toBe('baruun');
+  });
+
+  it('puts a district of the capital above the soums named like it', () => {
+    expect(ids('баянзүрх')).toEqual(['bzd', 'bzs']);
+    expect(ids('Баянзүрх сум')).toEqual(['bzs', 'bzd']);
+  });
+
+  it('ranks the letters as typed above ө read as о', () => {
+    expect(ids('мөр')).toEqual(['muren', 'muren2', 'muren3', 'bukh', 'morin', 'mort']);
+    // Plain о says nothing: rank decides.
+    expect(ids('мор').slice(0, 3)).toEqual(['muren', 'muren2', 'muren3']);
+    expect(ids('мор')).toContain('morin');
+  });
+
+  it('finds a well-known short name with one vowel missed', () => {
+    expect(ids('мөрн')).toEqual(['muren', 'muren2']);
+    expect(ids('морн')).toEqual(['muren', 'muren2']);
+    expect(ids('хтгл')).toEqual([]);
+  });
+
+  it('chooses on Enter only a place the query names without doubt', () => {
+    expect(idx.bestMatch('Мөрөн')?.id).toBe('muren');
+    expect(idx.bestMatch('Баянзүрх')?.id).toBe('bzd');
+    expect(idx.bestMatch('Баянзүрх сум')?.id).toBe('bzs');
+    expect(idx.bestMatch('Хөвсгөл аймаг')?.id).toBe('muren');
+    expect(idx.bestMatch('Хөвсгөл аймгийн төв')?.id).toBe('muren');
+    expect(idx.bestMatch('Хатгал')?.id).toBe('hatgal');
+    // An aimag's name, a name two soum centres share, a name only begun: the list.
+    expect(idx.bestMatch('Хөвсгөл')).toBeUndefined();
+    expect(idx.bestMatch('Сүхбаатар')).toBeUndefined();
+    expect(idx.bestMatch('Завхан')).toBeUndefined();
+    expect(idx.bestMatch('Эрдэнэ')).toBeUndefined();
+    expect(idx.bestMatch('Мөр')).toBeUndefined();
+    expect(idx.bestMatch('мөрн')).toBeUndefined();
+  });
+
+  it('names the settlement a lake is reached from', () => {
+    expect(idx.subtitle(idx.byId('lake')!)).toBe('Нуур, Хатгал орчмоос, Хөвсгөл аймаг');
+    expect(idx.lakeAccess(idx.byId('lake')!)?.id).toBe('hatgal');
+    const far = new PlaceIndex([place({ id: 'l', name: 'Увс нуур', kind: 'lake', lat: 50.12, lon: 92.39, aimag: 'Увс', soum: 'Тариалан' }), place({ id: 't', name: 'Тариалан', kind: 'town', lat: 49.6, lon: 91.8, aimag: 'Увс', soum: 'Тариалан', rank: 70 })]);
+    expect(far.subtitle(far.byId('l')!)).toBe('Нуур, Тариалан сум, Увс аймаг');
   });
 });
 

@@ -278,12 +278,12 @@ const EDGES: Record<HazardKind, { start: [string, string]; end: [string, string]
     start: ['Цасан шуурга эхэлнэ', 'Хүчтэй цасан шуурга эхэлнэ'],
     end: ['Цасан шуурга намдана', 'Хүчтэй цасан шуурга намдана'],
   },
-  wind: { start: ['Салхи ширүүснэ', 'Салхи маш хүчтэй ширүүснэ'], end: ['Салхи намдана', 'Салхи намдана'] },
+  wind: { start: ['Салхи ширүүснэ', 'Салхи эрс ширүүснэ'], end: ['Салхи намдана', 'Салхи намдана'] },
   snow: { start: ['Цас орж эхэлнэ', 'Их цас орж эхэлнэ'], end: ['Цас орохоо болино', 'Цас орохоо болино'] },
-  cold: { start: ['Их хүйтэн эхэлнэ', 'Хэт хүйтэн эхэлнэ'], end: ['Их хүйтэн дуусна', 'Хэт хүйтэн дуусна'] },
+  cold: { start: ['Их хүйтэн эхэлнэ', 'Хэт хүйтэн эхэлнэ'], end: ['Хүйтэн суларна', 'Хүйтэн суларна'] },
   dark: { start: ['Харанхуй болно', 'Харанхуй болно'], end: ['Үүр цайна', 'Үүр цайна'] },
   visibility: {
-    start: ['Үзэгдэх орчин муудна', 'Үзэгдэх орчин маш муудна'],
+    start: ['Үзэгдэх орчин муудна', 'Үзэгдэх орчин эрс муудна'],
     end: ['Үзэгдэх орчин сайжирна', 'Үзэгдэх орчин сайжирна'],
   },
 };
@@ -307,6 +307,18 @@ export function capitalize(s: string): string {
 export function hazardNameLower(kind: HazardKind, severe = false): string {
   const n = hazardName(kind, severe);
   return n.charAt(0).toLocaleLowerCase('mn') + n.slice(1);
+}
+
+/**
+ * The peak after a row where a condition starts, whose verb already says the
+ * wind rises: «Салхи ширүүснэ, 24 м/с хүртэл», «Цасан шуурга эхэлнэ, салхи
+ * 24 м/с хүртэл»; the other kinds as hazardPeak.
+ */
+export function edgePeak(kind: HazardKind, peak: number | undefined): string {
+  if (peak === undefined || !Number.isFinite(peak)) return '';
+  if (kind === 'wind') return `${formatWind(peak)} хүртэл`;
+  if (kind === 'blizzard') return `салхи ${formatWind(peak)} хүртэл`;
+  return hazardPeak(kind, peak);
 }
 
 /**
@@ -437,11 +449,14 @@ export function formatCoord(lat: number, lon: number): string {
 export const SNAP_NOTE_M = 2000;
 
 /**
- * «Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай, энэ хэсгийг тооцоогүй.»
- * The same sentence for either end; the name stays in the nominative so no
- * case ending has to be guessed. Null when the place is on (or next to) a road.
+ * «Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай. Зам хүртэлх энэ 16 км-ийг
+ * зай, хугацаанд оруулаагүй.» The same sentences for either end; the name
+ * stays in the nominative so no case ending has to be guessed, and the
+ * distance (over SNAP_NOTE_M, so always in «км», read «километр») takes
+ * «-ийг». Null when the place is on (or next to) a road.
  */
 export function snapNote(placeName: string, snapM: number): string | null {
   if (!(snapM > SNAP_NOTE_M)) return null;
-  return `${placeName}: хамгийн ойрын зам ${formatDistance(snapM)} зайтай, энэ хэсгийг тооцоогүй.`;
+  const d = formatDistance(snapM);
+  return `${placeName}: хамгийн ойрын зам ${d} зайтай. Зам хүртэлх энэ ${d}-ийг зай, хугацаанд оруулаагүй.`;
 }

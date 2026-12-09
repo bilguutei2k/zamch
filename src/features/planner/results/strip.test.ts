@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Surface } from '../../../contracts';
-import { drawnSpan, surfaceRuns } from './TripStrip';
+import { drawnSpan, surfaceRest, surfaceRuns } from './TripStrip';
 
 /** A route of consecutive pieces: [surface, length in metres]. */
 function route(pieces: Array<[Surface, number]>) {
@@ -52,5 +52,43 @@ describe('drawnSpan', () => {
     expect(drawnSpan(326, 328, 0, 328)).toEqual([322, 328]);
     // Long enough already: drawn as it is.
     expect(drawnSpan(100, 112, 0, 328)).toEqual([100, 112]);
+  });
+});
+
+/** surfaceM from the pieces, as the router adds them up. */
+function withTotals(pieces: Array<[Surface, number]>) {
+  const r = route(pieces) as ReturnType<typeof route> & { surfaceM: Record<Surface, number> };
+  r.surfaceM = { paved: 0, unpaved: 0, unknown: 0 };
+  for (const [k, m] of pieces) r.surfaceM[k] += m;
+  return r;
+}
+
+describe('surfaceRest', () => {
+  it('prints no total when the listed stretch is all of the surface, even if its ends round apart', () => {
+    // 28.6 km of unknown surface at 130.4–159.0 km prints «130–159 км»; the summary says 29 km.
+    const r = withTotals([['paved', 130_400], ['unknown', 28_600], ['paved', 600_000]]);
+    const runs = surfaceRuns(r, 1000).filter((x) => x.surface === 'unknown');
+    expect(surfaceRest(r, 'unknown', runs, 29)).toBe(false);
+    // Rounding the other way («130–158 км» for 28.4 km, 28 in the summary): nothing to add either.
+    const r2 = withTotals([['paved', 130_400], ['unknown', 28_000], ['paved', 600_000]]);
+    expect(surfaceRest(r2, 'unknown', surfaceRuns(r2, 1000).filter((x) => x.surface === 'unknown'), 28)).toBe(false);
+  });
+
+  it('says the figure includes short pieces elsewhere when they add up to a kilometre', () => {
+    // One long unknown stretch, and 900 m of unknown in short pieces too short to list.
+    const r = withTotals([
+      ['paved', 10_000],
+      ['unknown', 300],
+      ['paved', 10_000],
+      ['unknown', 600],
+      ['paved', 100_000],
+      ['unknown', 28_000],
+      ['paved', 50_000],
+    ]);
+    const runs = surfaceRuns(r, 1000).filter((x) => x.surface === 'unknown');
+    expect(runs).toHaveLength(1);
+    expect(surfaceRest(r, 'unknown', runs, 29)).toBe(true);
+    expect(surfaceRest(r, 'unknown', [], 29)).toBe(false);
+    expect(surfaceRest(r, 'unknown', runs, null)).toBe(false);
   });
 });

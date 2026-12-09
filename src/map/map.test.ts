@@ -134,9 +134,15 @@ describe('route pieces', () => {
   });
 });
 
+/** The anchors by `place`, tried when the layout has given no `pos` (the last arm of the `pos` match). */
+function byPlace(role: 'end' | 'main' | 'stop'): unknown[] {
+  const m = tripAnchorOffsets(role) as unknown as unknown[];
+  return m[m.length - 1] as unknown[];
+}
+
 /** The first anchor tried for a trip label at a given `place`. */
 function firstAnchor(place: string, role: 'end' | 'main' | 'stop' = 'main'): unknown {
-  const m = tripAnchorOffsets(role) as unknown as unknown[];
+  const m = byPlace(role);
   const i = m.indexOf(place);
   const list = (i > 0 ? m[i + 1] : m[m.length - 1]) as ['literal', unknown[]];
   return list[1][0];
@@ -144,8 +150,14 @@ function firstAnchor(place: string, role: 'end' | 'main' | 'stop' = 'main'): unk
 
 /** The anchors an end label tries at a given `place`, in order. */
 function endAnchors(place: string): unknown[] {
-  const m = tripAnchorOffsets('end') as unknown as unknown[];
+  const m = byPlace('end');
   return (m[m.indexOf(place) + 1] as ['literal', unknown[]])[1].filter((x) => typeof x === 'string');
+}
+
+/** The anchors tried when the layout chose `pos`. */
+function posAnchors(pos: string, role: 'end' | 'main' | 'stop' = 'main'): unknown[] {
+  const m = tripAnchorOffsets(role) as unknown as unknown[];
+  return (m[m.indexOf(pos) + 1] as ['literal', unknown[]])[1].filter((x) => typeof x === 'string');
 }
 
 describe('stops and labels', () => {
@@ -193,6 +205,9 @@ describe('stops and labels', () => {
     expect(list('end-es').slice(0, 3)).toEqual(['left', 'top-left', 'bottom-left']);
     expect(list('end-wn').slice(0, 3)).toEqual(['right', 'bottom-right', 'top-right']);
     for (const place of ['end-en', 'end-es', 'end-wn', 'end-ws']) expect(new Set(list(place)).size).toBe(8);
+    // The layout's choice alone (below the ring, the text running east from its west edge):
+    // MapLibre would keep a label where it was before rather than move it there.
+    expect(posAnchors('belowE', 'end')).toEqual(['top-left']);
   });
 
   it('says a tapped stop’s time and, where forecast, its weather', () => {

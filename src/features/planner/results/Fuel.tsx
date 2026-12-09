@@ -42,13 +42,13 @@ function Gap({ gap, groups }: { gap: FuelGap; groups: readonly FuelGroup[] }) {
   const length = stretchLength(gap.fromDistM, gap.toDistM);
   return (
     <div class="fuel__gap" {...linkAttrs({ fromM: gap.fromDistM, toM: gap.toDistM })}>
-      {/* Said again in the sentence below, so read only once. */}
+      {/* The figure, then where it is; a screen reader hears both in one sentence. */}
       <p class="fuel__gap-num num" aria-hidden="true">
         {length}
       </p>
       <p>
-        ШТС-гүй хамгийн урт хэсэг: <span class="num">{length}</span> (
-        <span class="num">{keepRanges(formatKmRange(gap.fromDistM, gap.toDistM))}</span>).
+        ШТС-гүй хамгийн урт хэсэг: <span class="vh">{length}, </span>
+        <span class="num">{keepRanges(formatKmRange(gap.fromDistM, gap.toDistM))}</span>.
       </p>
       <p class="meta">
         {gap.from ? `Өмнөх ШТС: ${stationWhere(gap.from.id, gap.fromDistM, groups)}.` : 'Гарах цэгээс эхэлнэ.'}{' '}

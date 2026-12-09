@@ -34,11 +34,22 @@ export type WorkerRequest =
   /**
    * places: the main thread's copy of places.json (the worker then does not
    * download it again), or 'later' when it is still downloading there and
-   * follows in a 'places' message.
+   * follows in a 'places' message. graph: 'later' when the page is
+   * downloading the road network itself (routing/early.ts); its progress
+   * follows in 'graph-progress' messages and its bytes in a 'graph' message.
    */
-  | { id: number; type: 'load'; baseUrl: string; places?: Place[] | 'later' }
+  | { id: number; type: 'load'; baseUrl: string; places?: Place[] | 'later'; graph?: 'later' }
   /** The places a 'load' with places: 'later' waits for; null: download them yourself. No reply. */
   | { id: number; type: 'places'; places: Place[] | null }
+  /**
+   * The road network a 'load' with graph: 'later' waits for, its buffer
+   * transferred; or how its download failed. No reply.
+   */
+  | { id: number; type: 'graph'; bytes: Uint8Array; error?: undefined }
+  | { id: number; type: 'graph'; bytes: null; error: { kind: RoutingErrorKind; message: string; detail?: RoutingErrorDetail } }
+  /** How the page's download of the road network goes (see fetchBytes' onProgress, onStall). No reply. */
+  | { id: number; type: 'graph-progress'; loaded: number; total: number | null }
+  | { id: number; type: 'graph-progress'; stalled: boolean }
   | { id: number; type: 'route'; from: LatLon; to: LatLon; profile: Profile }
   | {
       id: number;

@@ -10,6 +10,8 @@ import type { WorkerRequest } from './protocol';
 /** Runs the real worker handler in-process, with structured cloning (and transfer) like a real worker. */
 class FakeWorker extends EventTarget {
   terminated = false;
+  /** Sizes of the buffers handed over with a message (detached here, as in a real worker). */
+  transferred: number[] = [];
   private readonly handle: (req: WorkerRequest) => Promise<void>;
   constructor(opts?: LoadOptions) {
     super();
@@ -20,8 +22,9 @@ class FakeWorker extends EventTarget {
       }, 0);
     }, opts);
   }
-  postMessage(msg: WorkerRequest): void {
-    const data = structuredClone(msg);
+  postMessage(msg: WorkerRequest, transfer: Transferable[] = []): void {
+    this.transferred.push(...(transfer as ArrayBuffer[]).map((b) => b.byteLength));
+    const data = structuredClone(msg, { transfer });
     setTimeout(() => void this.handle(data), 0);
   }
   terminate(): void {
@@ -389,5 +392,74 @@ describe('RoutingClient and the page\'s places (a11y-perf-7)', () => {
     expect(placeFetches(fetchMock)).toBe(1);
     expect(await stopsAlong(again)).toEqual(['n1', 'n2']);
     again.terminate();
+  });
+});
+
+describe('RoutingClient and the page\'s early request for the road network (a11y-perf-2)', () => {
+  const OWN = 'https://example.test/early/data/';
+  const GRAPH_URL = OWN + GRAPH_FILE;
+  /** Serves the standard files from OWN; `graphStatus` answers the graph with that status. */
+  const serveOwn = (graphStatus = 200) => {
+    const files = standardFiles();
+    const inner = serve(files);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (!url.startsWith(OWN)) return new Response('not found', { status: 404 });
+      if (url === GRAPH_URL && graphStatus !== 200) return new Response('', { status: graphStatus });
+      return inner(url.replace(OWN, BASE));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return { fetchMock, total: (files[GRAPH_FILE].body as Uint8Array).length };
+  };
+  const graphFetches = (m: { mock: { calls: unknown[][] } }) => m.mock.calls.filter(([url]) => url === GRAPH_URL).length;
+  /** What index.html's inline script leaves for the app. */
+  const pageAsks = (fetchMock: (url: string) => Promise<Response>) => {
+    const win: { zamchGraph?: { url: string; res: Promise<Response> } } = {
+      zamchGraph: { url: GRAPH_URL, res: fetchMock(GRAPH_URL) },
+    };
+    vi.stubGlobal('window', win);
+    return win;
+  };
+
+  it('reads the page\'s request and transfers the bytes: the graph is downloaded once, with progress', async () => {
+    const { fetchMock, total } = serveOwn();
+    const win = pageAsks(fetchMock);
+    let worker: FakeWorker | null = null;
+    const router = new RoutingClient(OWN, () => (worker = new FakeWorker()) as unknown as Worker, true);
+    const progress: RoutingLoadProgress[] = [];
+    await router.load((p) => progress.push(p));
+    expect(win.zamchGraph).toBeUndefined();
+    expect(graphFetches(fetchMock)).toBe(1);
+    expect(worker!.transferred).toEqual([total]);
+    const download = progress.filter((p) => p.phase === 'download');
+    expect(download.length).toBeGreaterThan(1);
+    expect(download.at(-1)!.loadedBytes).toBe(total);
+    expect(progress.at(-1)!.phase).toBe('build');
+    expect(await stopsAlong(router)).toEqual(['n1', 'n2']);
+    router.terminate();
+  });
+
+  it('fails as the page\'s request failed, and a retry downloads the graph itself', async () => {
+    const { fetchMock } = serveOwn(503);
+    pageAsks(fetchMock);
+    const router = new RoutingClient(OWN, () => new FakeWorker() as unknown as Worker, true);
+    const err = await rejection(router.load());
+    expect(err.kind).toBe('network');
+    expect(graphFetches(fetchMock)).toBe(1);
+    const again = serveOwn();
+    await router.load();
+    expect(graphFetches(again.fetchMock)).toBe(1);
+    expect(await stopsAlong(router)).toEqual(['n1', 'n2']);
+    router.terminate();
+  });
+
+  it('leaves a request for another file alone', async () => {
+    const { fetchMock } = serveOwn();
+    const win = pageAsks(fetchMock);
+    win.zamchGraph!.url = OWN + 'old.bin.gz';
+    const router = new RoutingClient(OWN, () => new FakeWorker() as unknown as Worker, true);
+    await router.load();
+    expect(win.zamchGraph).toBeDefined();
+    expect(graphFetches(fetchMock)).toBe(2);
+    router.terminate();
   });
 });

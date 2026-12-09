@@ -152,6 +152,9 @@ function ends(c: PlannerController) {
   return [from, to].map((e) => (e.status === 'ok' ? [e.endpoint.label, e.endpoint.sublabel, e.endpoint.plainLabel] : e.status));
 }
 
+/** The whole hour at or before t. */
+const hour = (t: number) => Math.floor(t / 3600) * 3600;
+
 describe('PlannerController', () => {
   it('waits for places, then downloads the graph, routes, and fetches the forecast', async () => {
     const { c, router, forecasts, plans, announced, deferredWork } = setup();
@@ -356,6 +359,120 @@ describe('PlannerController', () => {
     c.setInputs(inputs('n1', 'n2', 1_796_000_000 - 600));
     expect(c.getState().departureAdjusted).toBe(false);
     expect(c.getState().departure).toBe(1_796_000_000 - 600);
+  });
+
+  describe('the clock moving on an open plan (qa-2)', () => {
+    const T0 = 1_796_000_000;
+
+    it('moves a default departure that has gone by to the next whole hour, says so, and drops past hours', async () => {
+      let now = T0;
+      const opts = [0, 1, 2, 3, 4].map((i) => ({ departure: hour(T0) + 3600 * (i + 1), score: i }) as DepartureOption);
+      const { c, router, forecasts, deferredWork, announced, plans } = setup({
+        now: () => now,
+        rankDepartures: () => opts,
+        bestDepartures: (o) => o.slice(0, 2),
+      });
+      router.loadResult.resolve(META);
+      c.start();
+      c.setInputs(inputs('n1', 'n2'));
+      await flush();
+      await flush();
+      forecasts[0].resolve({ points: [], horizon: T0 + 400_000, fetchedAt: T0, source: 'open-meteo' });
+      await flush();
+      deferredWork.forEach((f) => f());
+      const first = hour(T0) + 3600;
+      expect(c.getState().departure).toBe(first);
+
+      // Within the grace period nothing moves.
+      now = first + 20 * 60;
+      c.tick();
+      expect(c.getState().departure).toBe(first);
+      expect(c.getState().now).toBe(now);
+      // Within the same half hour nothing on the page changes: nothing is redrawn.
+      const drawn = c.getState();
+      now = first + 21 * 60;
+      c.tick();
+      expect(c.getState()).toBe(drawn);
+
+      // Three hours on: the departure and the hours before now - 30 min are gone.
+      vi.useFakeTimers();
+      try {
+        now = T0 + 3 * 3600;
+        c.tick();
+        const s = c.getState();
+        expect(s.departure).toBe(hour(now) + 3600);
+        expect(s.departureAdjusted).toBe(false);
+        expect(plans.at(-1)!.departure).toBe(hour(now) + 3600);
+        const r = s.ranking;
+        expect(r.status === 'ok' && r.options.every((o) => o.departure >= now - 1800)).toBe(true);
+        expect(r.status === 'ok' && r.best.every((o) => o.departure >= now - 1800)).toBe(true);
+        await vi.advanceTimersByTimeAsync(400);
+        expect(announced.at(-1)).toMatch(/^Гарах цаг өнгөрсөн тул дараагийн бүтэн цагаар тооцоолсон: /);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('moves a link’s departure once the clock passes it, and marks it as the link’s', async () => {
+      let now = T0;
+      const { c, router } = setup({ now: () => now });
+      router.loadResult.resolve(META);
+      c.start();
+      await flush();
+      c.setInputs(inputs('n1', 'n2', T0 + 3600));
+      expect(c.getState().departureAdjusted).toBe(false);
+      now = T0 + 3 * 3600;
+      c.tick();
+      expect(c.getState().departureAdjusted).toBe(true);
+      expect(c.getState().departure).toBe(hour(now) + 3600);
+    });
+
+    it('asks for a new forecast when shown again more than an hour after it was fetched', async () => {
+      let now = T0;
+      const { c, router, forecasts } = setup({ now: () => now });
+      router.loadResult.resolve(META);
+      c.start();
+      c.setInputs(inputs('n1', 'n2'));
+      await flush();
+      await flush();
+      forecasts[0].resolve({ points: [], horizon: T0 + 400_000, fetchedAt: T0, source: 'open-meteo' });
+      await flush();
+      now = T0 + 1800;
+      c.tick(true);
+      expect(forecasts).toHaveLength(1);
+      now = T0 + 2 * 3600;
+      c.tick();
+      expect(forecasts).toHaveLength(1);
+      c.tick(true);
+      expect(forecasts).toHaveLength(2);
+      // The forecast on screen stays while the new one is on its way.
+      expect(c.getState().forecast.status).toBe('ok');
+    });
+  });
+
+  it('keeps a trip from «Миний байршил» in the recent list by its place, and opens it so (qa-15)', async () => {
+    const saveRecent = vi.fn();
+    const { c, router } = setup({ saveRecent });
+    router.loadResult.resolve(META);
+    c.start();
+    await flush();
+    const ref = { kind: 'point' as const, lat: 49.5, lon: 105.9 };
+    c.markOwnPosition(ref, 'Дархан орчим');
+    c.setInputs({ a: ref, b: { kind: 'place', id: 'n2' }, t: null, p: 'fastest' });
+    await flush();
+    await flush();
+    const from = c.getState().from;
+    const own = from.status === 'ok' ? from.endpoint : null;
+    expect(own?.label).toBe('Миний байршил');
+    const saved = saveRecent.mock.calls.at(-1)![0] as { a: string; aLabel: string };
+    expect(saved.a).toBe('49.5,105.9');
+    expect(saved.aLabel).toBe(own!.plainLabel.replace(' (миний байршил)', ''));
+    expect(saved.aLabel).not.toMatch(/миний байршил/i);
+    // Opened again from the list: the place's name, as listed.
+    c.forgetOwnPosition(saved.a);
+    c.setInputs({ a: { ...ref }, b: { kind: 'place', id: 'n2' }, t: null, p: 'paved' });
+    const again = c.getState().from;
+    expect(again.status === 'ok' && again.endpoint.label).toBe(saved.aLabel);
   });
 
   it('says a point from a link outside Mongolia is outside, not far from a road', async () => {

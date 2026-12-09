@@ -16,6 +16,7 @@ import type { Place } from '../../contracts';
 import { announce } from '../../app/announce';
 import { nearLabel, placeSubtitle } from '../../lib/format';
 import { isInsideMongolia } from '../../places/region';
+import { usePanelEdge } from '../../ui/panelEdge';
 import {
   GEO_ERROR,
   LOCATING,
@@ -97,6 +98,9 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, la
 
   const expanded = open && editing;
   const listShown = expanded && options.length > 0;
+  // The popup never ends halfway through a field below it (its layout; ui/panelEdge.ts).
+  const panel = useRef<HTMLDivElement>(null);
+  usePanelEdge(panel, expanded, '.field, .trip__dep, .trip__profile', [options, info.join('|')]);
   const subtitle = (place: Place) => index?.subtitle?.(place) ?? placeSubtitle(place);
 
   // The highlighted suggestion, for the map beside the list.
@@ -210,18 +214,20 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, la
           break;
         }
         // Search what is in the field now, not the last render's results (fast typing).
-        // Enter takes a place only when the name is spelled out or begun
-        // («Мөрөн», «Мөр»); a near miss («Хустан») leaves the list open to choose from.
+        // Enter takes a place only when the query names it without doubt («Мөрөн»,
+        // «Баянзүрх»; PlaceIndex.bestMatch). Otherwise («Хөвсгөл», «Эрдэнэ», «Мөр»,
+        // a near miss) the list opens with its first place highlighted: Enter again takes it.
         const value = (e.currentTarget as HTMLInputElement).value.trim();
         if (value && value !== selectedLabel) {
           e.preventDefault();
           const now = searchIndex(index, value);
-          const best = index?.bestMatch ? index.bestMatch(value) : now[0];
+          const best = index?.bestMatch ? index.bestMatch(value) : now.length === 1 ? now[0] : undefined;
           if (best) choosePlace(best);
           else {
             setQuery(value);
             setEditing(true);
             setOpen(true);
+            setActive(now.length > 0 ? 0 : -1);
             if (placesStatus === 'ready') {
               announce(now.length > 0 ? matchesFound(now.length) : `${noMatches(value)} ${noMatchHint(value)}`);
             }
@@ -314,7 +320,7 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, la
           onKeyDown={onKeyDown}
         />
         {/* The popup: the listbox, then the written lines. Pressing anywhere in it keeps focus in the input. */}
-        <div class="combo__list" hidden={!expanded} onMouseDown={(e) => e.preventDefault()}>
+        <div class="combo__list" ref={panel} hidden={!expanded} onMouseDown={(e) => e.preventDefault()}>
           <ul id={listId} role="listbox" aria-label={`${label}: санал болгох газрууд`} hidden={options.length === 0}>
             {options.map((opt, i) => (
               <li

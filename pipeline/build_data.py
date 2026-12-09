@@ -50,6 +50,7 @@ from zamch_data.graph import (  # noqa: E402
 )
 from zamch_data.osm_read import read_osm  # noqa: E402
 from zamch_data.surface_fill import MAX_RUN_M as SURFACE_FILL_MAX_M  # noqa: E402
+from zamch_data.surface_fill import TRUNK_MAX_RUN_M as SURFACE_FILL_TRUNK_MAX_M  # noqa: E402
 from zamch_data.surface_fill import edge_keys, fill_main_road_gaps  # noqa: E402
 from zamch_data.outline import BUDGET_BYTES as OUTLINE_BUDGET  # noqa: E402
 from zamch_data.outline import LOOSEN_FACTOR as OUTLINE_LOOSEN  # noqa: E402
@@ -61,6 +62,7 @@ from zamch_data.places import (  # noqa: E402
     dedupe_wikidata,
     ub_quarters,
     drop_passes_off_road,
+    drop_unreachable,
     area_km2,
     assign_admin,
     collect_candidates,
@@ -70,6 +72,7 @@ from zamch_data.places import (  # noqa: E402
     promote_soum_centres,
     refine_kinds,
     snap,
+    reach_lakes,
     snap_area_sights,
     sort_key,
     to_json,
@@ -233,6 +236,12 @@ def main(argv: list[str] | None = None) -> int:
 
     stats["surface_fill"] = {
         "max_run_km": SURFACE_FILL_MAX_M / 1000,
+        "trunk_max_run_km": SURFACE_FILL_TRUNK_MAX_M / 1000,
+        "trunk_joined": [
+            {"ref": r["key"].split(":", 1)[1], "km": r["km"], "unnumbered_km": r["unnumbered_km"]}
+            for r in fill.runs
+            if r.get("trunk_pass") and r["filled"] and r["key"].startswith("ref:")
+        ],
         "filled_km": km_of(fill.filled & in_main),
         "filled_runs": sum(1 for r in fill.runs if r["filled"]),
         "rejected": dict(fill.rejected),
@@ -248,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     t = lap("split_components", t)
     sf = stats["surface_fill"]
-    log(f"  surface gaps: {sf['filled_km']} km of untagged trunk/primary in {sf['filled_runs']} runs filled as paved (max run {sf['max_run_km']:g} km)")
+    log(f"  surface gaps: {sf['filled_km']} km of untagged trunk/primary in {sf['filled_runs']} runs filled as paved (max run {sf['max_run_km']:g} km, trunk {sf['trunk_max_run_km']:g} km)")
     log(f"  raw graph: {raw.n_nodes} nodes, {raw.n_edges} edges, {comp_summary['components']} components; main {comp_summary['main_nodes']} nodes, {comp_summary['main_km']:.0f} of {comp_summary['total_km']:.0f} km")
 
     mask = settlement_mask(mask_source, admin)
@@ -280,7 +289,9 @@ def main(argv: list[str] | None = None) -> int:
     # Snap against the coordinates as stored in the graph file (quantised), so snapM is reproducible.
     snap(cands, g.node_lat_q / 1e5, g.node_lon_q / 1e5)
     snap_area_sights(cands, g.node_lat_q / 1e5, g.node_lon_q / 1e5, place_report)
+    assign_admin(reach_lakes(cands, g.node_lat_q / 1e5, g.node_lon_q / 1e5, place_report), admin)
     cands = drop_passes_off_road(cands, polyline_segments(g), place_report)
+    cands = drop_unreachable(cands, place_report)
     raw_grid = GridIndex(raw.node_lat, raw.node_lon, cell_deg=0.05)
     # Closest approach between a dropped component and the main network, over full-resolution vertices.
     edge_label = labels[raw.edge_a]

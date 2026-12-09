@@ -197,7 +197,7 @@ interface BarProps {
 }
 
 /**
- * «Улаанбаатар → Мөрөн / Маргааш 07:00 · хатуу хучилттай» and a button that
+ * «Улаанбаатар → Мөрөн / Маргааш 07:00 · хатуу хучилттай замаар» and a button that
  * opens or closes the full form below it. Long names wrap rather than lose
  * the destination. A shared link whose departure had passed says so, naming
  * the link's time, under the departure that replaced it (qa-3): set before
@@ -229,7 +229,7 @@ export function TripBar({ state, expanded, onToggle, barRef }: BarProps) {
         <span class="tripbar__when">
           <span class="vh">Гарах: </span>
           {when}
-          {state.inputs.p === 'paved' && ' · хатуу хучилттай'}
+          {state.inputs.p === 'paved' && ' · хатуу хучилттай замаар'}
         </span>
         {past && (
           <span class="tripbar__note">

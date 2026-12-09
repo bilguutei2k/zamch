@@ -92,6 +92,12 @@ export function App() {
     };
   }, [loc.screen]);
 
+  // The tab's name for the screens other than the planner (which names its
+  // trip itself), also when the page is opened on one of them (copy-12).
+  useEffect(() => {
+    if (loc.screen !== 'planner') document.title = TITLES[loc.screen];
+  }, [loc.screen]);
+
   // Moving between screens: start at the top (or, back on a plan, where it
   // was left) and put focus on the new content.
   useEffect(() => {
@@ -100,7 +106,6 @@ export function App() {
     window.scrollTo(0, 0);
     if (main.current) main.current.scrollTop = 0;
     main.current?.focus({ preventScroll: true });
-    if (loc.screen !== 'planner') document.title = TITLES[loc.screen];
     const spot = loc.screen === 'planner' ? planScroll.get(plannerKey()) : undefined;
     if (spot && (spot.win > 0 || spot.main > 0)) restoreScroll(spot, main.current);
   }, [loc.screen]);
@@ -113,7 +118,7 @@ export function App() {
         </a>
         <nav class="header__nav" aria-label="Үндсэн цэс">
           <a href={ABOUT_HASH} aria-current={loc.screen === 'about' ? 'page' : undefined}>
-            Тухай
+            Замчийн тухай
           </a>
         </nav>
         <ThemeMenu pref={pref} setPref={setPref} />
@@ -189,6 +194,13 @@ function LazyAbout() {
       live = false;
     };
   }, [attempt]);
+  // Offline, the page is tried again as soon as the connection is back.
+  useEffect(() => {
+    if (!failed) return;
+    const again = () => setAttempt((n) => n + 1);
+    window.addEventListener('online', again);
+    return () => window.removeEventListener('online', again);
+  }, [failed]);
   if (failed) {
     const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
     return (
@@ -196,8 +208,8 @@ function LazyAbout() {
         <div class="notice notice--error">
           <p>
             {offline
-              ? 'Интернэт холболтгүй тул энэ хуудсыг татаж чадсангүй. Холболт сэргэсний дараа дахин оролдоно уу.'
-              : 'Энэ хуудсыг татаж чадсангүй. Дахин оролдоно уу.'}
+              ? 'Интернэт холболтгүй тул энэ хуудсыг татаж чадсангүй. Холболт сэргэмэгц дахин татна.'
+              : 'Энэ хуудсыг татаж чадсангүй.'}
           </p>
           <div class="notice__actions">
             <button type="button" class="btn btn--line btn--small" onClick={() => setAttempt((n) => n + 1)}>

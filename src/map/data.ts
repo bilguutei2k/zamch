@@ -84,19 +84,29 @@ function labelRank(p: Place): number {
   return p.rank + Math.max(0, centreSize(p)) / 25;
 }
 
-/** Settlements for map labels: capital, aimag centres, towns, villages. */
+/** What the layout (layout.ts) says about a mark at the current view: its label's place and text, or to leave it out. */
+export interface FeatureHint {
+  pos?: string;
+  text?: string;
+  drop?: boolean;
+}
+
+type PlaceProps = { name: string; kind: string; rank: number; pos?: string; drop?: boolean };
+
+/** Settlements for map labels: capital, aimag centres, towns, villages; with the layout's hints by place id. */
 export function placeFeatures(
   places: readonly Place[],
   hide?: (p: Place) => boolean,
-): FeatureCollection<Point, { name: string; kind: string; rank: number }> {
-  const out: Feature<Point, { name: string; kind: string; rank: number }>[] = [];
+  hints?: ReadonlyMap<string, FeatureHint>,
+): FeatureCollection<Point, PlaceProps> {
+  const out: Feature<Point, PlaceProps>[] = [];
   for (const p of places) {
     if (!LABEL_KINDS.has(p.kind) || hide?.(p)) continue;
-    out.push({
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
-      properties: { name: p.name, kind: p.kind, rank: labelRank(p) },
-    });
+    const props: PlaceProps = { name: p.name, kind: p.kind, rank: labelRank(p) };
+    const h = hints?.get(p.id);
+    if (h?.pos) props.pos = h.pos;
+    if (h?.drop) props.drop = true;
+    out.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lon, p.lat] }, properties: props });
   }
   return collection(out);
 }
@@ -346,13 +356,26 @@ export function stopMarks(route: Route, stops: readonly TimelineStop[], pointAt:
   return out;
 }
 
-export function stopFeatures(marks: readonly StopMark[]): FeatureCollection<Point, Omit<StopMark, 'lon' | 'lat'>> {
+/** The layout's key for a mark: 'end0' and 'end1' for the ends in order, else `stop${i}`. */
+export function markKeys(marks: readonly StopMark[]): string[] {
+  let ends = 0;
+  return marks.map((m) => (m.role === 'end' ? `end${ends++}` : `stop${m.stop}`));
+}
+
+export function stopFeatures(
+  marks: readonly StopMark[],
+  hints?: ReadonlyMap<string, FeatureHint>,
+): FeatureCollection<Point, Omit<StopMark, 'lon' | 'lat'> & { pos?: string; drop?: boolean }> {
+  const keys = markKeys(marks);
   return collection(
-    marks.map(({ lon, lat, ...props }) => ({
-      type: 'Feature' as const,
-      geometry: { type: 'Point' as const, coordinates: [lon, lat] as LonLat },
-      properties: props,
-    })),
+    marks.map(({ lon, lat, ...props }, i) => {
+      const h = hints?.get(keys[i]);
+      const out: Omit<StopMark, 'lon' | 'lat'> & { pos?: string; drop?: boolean } = { ...props };
+      if (h?.text !== undefined) out.label = h.text;
+      if (h?.pos) out.pos = h.pos;
+      if (h?.drop) out.drop = true;
+      return { type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [lon, lat] as LonLat }, properties: out };
+    }),
   );
 }
 
@@ -362,7 +385,7 @@ export const keepDots = (text: string): string => text.replace(/ · /g, '\u00a0�
 /**
  * What a tapped stop says on the map: «Хөтөл 09:39» and, when the forecast
  * reaches that moment, the timeline's own weather line
- * («−26° · үүлэрхэг · мэдрэгдэх −30° · салхигүй»), wrapping only after a dot.
+ * («−26° · үүлэрхэг · мэдрэгдэх нь −30° · салхигүй»), wrapping only after a dot.
  */
 export function stopSummary(s: TimelineStop, departure?: number): { title: string; weather: string | null } {
   const c = s.conditions;

@@ -4,7 +4,8 @@ import { SNAP_NOTE_M } from '../lib/format';
 import { bearingAt, boxWith, focusFeatures, isMainStop, snapLinks, stopMarks } from './data';
 import { pointAtDist } from './geometry';
 import { PALETTES } from './palette';
-import { buildStyle, CASING_STOPS, DIAGONAL, LABEL_PAD, MARKS, RING_KEEP, STOP_RING_MAX } from './style';
+import { ringRadiusMax } from './marks';
+import { buildStyle, CASING_STOPS, LABEL_PAD, MARKS, RING_KEEP } from './style';
 
 /** 0 → 1000 → 3000 m east along 47° N. */
 const route: Route = {
@@ -64,16 +65,16 @@ describe('trip labels keep off the route and off other rings', () => {
 
   it('places every label position clear of its own ring and of the route corridor', () => {
     for (const [role, m] of Object.entries(MARKS)) {
-      const ring = (typeof m.radius === 'number' ? m.radius + m.stroke / 2 : STOP_RING_MAX) + RING_KEEP;
+      // The ring's collision square: its stroke is drawn outside the radius.
+      const ring = ringRadiusMax(role as keyof typeof MARKS) + RING_KEEP;
       const beside = m.besideEm * m.minLabelPx - LABEL_PAD;
       // Above or below, centred or aligned with the ring's edge: the gap is across the route.
       const across = m.acrossEm * m.minLabelPx - LABEL_PAD;
-      const diagonal = m.besideEm * DIAGONAL * m.minLabelPx - LABEL_PAD;
-      for (const gap of [beside, across, diagonal]) {
-        expect(gap, role).toBeGreaterThan(ring);
-        // Beside a straight stretch through the ring, and off a 45° one.
-        expect(gap, role).toBeGreaterThan(corridorHalf);
-      }
+      // A diagonal box's corner, as far out on both axes.
+      const diagonal = m.diagEm * m.minLabelPx - LABEL_PAD;
+      for (const gap of [beside, across, diagonal]) expect(gap, role).toBeGreaterThan(ring);
+      // Beside or across a straight stretch through the ring, and off a 45° one past the corner.
+      for (const gap of [beside, across, diagonal * Math.SQRT2]) expect(gap, role).toBeGreaterThan(corridorHalf);
     }
   });
 

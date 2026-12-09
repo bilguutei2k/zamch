@@ -5,7 +5,7 @@
 A road-trip planner for Mongolia, in Mongolian. Pick any two places in the
 country (or your own position): aimag and soum centres, villages, quarters
 of Улаанбаатар, passes, lakes, border crossings, tourist camps, airports,
-protected areas and sights, 1033 places in all. It tells you:
+protected areas and sights, 917 places in all. It tells you:
 
 - the route, distance, driving time, and how many kilometres are paved,
   unpaved or unknown, with an option to prefer paved roads;
@@ -17,10 +17,12 @@ protected areas and sights, 1033 places in all. It tells you:
 - every known fuel station along the way and the longest stretch without one;
 - the best hours to leave over the next few days: every hour rated
   тохиромжтой / дунд зэрэг / тохиромжгүй by what the road would bring
-  (severe weather, other conditions, a night start, darkness), and up to
-  three best options in order, hours that are equally good listed together;
+  (dangerous weather, other weather to watch for, a night start,
+  darkness), and up to three best options in order, hours that are equally
+  good listed together;
 - ground height along the route (about every 4 km, passes at their own
-  height) and the temperature you will meet;
+  height) and the temperature along it, straight between the forecast
+  points, with the coldest and warmest of them named;
 - a link that opens the same trip, with the forecast recalculated when it is
   opened.
 
@@ -33,9 +35,10 @@ detail map need the network. There are no accounts, no server and no API keys.
 
 - **The first plan downloads the whole road network once.** Routing runs on
   the phone, so the app needs the graph before it can answer: 1.9 MB
-  compressed (`files.graph.bytes` in `public/data/meta.json`: 1 948 177
+  compressed (`files.graph.bytes` in `public/data/meta.json`: 1 948 165
   bytes at the 2026-12-05 extract). It starts on idle as soon as one end is
-  chosen, shows its progress, and is kept, so every later plan, and every
+  chosen (on a shared link, from `index.html` before the app's code has
+  loaded), shows its progress, and is kept, so every later plan, and every
   plan offline, needs no download for routing. The cost of that choice is
   this first wait, worst on a shared link opened cold on a slow connection.
   It buys a planner with no server, no accounts and no API keys that keeps
@@ -47,7 +50,10 @@ detail map need the network. There are no accounts, no server and no API keys.
   runs out the app says so and shows the last stored forecast, if any.
 - **Places come from OpenStreetMap.** A destination OSM does not name
   (some quarters of Улаанбаатар, such as Нүхт) cannot be searched, and there
-  is no picking a point on the map; your own position works anywhere.
+  is no picking a point on the map; your own position works anywhere. A lake
+  is reached at its shore by the nearest settlement or road; places more
+  than 25 km from any road are left out, and a camp is listed only when OSM
+  shows it takes visitors.
 - **Driving times assume no stops** and normal road conditions.
 
 ## Data
@@ -63,8 +69,9 @@ detail map need the network. There are no accounts, no server and no API keys.
 with surface, one-way and built-up flags, a place index with Latin spellings,
 fuel stations with normalised brand names, and an outline map for the
 overview. Where OSM leaves the surface of a short stretch of a main road
-untagged between two paved stretches of the same road (at most 25 km), it
-counts as paved; soum centres tagged as villages count as towns.
+untagged between two paved stretches of the same road (at most 25 km, 40 km
+on trunk road), it counts as paved; soum centres tagged as villages count as
+towns.
 `pipeline/validate.py` checks it (connectivity, known distances, file
 budgets) and writes `pipeline/REPORT.md`.
 
