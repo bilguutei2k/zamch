@@ -46,11 +46,14 @@ jobs:
         run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
       # Geofabrik publishes the extract daily; reruns on the same day reuse it.
+      # An earlier day's extract is restored too: if Geofabrik cannot be
+      # reached, fetch-osm.sh builds from it with a warning.
       - name: Cache the Geofabrik extract
         uses: actions/cache@v6
         with:
           path: pipeline/.cache/mongolia-latest.osm.pbf
           key: osm-mongolia-${{ steps.day.outputs.day }}
+          restore-keys: osm-mongolia-
 
       - name: Download the Geofabrik extract (checksum verified)
         run: sh scripts/fetch-osm.sh pipeline/.cache/mongolia-latest.osm.pbf
