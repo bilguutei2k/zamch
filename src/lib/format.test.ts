@@ -140,7 +140,9 @@ describe('distance', () => {
   it('formats km, ranges, sizes and elevation', () => {
     expect(plain(formatKm(300))).toBe('0 км');
     expect(plain(formatKmRange(312_300, 405_100))).toBe('312–405 км');
-    expect(plain(formatKmRange(34_200, 34_400))).toBe('34 км');
+    expect(plain(formatKmRange(34_200, 34_400))).toBe('34.2–34.4 км');
+    expect(plain(formatKmRange(600, 900))).toBe('0.6–0.9 км');
+    expect(plain(formatKmRange(34_210, 34_240))).toBe('34.2 км');
     expect(plain(formatMB(2_430_000))).toBe('2.4 МБ');
     expect(plain(formatMB(3_000_000))).toBe('3 МБ');
     expect(plain(formatMB(12_600_000))).toBe('13 МБ');

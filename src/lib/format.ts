@@ -167,10 +167,17 @@ export function formatKm(metres: number): string {
   return `${formatInt(Math.max(0, metres) / 1000)}${NBSP}км`;
 }
 
-/** «312–405 км». */
+/**
+ * «312–405 км». A stretch within one kilometre keeps a decimal, «34.2–34.4 км»,
+ * so it never reads like a length («34 км»).
+ */
 export function formatKmRange(fromM: number, toM: number): string {
-  const a = formatInt(Math.max(0, fromM) / 1000);
-  const b = formatInt(Math.max(0, toM) / 1000);
+  let a = formatInt(Math.max(0, fromM) / 1000);
+  let b = formatInt(Math.max(0, toM) / 1000);
+  if (a === b) {
+    a = oneDecimal(Math.max(0, fromM) / 1000);
+    b = oneDecimal(Math.max(0, toM) / 1000);
+  }
   return a === b ? `${a}${NBSP}км` : `${a}${EN_DASH}${b}${NBSP}км`;
 }
 

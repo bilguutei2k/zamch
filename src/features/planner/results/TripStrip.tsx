@@ -11,12 +11,12 @@
 
 import type { HazardKind, Route, Surface, TripPlan } from '../../../contracts';
 import { HAZARD_ORDER } from '../../../forecast';
-import { formatKmRange, formatTime, hazardNameLower, hazardPeak, hazardTone } from '../../../lib/format';
+import { formatDistance, formatKmRange, formatTime, hazardNameLower, hazardPeak, hazardTone } from '../../../lib/format';
 import { HazardChip } from '../../../ui/HazardChip';
 import { sortedCopy } from '../../../ui/sort';
 import { mergeSpans } from './logic';
 import { linkAttrs, useLinkGroup, useLinked } from './link';
-import { HatchDefs, SURFACE_DASH, SURFACE_LABEL, Swatch, useChartBox } from './marks';
+import { HatchDefs, SURFACE_DASH, SURFACE_LABEL, Swatch, surfacesPresent, useChartBox } from './marks';
 import { etaText, keepRanges, timeRangeText } from './when';
 
 const PAD = 2;
@@ -28,7 +28,10 @@ const LANE_GAP = 6;
 const CHAR_EM = 0.56;
 /** A stretch narrower than this is drawn as part of its neighbour. */
 const MIN_RUN_PX = 2;
-/** In the text, a surface stretch shorter than this is part of its neighbour. */
+/**
+ * In the text, a surface stretch shorter than this (or than a fortieth of a
+ * short trip) is part of its neighbour.
+ */
 const MIN_RUN_TEXT_M = 1000;
 
 const TONE_VAR = { cold: 'var(--cold)', caution: 'var(--caution)', severe: 'var(--severe)' };
@@ -227,7 +230,9 @@ export function TripStrip({ plan, route, forecastOk, now }: { plan: TripPlan; ro
 function StripText({ plan, route, forecastOk, now }: { plan: TripPlan; route: Route; forecastOk: boolean; now: number }) {
   const linked = useLinked();
   const group = useLinkGroup<HTMLDListElement>(linked);
-  const rough = surfaceRuns(route, MIN_RUN_TEXT_M).filter((r) => r.surface !== 'paved');
+  const rough = surfaceRuns(route, Math.min(MIN_RUN_TEXT_M, route.distanceM / 40)).filter((r) => r.surface !== 'paved');
+  // What the summary lists but comes only in short pieces: its total.
+  const scattered = surfacesPresent(route).filter((k) => k !== 'paved' && !rough.some((r) => r.surface === k));
   const kinds = sortedCopy(
     [...new Set(plan.spans.map((s) => s.kind))],
     (a, b) => (a === 'dark' ? -1 : b === 'dark' ? 1 : HAZARD_ORDER.indexOf(a) - HAZARD_ORDER.indexOf(b)),
@@ -238,14 +243,20 @@ function StripText({ plan, route, forecastOk, now }: { plan: TripPlan; route: Ro
         <div>
           <dt class="strip__key">Хучилт</dt>
           <dd>
-            {rough.length === 0
-              ? 'бүхэлдээ хатуу хучилттай'
-              : rough.map((r, i) => (
-                  <span key={i} class="strip__piece" {...linkAttrs({ fromM: r.from, toM: r.to })}>
-                    {SURFACE_LABEL[r.surface]} <span class="num">{keepRanges(formatKmRange(r.from, r.to))}</span>
-                    {i < rough.length - 1 ? '; ' : ''}
-                  </span>
-                ))}
+            {rough.length === 0 && scattered.length === 0 && 'бүхэлдээ хатуу хучилттай'}
+            {rough.length === 0 && scattered.length > 0 && 'ихэнх нь хатуу хучилттай; '}
+            {rough.map((r, i) => (
+              <span key={i} class="strip__piece" {...linkAttrs({ fromM: r.from, toM: r.to })}>
+                {SURFACE_LABEL[r.surface]} <span class="num">{keepRanges(formatKmRange(r.from, r.to))}</span>
+                {i < rough.length - 1 || scattered.length > 0 ? '; ' : ''}
+              </span>
+            ))}
+            {scattered.map((k, i) => (
+              <span key={k}>
+                {SURFACE_LABEL[k]} нийт <span class="num">{formatDistance(route.surfaceM[k])}</span>, хэсэг хэсгээр
+                {i < scattered.length - 1 ? '; ' : ''}
+              </span>
+            ))}
           </dd>
         </div>
         {kinds.map((k) => {
