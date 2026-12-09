@@ -3,14 +3,18 @@
  * notes that qualify them (paved comparison, where the road ends short of a
  * chosen place), darkness, surfaces, and the forecast's main finding.
  *
- * Its height never depends on the trip (docs/DESIGN.md, Layout): on phones
- * the map sits right below it, so every part has a slot whose size is known
- * before the route is, from the inputs alone (the paved profile, a chosen
- * place that lies far from any road). The arrival in Ховд time shares the
- * label's line, so it needs no room of its own. SummaryHold
- * draws the same slots, with dashes for the numbers and the state of the
- * answer (download, routing, a failure) written over the empty ones, so the
- * map does not move when the answer arrives and the space is never blank.
+ * On phones the map sits right below it, so the parts that arrive later
+ * have slots: the paved comparison and a note for a chosen place far from
+ * any road (both known from the inputs), the darkness and surface lines, and
+ * the forecast's finding, each sized for the usual answer (summary.css),
+ * never for the rarest one, so no blank band is left under a usual answer;
+ * a longer one (several conditions, a forecast from the stored copy) moves
+ * the map down once, by a line or two. The arrival in
+ * Ховд time shares the label's line, so it needs no room of its own.
+ * SummaryHold draws the same slots, with dashes for the numbers and the
+ * state of the answer (download, routing) written over the empty ones; a
+ * final state (no route, offline without the road network) drops the dashes
+ * and keeps only what happened.
  */
 
 import type { ComponentChildren } from 'preact';
@@ -23,15 +27,22 @@ import {
   formatDuration,
   formatTemp,
   formatTime,
-  formatWhenInline,
   formatWind,
+  shownSpan,
   snapNote,
 } from '../../../lib/format';
-import { HOVD_OFFSET_S, offsetForAimag } from '../../../lib/time';
-import { Notice } from '../../../ui/Notice';
-import { FORECAST_LOADING, RETRY, forecastErrorText, forecastRetryable } from '../copy';
+import { HOVD_OFFSET_S, UB_OFFSET_S, offsetForAimag } from '../../../lib/time';
+import { FORECAST_LOADING, RETRY, forecastErrorText, forecastFromCache, forecastRetryable } from '../copy';
 import type { ForecastState } from '../controller';
-import { extremesLine, headline, pavedComparison, type Coverage, type FastestRoute } from './logic';
+import {
+  extremesLine,
+  headline,
+  pavedComparison,
+  shownDarkS,
+  surfaceShares,
+  type Coverage,
+  type FastestRoute,
+} from './summary-logic';
 import { SURFACE_LABEL, SurfaceMark, surfacesPresent } from './marks';
 import { dayInline, keepRanges } from './when';
 // All result styles load with the summary: the results chunk arrives later (lazy.ts).
@@ -43,11 +54,12 @@ import './summary.css';
  * with the fastest route (paved profile), a note for each chosen place that
  * lies more than SNAP_NOTE_M from the nearest road, and the sentence on what
  * the forecast does not cover when the departure is close enough to the
- * forecast's end for the trip to run past it.
+ * forecast's end for the trip to run past it. A position from a link or the
+ * device cannot be told in advance: its note, if any, arrives with the route.
  */
 export interface SummaryLayout {
   paved: boolean;
-  /** 0, 1 or 2 snap-note lines. */
+  /** 0, 1 or 2 snap notes. */
   snap: number;
   /** The trip may run past the forecast's end. */
   coverage: boolean;
@@ -69,7 +81,10 @@ interface Props {
   /** The destination's aimag: in Баян-Өлгий, Ховд or Увс the arrival is also given in Ховд time. */
   destinationAimag: string | undefined;
   now: number;
+  /** Asks for the forecast again: after a failure, or to replace a stored copy. */
   onRetryForecast: () => void;
+  /** Whether the device is online (default: navigator.onLine); a stored forecast says why it is not newer. */
+  online?: boolean;
   /** Paved profile only: the fastest route between the same points. */
   fastest?: FastestRoute;
 }
@@ -81,8 +96,17 @@ export const COVERAGE_LINE =
 const DASH_TIME = '––:––';
 const DASH = '—';
 
-function layoutClass(layout: SummaryLayout, extra = ''): string {
+/** Whether the device says it is online, where the planner page does not say. */
+const navigatorOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+
+/**
+ * Offline, the forecast is either the stored copy with the sentence on how old
+ * it is (two lines more than the usual finding) or the offline failure (as
+ * long as the usual finding): the slot holds the longer one from the start.
+ */
+function layoutClass(layout: SummaryLayout, online: boolean, extra = ''): string {
   let c = 'sec summary';
+  if (!online) c += ' summary--offline';
   if (layout.paved) c += ' summary--paved';
   if (layout.coverage) c += ' summary--coverage';
   if (layout.snap > 0) c += ` summary--snap${Math.min(2, layout.snap)}`;
@@ -99,10 +123,16 @@ export function snapNotes(route: Pick<Route, 'snap'>, ends: SummaryEnds): string
   return out;
 }
 
-/** «Ховдын цагаар 01:30», with the day when it is not the day of the Ulaanbaatar time. */
+/**
+ * «Ховдын цагаар 01:30», with the day when it is not the day of the Ulaanbaatar
+ * time («Ховдын цагаар өнөөдөр 23:30», «… лхагва гараг 23:30»): the day words
+ * of the results (when.ts), read for the instant whose Ulaanbaatar clock shows
+ * the Ховд time.
+ */
 function westText(arrival: number, now: number): string {
-  const sameDay = dayDiff(arrival, now, HOVD_OFFSET_S) === dayDiff(arrival, now);
-  return `Ховдын цагаар ${sameDay ? formatTime(arrival, HOVD_OFFSET_S) : formatWhenInline(arrival, now, HOVD_OFFSET_S)}`;
+  const time = formatTime(arrival, HOVD_OFFSET_S);
+  if (dayDiff(arrival, now, HOVD_OFFSET_S) === dayDiff(arrival, now)) return `Ховдын цагаар ${time}`;
+  return `Ховдын цагаар ${dayInline(arrival - (UB_OFFSET_S - HOVD_OFFSET_S), now)} ${time}`;
 }
 
 export function Summary({
@@ -115,27 +145,30 @@ export function Summary({
   destinationAimag,
   now,
   onRetryForecast,
+  online = navigatorOnline(),
   fastest,
 }: Props) {
-  const surfaces = surfacesPresent(route);
+  const surfaces = surfaceShares(route, surfacesPresent(route));
   const notes = snapNotes(route, ends);
   const west = offsetForAimag(destinationAimag) === HOVD_OFFSET_S;
+  const darkS = shownDarkS(plan);
 
   return (
-    <section class={layoutClass(layout)} aria-labelledby="sum-h">
+    <section class={layoutClass(layout, online)} aria-labelledby="sum-h">
       <h2 id="sum-h" class="vh">
         Аяллын товч
       </h2>
+      {/* The day before the time, as it is said: «Хүрэх: маргааш» over «08:30». */}
       <p class="summary__arrive">
-        <span class="summary__label">Хүрэх</span>
-        <span class="summary__time num">{formatTime(plan.arrival)}</span>{' '}
-        <span class="summary__day">{dayInline(plan.arrival, now)}</span>
+        <span class="summary__label">Хүрэх: {dayInline(plan.arrival, now)}</span>
         {west && (
           <span class="summary__west">
             <span class="vh">. </span>
             {westText(plan.arrival, now)}
           </span>
         )}
+        <span class="vh"> </span>
+        <span class="summary__time num">{formatTime(plan.arrival)}</span>
       </p>
       <dl class="summary__nums">
         <div>
@@ -144,11 +177,11 @@ export function Summary({
         </div>
         <div>
           <dt>Замд явах хугацаа</dt>
-          <dd class="num">{formatDuration(plan.durationS)}</dd>
+          {/* The difference of the departure and arrival as printed. */}
+          <dd class="num">{formatDuration(shownSpan(plan.departure, plan.arrival))}</dd>
         </div>
       </dl>
-      <div class="summary__rest">
-        <div class="summary__slots">
+      <div class="summary__slots">
           <div class="summary__notes">
             {layout.paved && fastest && <p class="summary__paved">{pavedComparison(route, fastest, plan.speedFactor)}</p>}
             {notes.map((n) => (
@@ -159,9 +192,9 @@ export function Summary({
           </div>
           <div class="summary__facts">
             <p class="summary__dark">
-              {plan.darkS >= 60 ? (
+              {darkS >= 60 ? (
                 <>
-                  Харанхуйд <span class="num">{formatDuration(plan.darkS)}</span>
+                  Харанхуйд <span class="num">{formatDuration(darkS)}</span>
                 </>
               ) : (
                 'Харанхуйд явахгүй'
@@ -169,13 +202,13 @@ export function Summary({
             </p>
             {surfaces.length > 0 && (
               <ul class="summary__surface" aria-label="Замын хучилт">
-                {surfaces.map((k) => (
-                  <li key={k}>
-                    <SurfaceMark surface={k} />
+                {surfaces.map((s) => (
+                  <li key={s.surface}>
+                    <SurfaceMark surface={s.surface} />
                     <span>
-                      {SURFACE_LABEL[k]}
+                      {SURFACE_LABEL[s.surface]}
                       {NBSP}
-                      <span class="num">{formatDistance(route.surfaceM[k])}</span>
+                      <span class="num">{s.text}</span>
                     </span>
                   </li>
                 ))}
@@ -186,19 +219,43 @@ export function Summary({
             {forecast.status === 'loading' || forecast.status === 'idle' ? (
               <p class="meta">{FORECAST_LOADING}</p>
             ) : forecast.status === 'error' ? (
-              <Notice
-                tone="error"
-                action={forecastRetryable(forecast) ? { label: RETRY, onClick: onRetryForecast } : undefined}
-              >
-                <p>{forecastErrorText(forecast)}</p>
-              </Notice>
+              <WxNote tone="error" onRetry={forecastRetryable(forecast) ? onRetryForecast : undefined}>
+                {forecastErrorText(forecast)}
+              </WxNote>
             ) : (
-              <Headline plan={plan} coverage={coverage} now={now} />
+              <>
+                <Headline plan={plan} coverage={coverage} now={now} />
+                {forecast.forecast.fromCache && (
+                  <WxNote tone="quiet" onRetry={online ? onRetryForecast : undefined}>
+                    {forecastFromCache(forecast.forecast.fetchedAt, now, online)}
+                  </WxNote>
+                )}
+              </>
             )}
-          </div>
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * What happened to the forecast, in the weather slot itself: one paragraph
+ * with its retry at the end of the text, so it takes the room of the
+ * finding it stands in for and nothing is fixed over the page.
+ */
+function WxNote({ tone, onRetry, children }: { tone: 'error' | 'quiet'; onRetry?: () => void; children: string }) {
+  return (
+    <p class={`summary__note summary__note--${tone}`}>
+      {children}
+      {onRetry && (
+        <>
+          {' '}
+          <button type="button" class="linkbtn summary__retry" onClick={onRetry}>
+            {RETRY}
+          </button>
+        </>
+      )}
+    </p>
   );
 }
 
@@ -232,38 +289,46 @@ function Headline({ plan, coverage, now }: { plan: TripPlan; coverage: Coverage;
 /**
  * The summary's own layout while the answer is not here: the same slots, the
  * numbers as dashes, and the state of the answer written into the free space
- * below them (`children`). Its height is the summary's.
+ * below them (`children`). Its height is the summary's. A final state (the
+ * planner page writes it as a Notice: no route, the road network cannot be
+ * had offline) drops the dashes, which would never fill, and their height,
+ * and says only what happened.
  */
-export function SummaryHold({ layout, children }: { layout: SummaryLayout; children?: ComponentChildren }) {
+export function SummaryHold({
+  layout,
+  online = navigatorOnline(),
+  children,
+}: {
+  layout: SummaryLayout;
+  /** As for Summary: offline, the forecast's slot is held taller. */
+  online?: boolean;
+  children?: ComponentChildren;
+}) {
   return (
-    <section class={layoutClass(layout, 'summary--hold')} aria-labelledby="sum-h">
+    <section class={layoutClass(layout, online, 'summary--hold')} aria-labelledby="sum-h">
       <h2 id="sum-h" class="vh">
         Аяллын товч
       </h2>
-      <div aria-hidden="true">
-        <p class="summary__arrive">
-          <span class="summary__label">Хүрэх</span>
-          <span class="summary__time num">{DASH_TIME}</span>
-        </p>
-        <dl class="summary__nums">
-          <div>
-            <dt>Зай</dt>
-            <dd>{DASH}</dd>
-          </div>
-          <div>
-            <dt>Замд явах хугацаа</dt>
-            <dd>{DASH}</dd>
-          </div>
-        </dl>
-      </div>
-      <div class="summary__rest">
-        <div class="summary__slots" aria-hidden="true">
-          <div class="summary__notes" />
-          <div class="summary__facts" />
-          <div class="summary__wx" />
+      <p class="summary__arrive" aria-hidden="true">
+        <span class="summary__label">Хүрэх</span>
+        <span class="summary__time num">{DASH_TIME}</span>
+      </p>
+      <dl class="summary__nums" aria-hidden="true">
+        <div>
+          <dt>Зай</dt>
+          <dd>{DASH}</dd>
         </div>
-        <div class="summary__status">{children}</div>
+        <div>
+          <dt>Замд явах хугацаа</dt>
+          <dd>{DASH}</dd>
+        </div>
+      </dl>
+      <div class="summary__slots" aria-hidden="true">
+        <div class="summary__notes" />
+        <div class="summary__facts" />
+        <div class="summary__wx" />
       </div>
+      <div class="summary__status">{children}</div>
     </section>
   );
 }

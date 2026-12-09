@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Surface } from '../../../contracts';
-import { surfaceRuns } from './TripStrip';
+import { drawnSpan, surfaceRuns } from './TripStrip';
 
 /** A route of consecutive pieces: [surface, length in metres]. */
 function route(pieces: Array<[Surface, number]>) {
@@ -42,5 +42,15 @@ describe('surfaceRuns', () => {
     ]);
     expect(text(surfaceRuns(r, 1000))).toEqual(['paved 0–2000', 'unpaved 2000–3000', 'paved 3000–5000']);
     expect(text(surfaceRuns(route([['unknown', 300]]), 1000))).toEqual(['unknown 0–300']);
+  });
+});
+
+describe('drawnSpan', () => {
+  it('draws a stretch under 2% of the bar at least 6 px long, around its middle, inside the bar', () => {
+    expect(drawnSpan(100, 104, 0, 328)).toEqual([99, 105]);
+    expect(drawnSpan(0, 2, 0, 328)).toEqual([0, 6]);
+    expect(drawnSpan(326, 328, 0, 328)).toEqual([322, 328]);
+    // Long enough already: drawn as it is.
+    expect(drawnSpan(100, 112, 0, 328)).toEqual([100, 112]);
   });
 });

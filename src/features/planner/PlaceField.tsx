@@ -40,9 +40,10 @@ interface Props {
   index: PlaceIndexLike | null;
   placesStatus: 'loading' | 'ready' | 'error';
   onSelect: (ref: EndpointRef, ownPosition?: { nearby: string }) => void;
-  onInteract: () => void;
   /** A control on the label's line, at its right end (the swap button). */
   labelAction?: ComponentChildren;
+  /** The place highlighted in the open list (arrow keys or pointer), null when none: the map shows it. */
+  onPreview?: (place: Place | null) => void;
 }
 
 type Geo = { status: 'idle' } | { status: 'locating' } | { status: 'error'; kind: GeoErrorKind };
@@ -65,7 +66,7 @@ function searchIndex(index: PlaceIndexLike | null, query: string): Place[] {
   }
 }
 
-export function PlaceField({ id, label, state, index, placesStatus, onSelect, onInteract, labelAction }: Props) {
+export function PlaceField({ id, label, state, index, placesStatus, onSelect, labelAction, onPreview }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState('');
@@ -97,6 +98,14 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
   const expanded = open && editing;
   const listShown = expanded && options.length > 0;
   const subtitle = (place: Place) => index?.subtitle?.(place) ?? placeSubtitle(place);
+
+  // The highlighted suggestion, for the map beside the list.
+  const activeOption = listShown && active >= 0 ? options[active] : undefined;
+  const previewPlace = activeOption?.kind === 'place' ? activeOption.place : null;
+  const previewRef = useRef(onPreview);
+  previewRef.current = onPreview;
+  useEffect(() => previewRef.current?.(previewPlace), [previewPlace]);
+  useEffect(() => () => previewRef.current?.(null), []);
 
   // Screen readers: how many places matched, or that none did, once typing pauses.
   useEffect(() => {
@@ -201,11 +210,22 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
           break;
         }
         // Search what is in the field now, not the last render's results (fast typing).
+        // Enter takes a place only when the name is spelled out or begun
+        // («Мөрөн», «Мөр»); a near miss («Хустан») leaves the list open to choose from.
         const value = (e.currentTarget as HTMLInputElement).value.trim();
         if (value && value !== selectedLabel) {
           e.preventDefault();
           const now = searchIndex(index, value);
-          if (now.length > 0) choosePlace(now[0]);
+          const best = index?.bestMatch ? index.bestMatch(value) : now[0];
+          if (best) choosePlace(best);
+          else {
+            setQuery(value);
+            setEditing(true);
+            setOpen(true);
+            if (placesStatus === 'ready') {
+              announce(now.length > 0 ? matchesFound(now.length) : `${noMatches(value)} ${noMatchHint(value)}`);
+            }
+          }
         }
         break;
       }
@@ -271,7 +291,6 @@ export function PlaceField({ id, label, state, index, placesStatus, onSelect, on
           placeholder="Сум, хот, газрын нэр"
           value={editing ? query : state.status === 'pending' ? '' : selectedLabel}
           onFocus={(e) => {
-            onInteract();
             setEditing(true);
             setQuery(selectedLabel);
             // Select the chosen name so typing replaces it, unless typing has

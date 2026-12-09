@@ -8,6 +8,7 @@ import {
   isKeepUsedMessage,
   isLowData,
   isSkipWaitingMessage,
+  usedFiles,
   type ConnectionHint,
   type SwManifest,
 } from './config';
@@ -59,6 +60,6 @@ if (manifest) {
 
   self.addEventListener('message', (event) => {
     if (isSkipWaitingMessage(event.data)) void self.skipWaiting();
-    else if (isKeepUsedMessage(event.data)) event.waitUntil(worker.keepUsed().catch(() => 0));
+    else if (isKeepUsedMessage(event.data)) event.waitUntil(worker.keepUsed(usedFiles(event.data)).catch(() => 0));
   });
 }

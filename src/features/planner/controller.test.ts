@@ -454,8 +454,8 @@ describe('PlannerController', () => {
       { ...place('e3', 'Эрдэнэ', 44.44568, 111.08373), aimag: 'Дорноговь', soum: 'Эрдэнэ' },
     ];
     const idx = new PlaceIndex(all);
-    const ready = async () => {
-      const t = setup({ loadPlaces: async () => idx });
+    const ready = async (index: PlaceIndex = idx) => {
+      const t = setup({ loadPlaces: async () => index });
       t.router.loadResult.resolve(META);
       t.c.start();
       await flush();
@@ -521,6 +521,55 @@ describe('PlannerController', () => {
       c.setInputs({ a: ref, b: { kind: 'place', id: 'e3' }, t: null, p: 'fastest' });
       expect(ends(c)[0]).toEqual(['Миний байршил', 'Зайсан, Хан-Уул дүүрэг, Улаанбаатар', 'Улаанбаатар (миний байршил)']);
     });
+
+    // The centre of the city, with Бага Тойрог 470 m away and Гандан 1.7 km away (qa-7).
+    const centre = new PlaceIndex([
+      ...all,
+      quarter('q4', 'Бага Тойрог', 47.92267, 106.9168, 'Сүхбаатар'),
+      quarter('q5', 'Гандан', 47.9215, 106.8946, 'Баянгол'),
+    ]);
+
+    it('gives two ends at the same point one name, not a quarter one of them is not in', async () => {
+      const { c } = await ready(centre);
+      c.setInputs({ a: pt(47.9185, 106.9177), b: pt(47.9186, 106.9178), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Бага Тойрог', 'Бага Тойрог']);
+      // A chosen place lends the point its name.
+      c.setInputs({ a: { kind: 'place', id: 'q4' }, b: pt(47.92268, 106.9168), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Бага Тойрог', 'Бага Тойрог']);
+      // Far from any settlement, the coordinates.
+      c.setInputs({ a: pt(46.5, 104.5), b: pt(46.5001, 104.5), t: null, p: 'fastest' });
+      const [ea, eb] = ends(c);
+      expect(ea[0]).toBe(eb[0]);
+    });
+
+    it('lets the end farther from a shared name take it with «орчим» rather than a quarter 1.7 km away', async () => {
+      const { c } = await ready(centre);
+      c.setInputs({ a: pt(47.9185, 106.9177), b: pt(47.922, 106.915), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Бага Тойрог орчим', 'Бага Тойрог']);
+      c.setInputs({ a: pt(47.922, 106.915), b: pt(47.9185, 106.9177), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['Бага Тойрог', 'Бага Тойрог орчим']);
+      // With another quarter it is in, it goes by that one.
+      c.setInputs({ a: pt(47.9144, 106.8433), b: pt(47.916, 106.84), t: null, p: 'fastest' });
+      expect(ends(c).map((e) => e[0])).toEqual(['1-р хороолол', 'Баянгол']);
+    });
+
+    it('folds the city into an end that is a quarter of it (qa-13)', async () => {
+      const t = await ready(centre);
+      t.router.placesAlong = async () => [
+        { item: all[0], distM: 6_000, offsetM: 0 },
+        { item: all[6], distM: 500_000, offsetM: 0 },
+      ];
+      t.c.setInputs({ a: { kind: 'place', id: 'q3' }, b: { kind: 'place', id: 'e3' }, t: null, p: 'fastest' });
+      const from = t.c.getState().from;
+      expect(from.status === 'ok' && from.endpoint.settlement?.id).toBe('c');
+      await flush();
+      await flush();
+      expect(t.plans.at(-1)?.places.map((a) => a.item.id)).toEqual(['e3']);
+      // The city itself is its own end, not inside another.
+      t.c.setInputs({ a: { kind: 'place', id: 'c' }, b: { kind: 'place', id: 'e3' }, t: null, p: 'fastest' });
+      const city = t.c.getState().from;
+      expect(city.status === 'ok' && city.endpoint.settlement).toBeUndefined();
+    });
   });
 
   it('keeps the previous plan on screen, marked as rerouting, until the changed trip is routed', async () => {
@@ -581,7 +630,7 @@ describe('PlannerController', () => {
       await vi.advanceTimersByTimeAsync(2000);
       const said = announced.join(' ');
       expect(said.match(/Интернэт холболтгүй байна\./g)).toHaveLength(1);
-      expect(announced.at(-1)).toContain('өмнө нь татаагүй тул');
+      expect(announced.at(-1)).toContain('энэ төхөөрөмжид хадгалагдаагүй тул');
     } finally {
       vi.useRealTimers();
     }
@@ -614,5 +663,21 @@ describe('PlannerController', () => {
     c.regionChanged();
     expect(c.getState().from.status).toBe('outside');
     expect(c.getState().route.status).toBe('idle');
+  });
+});
+
+describe('announcements (a11y-perf-4)', () => {
+  it('give the arrival with its day when the route is found, and the finding when the forecast arrives', async () => {
+    const { c, router, forecasts, announced } = setup({ describePlan: () => 'Замд хүчтэй салхи.' });
+    router.loadResult.resolve(META);
+    c.start();
+    c.setInputs(inputs('n1', 'n2'));
+    await flush();
+    await flush();
+    const found = announced.find((m) => m.startsWith('Зам олдлоо'));
+    expect(found).toMatch(/\. (Өнөөдөр|Маргааш) \d\d:\d\d цагт хүрнэ\.$/);
+    forecasts[0].resolve({ points: [], horizon: 1_796_300_000, fetchedAt: 0, source: 'open-meteo' });
+    await flush();
+    expect(announced.at(-1)).toBe('Замын дагуух цаг агаарын урьдчилсан мэдээ ирлээ. Замд хүчтэй салхи.');
   });
 });

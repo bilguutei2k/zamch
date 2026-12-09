@@ -46,7 +46,11 @@ All produced by `npm run data` (= `python3 pipeline/build_data.py`).
   in the name is the format version, so a page from an older deploy never
   reads a file it cannot decode; `GRAPH_FILE` in `src/routing/format.ts`).
   The build deletes a stale `graph.bin.gz`.
-- `places.json` — `PlacesFile` (see `src/contracts.ts`).
+- `places.json` — `PlacesFile` (see `src/contracts.ts`). 1033 places at the
+  2026-12-05 extract: 1 capital, 21 aimag centres, 323 towns, 125 villages,
+  100 city quarters and districts, 118 passes, 92 lakes, 5 border
+  crossings, 157 tourist camps, 18 airports, 12 protected areas
+  (`park`) and 61 sights.
 - `fuel.json` — `FuelFile`.
 - `meta.json` — `DataMeta`.
 - `outline.json` — `OutlineFile`: country, aimag and large-lake outlines and the trunk/primary roads, simplified, for the SVG overview map (≤ 150 KB raw).
@@ -80,6 +84,23 @@ checked by the validator (no Latin letters, capitalised, duplicates merged).
   (`snapNote`, `SNAP_NOTE_M` in `src/lib/format.ts`).
 - **Search-only alternative names** (`alt`), e.g. Хархорин: «Хархорум»,
   «Каракорум»; Cyrillic only, the Latin spelling is in `latin`.
+- **Destinations people drive to** (`places.py`, `osm_read.py`): airports
+  (`aeroway=aerodrome`; in OSM, ULN is Буянт-Ухаа and Чингис хаан is UBN),
+  protected areas (`park`: `boundary=national_park` / `protected_area`,
+  with the category their official name ends with) and sights (`sight`:
+  attractions, viewpoints, natural and historic features and monasteries
+  with a Wikidata or Wikipedia tag, any named volcano, dune field, gorge,
+  cave or hot spring, and a short checked list, `SIGHT_ALLOW`, of
+  well-known destinations OSM tags only as an attraction). Places like these are reached by the road nearest their
+  point; a few long access ways get the summary's snap note (Бүрдэнэ булаг
+  10.2 km, Онон-Балж 5.9 km, Богдхан уул 4.1 km).
+- **Quarters of Улаанбаатар without a place object**
+  (`pipeline/zamch_data/quarters.py`): «13-р хороолол», «Сансар», «3, 4-р
+  хороолол» and 12 more, each placed at the mean of the OSM nodes that cite
+  it (bus stops, shop branches named after it), written only while every
+  cited node still exists and carries the name and all lie within 1.5 km of
+  their mean. Nothing is placed by hand; «Нүхт» and «Хөгнө хаан» have no
+  such evidence and are left out.
 
 ### `graph2.bin` format v2
 
@@ -162,15 +183,29 @@ plane decoding).
 
 ## Places search (`src/places`)
 
-- Loads `data/places.json` once.
+- Loads `data/places.json` once per page (`src/places/file.ts`); the routing
+  worker is handed the page's copy (`RoutingClient.load`) instead of
+  fetching it again, and fetches it itself only if the page's download
+  failed. (`meta.json` is still fetched by both on a cold link.)
 - Matching is tolerant of how people actually type: о/ө and у/ү typed
   interchangeably, missing hyphens and spaces, Latin input («arvaikheer»,
   «arvaiheer», «murun», «khovsgol», «hovsgol», «ulgii») via a
   Latin→Cyrillic folding plus the OSM `latin` field, prefix and in-word
-  matches, ranked by match quality then `rank`.
-- `locate(p)` names a position by the settlement it lies in (the name alone)
-  or is near («Хужирт орчим»); `nearest()` is `locate()?.place`. A named city
-  quarter returns its city.
+  matches (an in-word match stays within one word), ranked by match quality
+  then `rank`; names with numbers sort by value. A trailing kind word
+  («хот», «город», «city», «сум», «сумын төв», «аймаг», «аймгийн төв»,
+  «дүүрэг», «хороолол», «баг», «тосгон») is matched without it, and places
+  of that kind come first («УБ хот», «Мөрөн сум»). Numbers match exactly
+  («13-р хороолол» never finds «1-р хороолол»); a number still being typed
+  at the end only has to start one. One-letter typo matches are dropped
+  once any proper match exists. Enter takes a place only on an exact or
+  prefix match (`bestMatch`); otherwise the list stays open and its count
+  is announced.
+- `locate(p)` names a position by the settlement it lies in (the name alone,
+  within `INSIDE_RADIUS_M`: 15 km for the capital, 4 km for an aimag centre,
+  2 km for a town, 1 km for a village or quarter) or is near («Хужирт
+  орчим»); `nearest()` is `locate()?.place`. A named city quarter returns
+  its city.
 
 ## Forecast (`src/forecast`)
 
@@ -215,7 +250,12 @@ plane decoding).
   distance, linear in time; every number is a real forecast for a real
   place), merged `HazardSpan`s, darkness, the longest fuel gap.
 - `rankDepartures(...)` → `DepartureOption[]` for hourly departures across the
-  forecast window. Each covered option gets an absolute `level`: 2 = any time
+  forecast window. Given the same `places`, `fuel` and end labels as
+  `planTrip` (the controller passes them), each option's `minTemp` and
+  `maxGust` count the stops' own forecast readings as the plan does, so the
+  chosen departure shows the plan's numbers; its `darkS` is the darkness as
+  the plan prints it (the dark stretches added up by their rounded times;
+  the level and order still use exact seconds). Each covered option gets an absolute `level`: 2 = any time
   in a severe condition; 1 = any other weather condition, a start between
   23:00 and 04:59 Ulaanbaatar time (`isNightStart`), or more than half of the
   driving in the dark on a trip of up to `LONG_TRIP_S` (14 h nonstop); 0 =
@@ -224,9 +264,12 @@ plane decoding).
   each departure), then darkness (a night start counting one hour more;
   left out for trips over 14 h, which stop overnight anyway). `score` is the
   position in that order (0 best, ties share a score, uncovered options
-  Infinity); `bestDepartures` picks the best few at least 3 h apart. The hour
-  grid shows the level, the list the order; About states both rules from
-  `DEPARTURE_SCORE` and `LONG_TRIP_S`.
+  Infinity); `bestDepartures` picks up to three entries at least 3 h apart,
+  an entry being every free hour of one score (hours equal on every ranking
+  step), and an entry of several hours ends the list; `departureEntries`
+  splits its result back into entries. The hour grid shows the level, the
+  list the order; About states both rules from `DEPARTURE_SCORE` and
+  `LONG_TRIP_S`.
 - `fetchElevationProfile(route, passes, {signal})` (`elevation.ts`) — ground
   height for the profile chart from Open-Meteo's elevation API: a point every
   ~4 km (at most 200, more widely spaced on routes over ~800 km) plus one at
@@ -246,7 +289,10 @@ Preact. The first paint carries the form, the summary and both maps' code;
 the results below the summary (strip, departures, timeline, profile, fuel,
 share) are a chunk of their own (`results/lazy.ts`), asked for as soon as a
 trip is chosen, alongside the road graph, and precached by the service
-worker; their styles are in the main stylesheet. Hash routes: `#/` (planner), `#/tuhai` (about: method, sources,
+worker; their styles are in the main stylesheet. The summary's helpers are
+in `results/summary-logic.ts`, the results' own in `results/logic.ts`
+(which re-exports the former): a module imported by both the first paint
+and the lazy chunk is bundled whole into the first paint. Hash routes: `#/` (planner), `#/tuhai` (about: method, sources,
 thresholds, speeds, limitations, attributions). Plan state lives in the URL
 (`#/?a=<placeId|lat,lon>&b=<placeId|lat,lon>&t=<unix>&p=fastest|paved`) so a
 plan can be shared as a link. The map is an SVG overview from
@@ -255,12 +301,27 @@ start at zoom 6, Mongolian roads come from `router.roads()`, and labels are
 drawn on the device from the page's own font (no glyph files). See
 `docs/DESIGN.md` and `docs/COPY.md`.
 
-- **Low data** (`isLowData` in `src/pwa/config.ts`: Save-Data, or an
-  effective connection of 2G): no road graph prefetch on focus; the download
+- **When MapLibre starts** (`src/map/MapView.tsx`): on its own only after
+  the answer is on screen: the route exists, the forecast has settled
+  (`settled`, or 8 s passed), the results have painted, and the page is
+  idle (`requestIdleCallback`); the engine is then created in another idle
+  callback. On a coarse pointer (touch) it does not start on its own when
+  the whole route fits only below `TILES_MINZOOM` (6): there it would draw
+  the overview's outline without tiles, so the overview stays with the
+  «Дэлгэрэнгүй газрын зураг харах» button. The framing maths (padding, the
+  fitted zoom, `TILES_MINZOOM`, `STOP_RINGS_MINZOOM`, `FUEL_MINZOOM`) is in
+  `src/map/fit.ts`, free of MapLibre, so the panel decides before loading
+  the engine. `hasWebGL2()` is a feature test; a context MapLibre cannot
+  create counts as no WebGL.
+
+- **Road graph prefetch**: on idle once either end is chosen (in the form or
+  from a link). **Low data** (`isLowData` in `src/pwa/config.ts`:
+  Save-Data, or an effective connection of 2G): no prefetch; the download
   starts only once both ends are chosen, with its size on screen. The
   overview map stays, with a button «Дэлгэрэнгүй газрын зураг харах (0.5 МБ)»
-  that loads MapLibre on request (`MAP_DOWNLOAD_BYTES`, measured from a
-  production build; re-measure when the engine chunk changes).
+  that loads MapLibre on request (`MAP_DOWNLOAD_BYTES` = 464 000: engine
+  chunk 303 KB, MapLibre's worker 151 KB, stylesheet 10 KB, gzip -9 of the
+  2026-12-08 build; re-measure when the engine chunk changes).
 - **Results ↔ map** (`src/app/focus.ts`, ≥ 1024 px): results rows, strip
   segments, hazard chips and fuel rows call `setRouteFocus({fromM, toM?})` on
   hover or focus (the timeline, strip text and fuel list are one tab stop
@@ -272,15 +333,26 @@ drawn on the device from the page's own font (no glyph files). See
 - **Names for positions**: a GPS or link point takes the name of the
   settlement it lies in («Улаанбаатар — Өлгий», not «Бага Тойрог — Өлгий»),
   else «X орчим», else its coordinates. When both ends are in the same
-  settlement, a point goes by a quarter, village or soum centre within 2 km
-  instead, then «X орчим» within 6 km («1-р хороолол — Зайсан»); the two
-  ends never get the same label (`PlaceIndex.pointNames`, `controller.ts`
-  `resolveEnds`). The own position stays «Миний байршил» with the finest
+  settlement, a point goes by a quarter, village or soum centre it lies in
+  (within about 1 km of a quarter or village), then «X орчим» within 6 km
+  («1-р хороолол — Зайсан»). Two ends at the same point get one shared name
+  first (and the same-point error); when two ends would share a name, the
+  end farther from it takes its next name only if it lies in that place,
+  else «X орчим» (`PlaceIndex.pointNames`, `controller.ts` `resolveEnds`).
+  An end that is a place inside another settlement (a quarter, a sight in a
+  city) records that settlement (`Endpoint.settlement`), so the
+  settlement's own stop folds into the end row instead of being passed. The own position stays «Миний байршил» with the finest
   place as its subtitle («Зайсан, Хан-Уул дүүрэг, Улаанбаатар»); shared text
   and the page title use the same rule: «Улаанбаатар (миний байршил)».
 
 ## Platform (`src/pwa`, CI)
 
+- `KEEP_USED` messages carry `{ type, used: [absolute URLs] }`: the lazy
+  files this page has used (`markUsed`; the road graph once it has loaded).
+  The worker keeps them for offline use, taking them from the HTTP cache
+  when it can; if the HTTP cache lacks one, it downloads it once more
+  (never with data saver or on 2G, and not again if the server returns
+  another revision).
 - Service worker generated at build. Install precaches only the app shell
   (index.html, JS/CSS, web fonts, icons, manifest, the About chunk, and
   `places.json`, `fuel.json`, `meta.json`, `outline.json`). The road graph,

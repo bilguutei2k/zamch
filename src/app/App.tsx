@@ -108,7 +108,7 @@ export function App() {
   return (
     <div class={`app app--${loc.screen}`}>
       <header class="header">
-        <a class="wordmark" href={lastPlannerHash()} aria-label="Замч, зам төлөвлөх хуудас">
+        <a class="wordmark" href={lastPlannerHash()} aria-label="Замч, аялал төлөвлөх хуудас">
           Замч
         </a>
         <nav class="header__nav" aria-label="Үндсэн цэс">

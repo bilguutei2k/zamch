@@ -43,6 +43,11 @@
  * downloads nothing for offline use (data saver does the same; Chrome has
  * no way to emulate data saver).
  *
+ * Open-Meteo requests are answered from scripts/lib/meteo-cache.mjs (real
+ * responses kept on disk, the API asked only for one not yet kept), so runs
+ * do not spend the per-IP quota; their bytes then reach the page without
+ * the network throttling. --no-meteo-cache asks the API every time.
+ *
  * Exits 1 when FCP > --budget-fcp ms (3000), the initial JS is over
  * --budget-js KB gzip (80), or a first visit transfers more than
  * --budget-first-visit KB (700).
@@ -51,6 +56,7 @@ import { gzipSync } from 'node:zlib';
 import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { launchChromium } from './lib/browser.mjs';
+import { useMeteoCache } from './lib/meteo-cache.mjs';
 
 const { values: args } = parseArgs({
   options: {
@@ -67,6 +73,7 @@ const { values: args } = parseArgs({
     scenarios: { type: 'string', default: 'planner,first-visit,first-visit-2g' },
     json: { type: 'string' },
     headed: { type: 'boolean', default: false },
+    'no-meteo-cache': { type: 'boolean', default: false },
   },
 });
 
@@ -239,6 +246,7 @@ async function gzipSizeOf(url) {
 
 async function run(browser, places, runIndex) {
   const context = await browser.newContext({ ...PHONE, serviceWorkers: 'block' });
+  if (!args['no-meteo-cache']) await useMeteoCache(context);
   await context.addInitScript(instrument);
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
@@ -358,6 +366,7 @@ async function run(browser, places, runIndex) {
  */
 async function firstVisit(browser, conditions = NET) {
   const context = await browser.newContext({ ...PHONE, serviceWorkers: 'allow' });
+  if (!args['no-meteo-cache']) await useMeteoCache(context);
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   await cdp.send('Network.enable');

@@ -233,6 +233,57 @@ describe('keepUsed', () => {
     expect(caches.map.get(precacheName('v1'))!.urls()).toContain(graphKey());
     expect(await worker.keepUsed()).toBe(0);
   });
+
+  describe('a file the page names as used (the road graph of a first visit)', () => {
+    it('is downloaded once more when the HTTP cache did not keep it', async () => {
+      const { caches, worker, fetch } = setup();
+      await worker.install();
+      fetch.calls.length = 0;
+      const used = [at('data/graph2.bin.gz')];
+      const [a, b] = await Promise.all([worker.keepUsed(used), worker.keepUsed(used)]);
+      expect(a + b).toBe(1);
+      expect(networkCalls(fetch)).toEqual([at('data/graph2.bin.gz')]);
+      expect(caches.map.get(precacheName('v1'))!.urls()).toContain(graphKey());
+      fetch.calls.length = 0;
+      expect(await worker.keepUsed(used)).toBe(0);
+      expect(networkCalls(fetch)).toEqual([]);
+    });
+
+    it('comes from the HTTP cache when it is there', async () => {
+      const { worker, fetch } = setup();
+      await worker.install();
+      fetch.httpCache.add(at('data/graph2.bin.gz'));
+      fetch.calls.length = 0;
+      expect(await worker.keepUsed([at('data/graph2.bin.gz')])).toBe(1);
+      expect(networkCalls(fetch)).toEqual([]);
+    });
+
+    it('is not downloaded with data saver on, and files not named never are', async () => {
+      const saver = setup({ deps: { lowData: () => true } });
+      await saver.worker.install();
+      saver.fetch.calls.length = 0;
+      expect(await saver.worker.keepUsed([at('data/graph2.bin.gz')])).toBe(0);
+      expect(networkCalls(saver.fetch)).toEqual([]);
+
+      const { worker, fetch } = setup();
+      await worker.install();
+      fetch.calls.length = 0;
+      expect(await worker.keepUsed([at('assets/index-abc123.js')])).toBe(0);
+      expect(networkCalls(fetch)).toEqual([]);
+    });
+
+    it('is not kept, nor asked for again, when the server has another revision', async () => {
+      const { caches, worker, fetch, logs } = setup();
+      await worker.install();
+      serve(fetch, { 'data/graph2.bin.gz': gzipSync(Buffer.from('ZMCH graph of the next deploy')) });
+      fetch.calls.length = 0;
+      expect(await worker.keepUsed([at('data/graph2.bin.gz')])).toBe(0);
+      expect(await worker.keepUsed([at('data/graph2.bin.gz')])).toBe(0);
+      expect(networkCalls(fetch)).toHaveLength(1);
+      expect(caches.map.get(precacheName('v1'))!.urls()).not.toContain(graphKey());
+      expect(logs.some((l) => l.includes('not kept'))).toBe(true);
+    });
+  });
 });
 
 describe('road graph versions', () => {

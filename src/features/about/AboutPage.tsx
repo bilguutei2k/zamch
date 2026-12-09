@@ -29,6 +29,7 @@ import {
   hazardName,
   NBSP,
 } from '../../lib/format';
+import { dateGenitive } from '../planner/copy';
 import { FUEL_HONESTY } from '../planner/results/Fuel';
 import { FORECAST_HONESTY, TIMES_HONESTY } from '../planner/results/Results';
 import { COVERAGE_LINE } from '../planner/results/Summary';
@@ -80,13 +81,13 @@ export function AboutPage() {
         <h2 id="ab-route">Зам тооцоолох арга</h2>
         <p>
           Замыг OpenStreetMap-ийн замын сүлжээгээр таны төхөөрөмж дээр тооцоолно. Замын сүлжээг
-          {meta ? ` (${formatMB(meta.files.graph.bytes)})` : ''} татсаны дараа интернэтгүй үед ч зам олно. Замын
-          мэдээллийг долоо хоног бүр шинэчилдэг тул долоо хоногт нэг удаа дахин татна.
+          {meta ? ` (${formatMB(meta.files.graph.bytes)})` : ''} нэг удаа татсаны дараа интернэтгүй үед ч зам олно.
+          Замын мэдээлэл долоо хоног бүр шинэчлэгддэг тул долоо хоногт нэг удаа шинийг нь татна.
         </p>
         <p>
           Явах хугацааг замын ангилал, хучилт бүрийн дундаж хурдаар тооцоолно. Эдгээр нь хэмжилтээс гаргасан тоо биш,
           Замчийн тогтоосон ойролцоо дундаж хурд: тухайн төрлийн замаар суудлын энгийн машин урт зайг дунджаар ийм
-          хурдтай туулна гэж үзсэн. Хурдны хязгаар ч биш. Замд зогсох хугацааг тооцохгүй.
+          хурдтай туулна гэж үзсэн. Эдгээр нь хурдны хязгаар ч биш. Замд зогсох хугацааг тооцохгүй.
         </p>
         <div class="table-wrap">
           <table class="table">
@@ -246,7 +247,8 @@ export function AboutPage() {
         <p>
           Гарах цагуудыг эхлээд энэ үнэлгээгээр эрэмбэлнэ. Үнэлгээ ижил бол аюултай нөхцөлд бага явах нь, дараа нь
           бусад анхаарах нөхцөлд бага явах нь, эцэст нь харанхуйд бага явах нь түрүүлнэ. Сүүлийн алхамд шөнө
-          гарахыг харанхуйд {formatDuration(DEPARTURE_SCORE.nightDarkS)} илүү явсантай адил тооцно.
+          гарахыг харанхуйд {formatDuration(DEPARTURE_SCORE.nightDarkS)} илүү явсантай адил тооцно. Эдгээр бүх
+          алхамд адил гарах цагуудыг жагсаалтад нэг хувилбар болгон харуулна.
         </p>
         <p>
           Зогсолтгүй {num(LONG_TRIP_S / 3600)}
@@ -261,23 +263,15 @@ export function AboutPage() {
         <dl class="about__sources">
           <dt>Зам, суурин газар, шатахуун түгээх станц, даваа</dt>
           <dd>
+            {/* «OpenStreetMap, 2026 оны 12-р сарын 6-ны байдлаар: 179 687 км зам, …»: no full stop before a number. */}
             OpenStreetMap
             {meta ? (
               <>
-                {osmDate && (
-                  <>
-                    . Мэдээллийн огноо: <span class="num">{osmDate}</span>
-                  </>
-                )}
-                . <span class="num">{formatInt(meta.counts.roadKm)}</span>
+                {osmDate ? `, ${dateGenitive(osmDate)} байдлаар: ` : ': '}
+                <span class="num">{formatInt(meta.counts.roadKm)}</span>
                 {NBSP}км зам, <span class="num">{formatInt(meta.counts.places)}</span> газрын нэр,{' '}
                 <span class="num">{formatInt(meta.counts.fuel)}</span> шатахуун түгээх станц.
-                {builtDate && (
-                  <>
-                    {' '}
-                    Боловсруулсан: <span class="num">{builtDate}</span>.
-                  </>
-                )}
+                {builtDate && ` Боловсруулсан: ${builtDate}.`}
               </>
             ) : metaFailed ? (
               '. Мэдээллийн огноог одоогоор татаж чадсангүй.'
@@ -290,7 +284,7 @@ export function AboutPage() {
             <a href="https://open-meteo.com/" target="_blank" rel="noopener">
               Open-Meteo
             </a>
-            , олон улсын цаг агаарын загваруудын цаг тутмын тооцоо, ойрын 4–5 хоногоор.
+            , олон улсын цаг агаарын загваруудын цаг тутмын тооцоо, ойрын <span class="num">4–5</span> хоногоор.
           </dd>
           <dt>Газрын өндөр</dt>
           <dd>
@@ -390,7 +384,7 @@ export function AboutPage() {
       </section>
 
       <p class="about__back">
-        <a href={lastPlannerHash()}>Зам төлөвлөх хуудас руу очих</a>
+        <a href={lastPlannerHash()}>Аялал төлөвлөх хуудас руу буцах</a>
       </p>
     </article>
   );

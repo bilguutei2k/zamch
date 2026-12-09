@@ -3,7 +3,9 @@ import { validateStyleMin } from '@maplibre/maplibre-gl-style-spec';
 import type { HazardSpan, OutlineFile, Place, RoadLines, Route, TimelineStop } from '../contracts';
 import {
   darkRanges,
+  endPlace,
   hiddenPlaces,
+  keepDots,
   labelPlace,
   legendFacts,
   placeFeatures,
@@ -13,6 +15,7 @@ import {
   stopSummary,
   surfaceRuns,
 } from './data';
+import { fitInsets, fittedZoom, TILES_MINZOOM } from './fit';
 import { pointAtDist, segmentIndex, sliceByDist, timeAtDist } from './geometry';
 import { isOutlineFile, maskFeature, simplify, withinPolygon } from './outline';
 import { paletteVars } from './palette';
@@ -132,11 +135,17 @@ describe('route pieces', () => {
 });
 
 /** The first anchor tried for a trip label at a given `place`. */
-function firstAnchor(place: string): unknown {
-  const m = tripAnchorOffsets(0.6) as unknown as unknown[];
+function firstAnchor(place: string, role: 'end' | 'main' | 'stop' = 'main'): unknown {
+  const m = tripAnchorOffsets(role) as unknown as unknown[];
   const i = m.indexOf(place);
   const list = (i > 0 ? m[i + 1] : m[m.length - 1]) as ['literal', unknown[]];
   return list[1][0];
+}
+
+/** The anchors an end label tries at a given `place`, in order. */
+function endAnchors(place: string): unknown[] {
+  const m = tripAnchorOffsets('end') as unknown as unknown[];
+  return (m[m.indexOf(place) + 1] as ['literal', unknown[]])[1].filter((x) => typeof x === 'string');
 }
 
 describe('stops and labels', () => {
@@ -170,9 +179,20 @@ describe('stops and labels', () => {
       bbox: [100, 45, 100.01, 47],
     };
     expect(labelPlace(north, 500, (d) => pointAtDist(north, d))).toBe('vw');
-    expect(stopMarks(route, stops, at2).map((m) => m.place)).toEqual(['hw', 'he', 'he', 'he']);
+    // The ends' labels grow towards the middle of the route: east from the start, west from the end.
+    expect(stopMarks(route, stops, at2).map((m) => m.place)).toEqual(['end-es', 'end-ws', 'he', 'he']);
     // Each place's first choice: below a horizontal stretch, inward beside a vertical one.
-    expect(['he', 'hw', 've', 'vw'].map(firstAnchor)).toEqual(['top', 'top', 'right', 'left']);
+    expect(['he', 'hw', 've', 'vw'].map((place) => firstAnchor(place))).toEqual(['top', 'top', 'right', 'left']);
+  });
+
+  it('never lets an end label reach out past its ring before every inward position is tried', () => {
+    expect(endPlace(route, 100, 47.5)).toBe('end-es');
+    expect(endPlace(route, 103, 46.5)).toBe('end-wn');
+    const list = endAnchors;
+    // Growing east: beside, then below and above with the text running east, before anything centred or westward.
+    expect(list('end-es').slice(0, 3)).toEqual(['left', 'top-left', 'bottom-left']);
+    expect(list('end-wn').slice(0, 3)).toEqual(['right', 'bottom-right', 'top-right']);
+    for (const place of ['end-en', 'end-es', 'end-wn', 'end-ws']) expect(new Set(list(place)).size).toBe(8);
   });
 
   it('says a tapped stop’s time and, where forecast, its weather', () => {
@@ -181,7 +201,10 @@ describe('stops and labels', () => {
     const c = { time: 0, temp: -29.6, feels: -38, wind: 3.4, gust: 6, windDir: 0, snowfall: 0, precip: 0, code: 0 };
     const withWeather = { ...stops[1], conditions: { ...c, visibility: null, snowDepth: null, sunAltitude: 10, hazards: [] } };
     // The timeline's own weather line, not a second wording of it.
-    expect(stopSummary(withWeather)).toEqual({ title: 'Булган 11:20', weather: conditionsLine(withWeather.conditions) });
+    expect(stopSummary(withWeather)).toEqual({ title: 'Булган 11:20', weather: keepDots(conditionsLine(withWeather.conditions)) });
+    // A wrapped popover line never starts with the separator.
+    expect(stopSummary(withWeather).weather).not.toMatch(/ ·/);
+    expect(stopSummary(withWeather).weather).toMatch(/\u00a0· /);
     expect(stopSummary({ ...withWeather, conditions: { ...withWeather.conditions, wind: 0.4, feels: -30 } }).weather).toMatch(/салхигүй$/);
     expect(stopSummary(stops[2]).weather).toBeNull();
   });
@@ -357,5 +380,30 @@ describe('stop labels', () => {
     expect(stopLabel(stop, dep)).toBe('Өлгий маргааш 04:30');
     expect(stopLabel({ ...stop, eta: dep + 3600 }, dep)).toBe('Өлгий 13:00');
     expect(stopLabel(stop)).toBe('Өлгий 04:30');
+  });
+});
+
+describe('framing a route', () => {
+  const none = { top: 0, right: 0, bottom: 0, left: 0 };
+
+  it('lets a long route span about three quarters of a phone map, with room for a label line above and below', () => {
+    const pad = fitInsets(360, 270, none);
+    const width = 360 - pad.left - pad.right;
+    expect(width / 360).toBeGreaterThan(0.72);
+    expect(width / 360).toBeLessThan(0.82);
+    expect(pad.top).toBeGreaterThanOrEqual(34);
+    // The dock over the bottom of the map is kept clear.
+    expect(fitInsets(360, 270, { ...none, bottom: 60 }).bottom).toBeGreaterThan(pad.bottom);
+  });
+
+  it('knows, without MapLibre, when a phone would see the whole route only below the tiles’ zoom', () => {
+    const phone = (bbox: [number, number, number, number]) => fittedZoom(bbox, 360, 262, fitInsets(360, 262, none));
+    // Улаанбаатар → Мөрөн, Улаанбаатар → Өлгий: the outline only, as on the overview.
+    expect(phone([100.17, 47.9, 106.92, 49.63])).toBeLessThan(TILES_MINZOOM);
+    expect(phone([89.96, 46.1, 106.92, 48.97])).toBeLessThan(TILES_MINZOOM);
+    // Across the city: streets.
+    expect(phone([106.84, 47.88, 106.92, 47.92])).toBeGreaterThan(TILES_MINZOOM);
+    // A desktop map fits Мөрөн with tiles.
+    expect(fittedZoom([100.17, 47.9, 106.92, 49.63], 920, 820, fitInsets(920, 820, none))).toBeGreaterThan(TILES_MINZOOM);
   });
 });

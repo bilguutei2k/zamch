@@ -30,6 +30,33 @@ export function hourIndex(table: ForecastTable, time: number): { i: number; i1: 
   return { i, i1, f, k };
 }
 
+/**
+ * The forecast point a stop reads: its own point (the first of `stopIds` the
+ * forecast has, see conditionsAt), else the point nearest in distance.
+ */
+export function readPoint(t: ForecastTable, distM: number, stopIds: readonly (string | undefined)[] = []): number {
+  const own = stopPoint(t, stopIds);
+  return own >= 0 ? own : nearestPoint(t, distM);
+}
+
+/**
+ * Temperature and gust of forecast point `p` at `time`, with exactly the
+ * arithmetic of conditionsAt (so the very same numbers), written into `out`.
+ * False outside [first forecast hour, horizon], where conditionsAt gives
+ * nothing. Allocation-free apart from hourIndex: the departure ranking calls
+ * it for every stop of every departure.
+ */
+export function tempGustAt(t: ForecastTable, p: number, time: number, out: { temp: number; gust: number }): boolean {
+  if (!(time >= t.t0 && time <= t.horizon)) return false;
+  const { i, i1, f } = hourIndex(t, time);
+  const base = p * t.nHours;
+  const a = base + i;
+  const b = base + i1;
+  out.temp = t.temp[a] + (t.temp[b] - t.temp[a]) * f;
+  out.gust = t.gust[a] + (t.gust[b] - t.gust[a]) * f;
+  return true;
+}
+
 /** Position between forecast points, interpolated by distance (points lie on the route). */
 function positionBetweenPoints(table: ForecastTable, distM: number): { lat: number; lon: number } {
   const n = table.nPoints;
@@ -64,8 +91,7 @@ export function conditionsAt(
   const t = forecastTable(forecast);
   if (!(time >= t.t0 && time <= t.horizon)) return undefined;
   const { i, i1, f, k } = hourIndex(t, time);
-  const own = stopPoint(t, stopIds);
-  const base = (own >= 0 ? own : nearestPoint(t, distM)) * t.nHours;
+  const base = readPoint(t, distM, stopIds) * t.nHours;
   const a = base + i;
   const b = base + i1;
   const lin = (arr: Float64Array) => arr[a] + (arr[b] - arr[a]) * f;

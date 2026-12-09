@@ -15,6 +15,7 @@ import {
   coverage,
   departureGrid,
   departureReason,
+  departureWindows,
   describeOption,
   distAtNominal,
   extremesLine,
@@ -22,7 +23,7 @@ import {
   groundAt,
   groundLine,
   headline,
-  layoutPassMarks,
+  passLabels,
   levelRule,
   mergeSpans,
   nearestSettlement,
@@ -35,13 +36,18 @@ import {
   shareText,
   stationsOnRoute,
   tempAlong,
+  tieReason,
   timelineRows,
   tripStops,
   windText,
   type Coverage,
   type TimelineRow,
+  apportionKm,
+  kmSpan,
+  shownDarkS,
+  surfaceShares,
 } from './logic';
-import { dayName, etaText, keepRanges, timeRangeText, whenText } from './when';
+import { dayName, etaText, keepRanges, lowerFirst, timeRangeText, whenText } from './when';
 
 const plain = (s: string) => s.replace(/\u00a0/g, ' ').replace(/−/g, '-');
 
@@ -206,12 +212,12 @@ describe('spans and headline', () => {
   it('only gives the all-clear when the forecast covers the whole trip', () => {
     const h = headline(plan({ spans: [span({ kind: 'dark' })] }), full, now);
     expect(h.tone).toBe('none');
-    expect(h.text).toBe('Урьдчилсан мэдээгээр замд онцгой анхаарах цаг агаар байхгүй.');
+    expect(h.text).toBe('Урьдчилсан мэдээгээр замд цаг агаарын анхаарах нөхцөл таарахгүй.');
     expect(h.coverage).toBeNull();
 
     const partial: Coverage = { ...full, state: 'partial', toM: 412 * KM, after: true };
     const hp = headline(plan({ coveredByForecast: false }), partial, now);
-    expect(plain(hp.text)).toBe('Урьдчилсан мэдээ хамрах эхний 412 км-т онцгой анхаарах цаг агаар байхгүй.');
+    expect(plain(hp.text)).toBe('Урьдчилсан мэдээ хамрах эхний 412 км-т цаг агаарын анхаарах нөхцөл таарахгүй.');
     expect(plain(hp.coverage!)).toContain('Сүүлийн 588 км-ийг (412–1000 км) урьдчилсан мэдээ хамрахгүй.');
 
     const past = headline(plan({ coveredByForecast: false }), { ...full, state: 'none', before: true }, now);
@@ -242,13 +248,17 @@ describe('spans and headline', () => {
     const both = headline(plan({ spans: [span({ kind: 'cold', peak: -31 }), span({ kind: 'wind', peak: 16 })] }), full, now);
     expect(both.tone).toBe('caution');
     expect(both.text.startsWith('Хүчтэй салхи:')).toBe(true);
-    expect(both.also).toBe('Мөн их хүйтэн.');
+    expect(both.also).toBe('Мөн замд их хүйтэн таарна.');
     expect(headline(plan({ spans: [span({ kind: 'snow', severe: true, peak: 2 })] }), full, now).tone).toBe('severe');
   });
 
   it('mentions gusts in the summary only from 10 m/s', () => {
-    expect(plain(extremesLine({ minTemp: -31, maxGust: 7 }, full)!)).toBe('Замд хамгийн хүйтэн -31°.');
-    expect(plain(extremesLine({ minTemp: null, maxGust: 11 }, full)!)).toBe('Замд салхи ширүүсэхдээ 11 м/с.');
+    expect(plain(extremesLine({ minTemp: -31, maxGust: 7 }, full)!)).toBe('Хамгийн хүйтэн -31°.');
+    expect(plain(extremesLine({ minTemp: null, maxGust: 11 }, full)!)).toBe('Салхи ширүүсэхдээ 11 м/с.');
+    expect(plain(extremesLine({ minTemp: -24, maxGust: 13 }, full)!)).toBe('Хамгийн хүйтэн -24°, салхи ширүүсэхдээ 13 м/с.');
+    expect(plain(extremesLine({ minTemp: -24, maxGust: 3 }, { ...full, state: 'partial' })!)).toBe(
+      'Урьдчилсан мэдээ хамрах хэсэгт хамгийн хүйтэн -24°.',
+    );
     expect(extremesLine({ minTemp: -31, maxGust: 3 }, { ...full, state: 'none' })).toBeNull();
   });
 });
@@ -269,7 +279,7 @@ describe('departures', () => {
     expect(plain(departureReason(option({ hazardS: { cold: 38 * 60 }, darkS: 43 * 60, minTemp: -31 })))).toBe(
       'Их хүйтэнд 38 мин, харанхуйд 43 мин, хамгийн хүйтэн -31°.',
     );
-    expect(departureReason(option({}))).toBe('Анхаарах цаг агаар байхгүй, харанхуйд явахгүй.');
+    expect(departureReason(option({}))).toBe('Анхаарах нөхцөл таарахгүй, харанхуйд явахгүй.');
     expect(departureReason(option({ covered: false }))).toBe('Аяллын сүүлийн хэсгийг урьдчилсан мэдээ хамрахгүй.');
   });
 
@@ -298,17 +308,49 @@ describe('departures', () => {
   });
 
   it('says so when no hour is suitable', () => {
-    expect(bestCaption([option({ level: 0 }), option({ level: 1 }), option({ level: 1 })])).toBe(
+    expect(plain(bestCaption([option({ level: 0 }), option({ level: 1 }), option({ level: 1 })]))).toBe(
       'Ойрын өдрүүдэд гарахад хамгийн тохиромжтой 3 хувилбар:',
     );
-    expect(bestCaption([option({ level: 1 }), option({ level: 2 })])).toBe(
-      'Ойрын өдрүүдэд тохиромжтой цаг алга. Харьцангуй дээр 2 хувилбар:',
+    expect(bestCaption([option({ level: 0 })])).toBe('Ойрын өдрүүдэд гарахад хамгийн тохиромжтой хувилбар:');
+    expect(plain(bestCaption([option({ level: 1 }), option({ level: 2 })]))).toBe(
+      'Ойрын өдрүүдэд тохиромжтой цаг алга. Бусдаасаа дээр 2 хувилбар:',
     );
+    expect(bestCaption([option({ level: 1 })])).toBe('Ойрын өдрүүдэд тохиромжтой цаг алга. Бусдаасаа дээр нь:');
+  });
+
+  it('names equally good hours as the stretches they span, each day once', () => {
+    const at = (h: number, over: Partial<DepartureOption> = {}) => option({ departure: DAY0 + h * H, minTemp: -20 - h, ...over });
+    // Today 09–13, 15:00; tomorrow 08–10; the day after 08:00 (a weekday, said with «гараг»).
+    const tie = [9, 10, 11, 12, 13, 15, 32, 33, 34, 56].map((h) => at(h));
+    expect(departureWindows(tie, now)).toEqual([
+      'Өнөөдөр 09:00–13:00',
+      '15:00',
+      'маргааш 08:00–10:00',
+      `${lowerFirst(dayName(DAY0 + 56 * H, now))} гараг 08:00`,
+    ]);
+    // The order of the input does not matter; midnight ends a stretch.
+    expect(departureWindows([at(24), at(23)], now)).toEqual(['Өнөөдөр 23:00', 'маргааш 00:00']);
+    // Days with the same hours read as one.
+    expect(departureWindows([at(31), at(55), at(79)], now)).toEqual([
+      `Маргааш, ${lowerFirst(dayName(DAY0 + 55 * H, now))}, ${lowerFirst(dayName(DAY0 + 79 * H, now))} гараг 07:00`,
+    ]);
+    expect(departureWindows([at(55), at(79)], now)).toEqual([
+      `${dayName(DAY0 + 55 * H, now)}, ${lowerFirst(dayName(DAY0 + 79 * H, now))} гараг 07:00`,
+    ]);
+    // What they share, without the coldest (it differs between them).
+    expect(tieReason(tie)).toBe('Аль цагт нь гарсан ч адилхан: анхаарах нөхцөл таарахгүй, харанхуйд явахгүй.');
+    // A long trip ties whatever the darkness: only what they share is said.
+    expect(tieReason([at(9, { darkS: 9 * H }), at(10, { darkS: 9.5 * H })])).toBe(
+      'Аль цагт нь гарсан ч адилхан: анхаарах нөхцөл таарахгүй.',
+    );
+    // Equal on the ranking but nothing shared in words (a night start against more darkness): only the rating.
+    const mixed = [at(4, { darkS: 600, level: 1, hazardS: { cold: 60 } }), at(5, { darkS: 600 + 3600, level: 1, hazardS: { wind: 60 } })];
+    expect(tieReason(mixed)).toBe('Аль цагт нь гарсан ч адилхан дунд зэрэг.');
   });
 
   it('states the rule, without darkness for a long trip', () => {
     expect(levelRule(10 * H)).toBe(
-      'Замд аюултай нөхцөл таарвал тохиромжгүй. Анхаарах нөхцөл таарах, шөнийн 23:00–05:00 цагийн хооронд гарах, эсвэл замын талаас илүүг харанхуйд явах бол дунд зэрэг. Бусад үед тохиромжтой.',
+      'Замд цаг агаарын аюултай нөхцөл таарвал тохиромжгүй. Анхаарах нөхцөл таарах, шөнийн 23:00–05:00 цагийн хооронд гарах, эсвэл замын талаас илүүг харанхуйд явах бол дунд зэрэг. Бусад үед тохиромжтой.',
     );
     expect(levelRule(20 * H)).not.toContain('харанхуй');
   });
@@ -316,7 +358,7 @@ describe('departures', () => {
   it('describes a cell with the rating and the arrival day', () => {
     const o = option({ departure: DAY0 + 38 * H, arrival: DAY0 + 48.5 * H, darkS: 43 * 60 });
     expect(plain(describeOption(o, now))).toBe(
-      'Маргааш 14:00. Тохиромжтой. Лхагва гарагийн 00:30 цагт хүрнэ. Анхаарах цаг агаар байхгүй, харанхуйд 43 мин.',
+      'Маргааш 14:00. Тохиромжтой. Лхагва гарагийн 00:30 цагт хүрнэ. Анхаарах нөхцөл таарахгүй, харанхуйд 43 мин.',
     );
     expect(plain(describeOption({ ...o, level: 1 }, now, 2))).toContain('Дунд зэрэг. Дээрх жагсаалтын 2-р хувилбар. Лхагва');
   });
@@ -533,34 +575,23 @@ describe('elevation chart', () => {
     expect(groundAt([], 0)).toBeNull();
   });
 
-  it('names the highest passes that fit, with numbers for the rest, never a leader without a name', () => {
-    const box = { left: 40, right: 340, bandBottom: 22, plotBottom: 140, font: 12, lineH: 17 };
-    const marks = layoutPassMarks(
-      [
-        { x: 100, y: 80, labelW: 90, numW: 9, prio: 1360 },
-        { x: 120, y: 90, labelW: 90, numW: 9, prio: 1210 },
-        { x: 300, y: 40, labelW: 70, numW: 9, prio: 2630 },
-      ],
-      box,
-    );
-    expect(marks[2].labelX).not.toBeNull();
-    expect(marks[2].num).toBeNull();
-    expect(marks[0].labelX).not.toBeNull();
-    // The second pass's name would touch the first one's: it gets its number beside its marker.
-    expect(marks[1].labelX).toBeNull();
-    expect(marks[1].num).not.toBeNull();
-    // Kept inside the chart.
-    expect(marks[2].labelX! + 35).toBeLessThanOrEqual(box.right);
-    // Two unnamed passes side by side: the second number goes below its marker rather than over the first.
-    const pair = layoutPassMarks(
-      [
-        { x: 100, y: 80, labelW: 400, numW: 9, prio: 2 },
-        { x: 104, y: 82, labelW: 400, numW: 9, prio: 1 },
-      ],
-      box,
-    );
-    expect(pair[0].num).toEqual({ x: 100, y: 74 });
-    expect(pair[1].num).toEqual({ x: 104, y: 100 });
+  it('labels every pass by its number in the list, and passes too close to tell apart by their range', () => {
+    // Five passes in 40 px near the start, one alone, two 10 px apart at the end.
+    const xs = [50, 60, 70, 80, 90, 200, 330, 340];
+    const labels = passLabels(xs, 7, 40, 340);
+    expect(labels.map((l) => l.text)).toEqual(['1–5', '6', '7–8']);
+    expect(labels.map((l) => [l.first, l.last])).toEqual([
+      [0, 4],
+      [5, 5],
+      [6, 7],
+    ]);
+    // Centred on its group, kept inside the chart.
+    expect(labels[0].x).toBe(70);
+    expect(labels[2].x + (3 * 7) / 2).toBeLessThanOrEqual(340);
+    // Far enough apart: one label each. Labels that would touch are joined.
+    expect(passLabels([100, 120, 300], 7, 40, 340).map((l) => l.text)).toEqual(['1', '2', '3']);
+    expect(passLabels([100, 115, 129], 12, 40, 340).map((l) => l.text)).toEqual(['1–3']);
+    expect(passLabels([], 7, 40, 340)).toEqual([]);
   });
 });
 
@@ -610,7 +641,7 @@ describe('pavedComparison', () => {
   it('says when the paved route is the fastest one', () => {
     expect(
       pavedComparison({ distanceM: 776_200, durationS: 38_300, surfaceM: surfaceM(600_000) }, { distanceM: 776_000, durationS: 38_280, surfaceM: surfaceM(600_000) }, 1),
-    ).toBe('Энэ чиглэлд хамгийн хурдан зам, хатуу хучилттай зам хоёр ижил байна.');
+    ).toBe('Энэ чиглэлд хамгийн хурдан зам, хатуу хучилттай зам хоёр давхцаж байна.');
   });
   it('gives the extra distance, time and paved road of the paved route', () => {
     expect(
@@ -633,5 +664,42 @@ describe('pavedComparison', () => {
         ),
       ),
     ).toBe('Хамгийн хурдан замаас 24 км урт, 44 мин удаан. Шороон зам нь 60 км бага.');
+  });
+});
+
+describe('numbers that add up', () => {
+  it('rounds the surfaces so they add up to the printed distance', () => {
+    // 747.4 + 28.6 + 0.4 (too short to list) = 776.4 km: 747 + 29 = 776, never 747 + 30 = 777.
+    expect(apportionKm([747_400, 28_600], 776_400)).toEqual([747, 29]);
+    // The largest fractions take what is left.
+    expect(apportionKm([1670_600, 900, 10_400], 1681_900)).toEqual([1671, 1, 10]);
+    // A part of at least half a kilometre never prints as 0.
+    expect(apportionKm([8_400, 600], 9_000)).toEqual([8, 1]);
+    const shares = surfaceShares(
+      { distanceM: 776_400, surfaceM: { paved: 747_400, unpaved: 400, unknown: 28_600 } },
+      ['paved', 'unknown'],
+    );
+    expect(shares.map((x) => [x.surface, plain(x.text), x.km])).toEqual([
+      ['paved', '747 км', 747],
+      ['unknown', '29 км', 29],
+    ]);
+    expect(plain(surfaceShares({ distanceM: 800, surfaceM: { paved: 800, unpaved: 0, unknown: 0 } }, ['paved'])[0].text)).toBe(
+      '800 м',
+    );
+  });
+
+  it('adds up darkness from the printed times of its stretches', () => {
+    // 18:04:40 to 08:29:50 the next day prints as 18:05 – 08:30: 14 h 25 min.
+    const from = DAY0 + 18 * H + 4 * 60 + 40;
+    const to = DAY0 + 32 * H + 29 * 60 + 50;
+    const p = plan({ darkS: to - from, spans: [span({ kind: 'dark', fromTime: from, toTime: to })] });
+    expect(shownDarkS(p)).toBe(14 * H + 25 * 60);
+    expect(shownDarkS(plan({ darkS: 30 }))).toBe(30);
+  });
+
+  it('prints a group of stations at one kilometre, or the range its ends round to', () => {
+    expect(plain(kmSpan(6_200, 6_400).text)).toBe('6 км');
+    expect(plain(kmSpan(6_200, 6_600).text)).toBe('6–7 км');
+    expect(kmSpan(6_200, 6_600).wide).toBe(true);
   });
 });

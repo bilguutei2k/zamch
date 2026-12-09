@@ -6,6 +6,7 @@
  */
 
 import {
+  GPUInitializationError,
   Map as MLMap,
   NavigationControl,
   Popup,
@@ -33,13 +34,13 @@ import {
   routeFeatures,
   snapLinks,
   stopFeatures,
-  stopLabel,
   tripDeparture,
   stopMarks,
   stopSummary,
   type Along,
   type PlaceAt,
 } from './data';
+import { fitInsets, type Insets } from './fit';
 import { pointAtDist, type LonLat } from './geometry';
 import { maskFeature, outlineFeatures, withinPolygon } from './outline';
 import { PALETTES } from './palette';
@@ -47,9 +48,11 @@ import { classesForZoom, containsBBox, degreesPerPixel, grow, roadFeatures, ROAD
 import {
   BLANK_PX,
   buildStyle,
+  FONT,
   IMG_BLANK,
   IMG_DOT,
   IMG_FUEL,
+  IMG_TICK,
   OMT_ROAD_LAYERS,
   omtRoadFilter,
   OUTLINE_STANDIN_LAYERS,
@@ -68,13 +71,15 @@ import {
 } from './style';
 import type { MapTrip } from './trip';
 
-export type { MapTrip };
+export type { Insets, MapTrip };
 
-export interface Insets {
-  top: number;
-  right: number;
-  bottom: number;
-  left: number;
+/**
+ * Thrown by createMapEngine when the browser cannot give MapLibre a WebGL
+ * context (blocklisted GPU, WebGL turned off): the panel then keeps the
+ * overview and says so, instead of probing for WebGL with a context of its own.
+ */
+export class NoWebGLError extends Error {
+  override name = 'NoWebGLError';
 }
 
 /** What the map is showing, after each move. */
@@ -91,7 +96,7 @@ export interface MapEngine {
   setTrip(trip: MapTrip | null): void;
   /** The chosen places, for the connectors drawn where the road ends short of one. */
   setEnds(from: PlaceAt | null, to: PlaceAt | null): void;
-  /** Room taken by overlays, kept clear when fitting the route. */
+  /** Room taken by overlays (the dock over the map's bottom on phones), kept clear when fitting the route. */
   setInsets(insets: Insets): void;
   /** Whether the map is on screen (fits are instant while it is hidden). */
   setVisible(visible: boolean): void;
@@ -136,6 +141,42 @@ const LOCALE = {
 const STOP_LAYERS = ['trip-ends', 'trip-stops-main', 'trip-stops'];
 /** How far from a mark a tap still finds it, px (the rings themselves are a few pixels). */
 const TAP_SLOP = 14;
+
+const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
+/** A pointed-at stretch shorter than this on screen is marked as a point (its end bars would cross), px. */
+const MIN_STRETCH_PX = 24;
+/** The layer of the trip's end labels (style.ts). */
+const END_LABELS = 'trip-end-labels';
+
+/** An end label's size at a zoom, px (style.ts MARKS.end.labelSize: 13 at zoom 3 to 15 at zoom 10). */
+function endLabelPx(zoom: number): number {
+  return 13 + 2 * Math.max(0, Math.min(1, (zoom - 3) / 7));
+}
+
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+/** A label's width in px in the map's font on one line. */
+function textWidth(text: string, size: number): number {
+  if (measureCtx === undefined) {
+    try {
+      measureCtx = document.createElement('canvas').getContext('2d');
+    } catch {
+      measureCtx = null;
+    }
+  }
+  if (!measureCtx) return text.length * size * 0.6;
+  measureCtx.font = `${size}px '${FONT}'`;
+  return measureCtx.measureText(text).width;
+}
+
+/** A label's width in px in the map's font, at most its wrapping width (text-max-width 12 em). */
+function labelWidth(text: string, size: number): number {
+  return Math.min(textWidth(text, size), 12 * size);
+}
+
+/** How many lines a label wraps to at text-max-width 12 em (an estimate: MapLibre breaks at spaces). */
+function labelLines(text: string, size: number): number {
+  return Math.max(1, Math.ceil(textWidth(text, size) / (12 * size)));
+}
 
 /** A zoom this far below the fitted one counts as having left the route's view (it is a speck). */
 const WHOLE_ZOOM_SLACK = 0.75;
@@ -198,9 +239,14 @@ function addImages(map: MLMap, theme: Theme): void {
   const dotSize = 24;
   const c = dotSize / 2;
   const dot = sdfImage(dotSize, (x, y) => Math.hypot(x - c, y - c) - 2.5 * PIXEL_RATIO);
+  // Focus tick: a bar 28 × 3 px at 1×, lying along x (icon-rotate turns it across the route).
+  const tickSize = 36 * PIXEL_RATIO;
+  const t = tickSize / 2;
+  const tick = sdfImage(tickSize, (x, y) => Math.max(Math.abs(x - t) - 14 * PIXEL_RATIO, Math.abs(y - t) - 1.5 * PIXEL_RATIO));
   const blankSize = BLANK_PX * PIXEL_RATIO;
   const blank = { width: blankSize, height: blankSize, data: new Uint8Array(blankSize * blankSize * 4) };
   if (!map.hasImage(IMG_DOT)) map.addImage(IMG_DOT, dot, { sdf: true, pixelRatio: PIXEL_RATIO });
+  if (!map.hasImage(IMG_TICK)) map.addImage(IMG_TICK, tick, { sdf: true, pixelRatio: PIXEL_RATIO });
   if (!map.hasImage(IMG_BLANK)) map.addImage(IMG_BLANK, blank, { pixelRatio: PIXEL_RATIO });
   if (!map.hasImage(IMG_FUEL)) map.addImage(IMG_FUEL, fuelImage(theme), { pixelRatio: PIXEL_RATIO });
 }
@@ -225,39 +271,15 @@ function hasFinePointer(): boolean {
 /** Longest wait after the style has loaded before the map is shown with whatever it has drawn. */
 const READY_WAIT_MS = 6000;
 
-/** Rough advance of one character of an end label (15 px text), px; generous on purpose. */
-const END_LABEL_CHAR_PX = 9;
-
 /**
- * Room around a fitted route: the overlays, plus more at the sides where the
- * end labels sit (at least half the longer end label, so a label centred under
- * an end at the edge of the route stays on the map), and on the right at least
- * the zoom buttons' column where there is one. The first fit and every refit
- * use this same padding.
+ * Room around a fitted route (fit.ts): the overlays, the end rings (their
+ * labels grow inward), a label line above and below, and on the right at
+ * least the zoom buttons' column where there is one. The first fit and every
+ * refit use this same padding.
  */
-function fitPadding(container: HTMLElement, inset: Insets, endLabelChars = 0): Insets {
-  const w = container.clientWidth;
-  const h = container.clientHeight;
-  const base = Math.round(Math.min(w, h) * 0.05) + 12;
-  const side = Math.max(base + Math.round(Math.min(56, w * 0.08)), Math.round((endLabelChars * END_LABEL_CHAR_PX) / 2) + 8);
+function fitPadding(container: HTMLElement, inset: Insets): Insets {
   const controls = container.querySelector<HTMLElement>('.maplibregl-ctrl-top-right')?.offsetWidth ?? 0;
-  // An end label above or below its ring needs a line of text beyond the ring.
-  const vertical = base + 18;
-  const pad = {
-    top: vertical + inset.top,
-    bottom: vertical + inset.bottom,
-    left: side + inset.left,
-    right: Math.max(side, controls + base) + inset.right,
-  };
-  // Never squeeze the route into less than a third of the map.
-  const fx = Math.min(1, (w * 0.67) / Math.max(1, pad.left + pad.right));
-  const fy = Math.min(1, (h * 0.67) / Math.max(1, pad.top + pad.bottom));
-  return {
-    top: Math.round(pad.top * fy),
-    bottom: Math.round(pad.bottom * fy),
-    left: Math.round(pad.left * fx),
-    right: Math.round(pad.right * fx),
-  };
+  return fitInsets(container.clientWidth, container.clientHeight, inset, controls);
 }
 
 setWorkerUrl(workerUrl);
@@ -270,10 +292,24 @@ function clampToMongolia(b: BBox): BBox | null {
 }
 
 export function createMapEngine(container: HTMLElement, opts: MapEngineOptions): MapEngine {
-  let theme = opts.theme;
-  const map = new MLMap({
+  let map: MLMap;
+  try {
+    map = createMap(container, opts);
+  } catch (err) {
+    // MapLibre throws GPUInitializationError when the browser refuses it a WebGL 2 context.
+    container.replaceChildren();
+    if (err instanceof GPUInitializationError || /webgl/i.test(String((err as Error)?.message))) {
+      throw new NoWebGLError(String((err as Error)?.message));
+    }
+    throw err;
+  }
+  return engineFor(map, container, opts);
+}
+
+function createMap(container: HTMLElement, opts: MapEngineOptions): MLMap {
+  return new MLMap({
     container,
-    style: buildStyle(theme),
+    style: buildStyle(opts.theme),
     bounds: [
       [MN_W, MN_S],
       [MN_E, MN_N],
@@ -293,6 +329,10 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
     locale: LOCALE,
     fadeDuration: reducedMotion() ? 0 : 150,
   });
+}
+
+function engineFor(map: MLMap, container: HTMLElement, opts: MapEngineOptions): MapEngine {
+  let theme = opts.theme;
   // For browser checks in development only (scripts read the map off its container).
   if (import.meta.env.DEV) (container as HTMLElement & { zamchMap?: MLMap }).zamchMap = map;
   map.touchZoomRotate.disableRotation();
@@ -428,20 +468,78 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
 
   const tellView = () => opts.onView?.({ zoom: map.getZoom(), whole: !trip || fitted || wholeInView() });
 
-  const fit = (animate: boolean) => {
+  /*
+   * An end label grows inward (style.ts), so the fit keeps no label width at
+   * the sides. Where the route wraps round an end and every inward position
+   * is taken, MapLibre puts the label outward, where the map's edge can cut
+   * it: once the fitted view has been placed, such a label is found on the
+   * edge and the route is fitted again with its width kept on that side.
+   */
+  let labelRoom: Insets = NO_INSETS;
+  let labelCheck = 0;
+
+  const checkEndLabels = (gen: number) => {
+    if (gen !== labelCheck || !loaded || !trip || !fitted || !map.getLayer(END_LABELS)) return;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    const edge: Record<keyof Insets, [[number, number], [number, number]]> = {
+      left: [
+        [0, 0],
+        [1, h],
+      ],
+      right: [
+        [w - 1, 0],
+        [w, h],
+      ],
+      top: [
+        [0, 0],
+        [w, 1],
+      ],
+      bottom: [
+        [0, h - 1],
+        [w, h],
+      ],
+    };
+    // The padding the fit gives without the correction, and what a label beside its ring needs:
+    // its width, the gap from the ring's centre, and a margin.
+    const base = fitPadding(container, insets);
+    const size = endLabelPx(map.getZoom());
+    const room = { ...labelRoom };
+    let cut = false;
+    for (const side of Object.keys(edge) as (keyof Insets)[]) {
+      const hits = map.queryRenderedFeatures(edge[side], { layers: [END_LABELS] });
+      if (hits.length === 0) continue;
+      cut = true;
+      const text = (f: (typeof hits)[number]) => String(f.properties?.label ?? '');
+      // Above or below its ring a label needs its lines (a long name wraps) as well as the gap.
+      const need =
+        side === 'left' || side === 'right'
+          ? Math.max(...hits.map((f) => labelWidth(text(f), size))) + size + 8
+          : Math.max(...hits.map((f) => labelLines(text(f), size))) * size * 1.2 + size + 8;
+      room[side] = Math.max(room[side], Math.ceil(need - base[side]));
+    }
+    if (!cut) return;
+    labelRoom = room;
+    fit(true, false);
+  };
+
+  /** Fits the whole route. `fresh`: a new fit (not the correction for a cut end label). */
+  const fit = (animate: boolean, fresh = true) => {
     const box = tripBox();
     if (!trip || !box) return;
     const [minLon, minLat, maxLon, maxLat] = box;
-    const dep = tripDeparture(trip.stops);
-    const endLabelChars = Math.max(
-      0,
-      ...trip.stops.filter((st) => st.kind === 'start' || st.kind === 'end').map((st) => stopLabel(st, dep).length),
-    );
     const bounds: [LonLat, LonLat] = [
       [minLon, minLat],
       [maxLon, maxLat],
     ];
-    const options = { padding: fitPadding(container, insets, endLabelChars), maxZoom: 12 };
+    if (fresh) labelRoom = NO_INSETS;
+    const room = {
+      top: insets.top + labelRoom.top,
+      right: insets.right + labelRoom.right,
+      bottom: insets.bottom + labelRoom.bottom,
+      left: insets.left + labelRoom.left,
+    };
+    const options = { padding: fitPadding(container, room), maxZoom: 12 };
     const camera = map.cameraForBounds(bounds, options);
     fitZoom = camera?.zoom ?? map.getZoom();
     const duration = animate && visible && !reducedMotion() ? 600 : 0;
@@ -452,6 +550,9 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
       quiet--;
     }
     fitted = true;
+    // Once the labels of this view are placed, look for a cut end label (once per fresh fit).
+    const gen = ++labelCheck;
+    if (fresh) map.once('idle', () => checkEndLabels(gen));
     if (duration === 0) tellView();
   };
 
@@ -527,9 +628,17 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
     );
   };
 
+  /** The focus as drawn: a stretch too short to show its two end bars apart is marked as a point. */
+  const drawnFocus = (): Along | null => {
+    if (!trip || !focus || focus.toM === undefined) return focus;
+    const a = map.project(pointAtDist(trip.route, focus.fromM));
+    const b = map.project(pointAtDist(trip.route, focus.toM));
+    return Math.hypot(a.x - b.x, a.y - b.y) < MIN_STRETCH_PX ? { fromM: (focus.fromM + focus.toM) / 2 } : focus;
+  };
+
   const applyFocus = (move: boolean) => {
     if (!loaded) return;
-    source(SRC_FOCUS)?.setData((trip ? focusFeatures(trip.route, focus) : EMPTY_COLLECTION) as never);
+    source(SRC_FOCUS)?.setData((trip ? focusFeatures(trip.route, drawnFocus()) : EMPTY_COLLECTION) as never);
     clearTimeout(revealTimer);
     // A pointer sweeping down the timeline should not drag the map along: wait for it to rest.
     if (move && focus) revealTimer = setTimeout(reveal, 160);
@@ -693,7 +802,10 @@ export function createMapEngine(container: HTMLElement, opts: MapEngineOptions):
       if (fitted && loaded && trip && snapPlaces().join(';') !== before) fit(false);
     },
     setInsets(next) {
+      if (next.top === insets.top && next.right === insets.right && next.bottom === insets.bottom && next.left === insets.left) return;
       insets = next;
+      // Still the route's own view: frame it again around the new overlay.
+      if (fitted && loaded && trip) fit(false);
     },
     setVisible(next) {
       if (next === visible) return;

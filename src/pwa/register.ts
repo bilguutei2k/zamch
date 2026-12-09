@@ -1,4 +1,49 @@
-import { KEEP_USED, SKIP_WAITING, SW_FILE, isLowData, type ConnectionHint } from './config';
+import { SKIP_WAITING, SW_FILE, isLowData, keepUsedMessage, type ConnectionHint } from './config';
+
+/**
+ * Lazy files this page has used (the road graph once it has loaded), as
+ * absolute URLs. Every KEEP_USED names them, so the worker keeps them even
+ * when the download happened before it controlled the page and the browser's
+ * HTTP cache did not keep a copy.
+ */
+export interface UsedFiles {
+  add(url: string): void;
+  list(): string[];
+  /** Called after a new file is added; returns the function that stops it. */
+  listen(fn: () => void): () => void;
+}
+
+export function createUsedFiles(): UsedFiles {
+  const urls = new Set<string>();
+  const listeners = new Set<() => void>();
+  return {
+    add(url) {
+      if (urls.has(url)) return;
+      urls.add(url);
+      listeners.forEach((l) => l());
+    },
+    list: () => [...urls],
+    listen(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+}
+
+const pageUsed = createUsedFiles();
+
+/**
+ * The page has used this file (a path relative to the document, or a URL):
+ * the service worker is asked now, if it controls the page, and with every
+ * later KEEP_USED, to keep it for offline use.
+ */
+export function markUsed(url: string): void {
+  try {
+    pageUsed.add(new URL(url, document.baseURI).href);
+  } catch {
+    /* not a URL: nothing to keep */
+  }
+}
 
 /** How often a long-lived page checks for a new version when it becomes visible again. */
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
@@ -25,6 +70,7 @@ export function registerServiceWorker(onUpdateReady: (apply: () => void) => void
         document,
         reload: () => location.reload(),
         lowData: () => isLowData((navigator as Navigator & { connection?: ConnectionHint }).connection),
+        used: pageUsed,
       },
       onUpdateReady,
     ).catch((err: unknown) => console.warn('Service worker registration failed', err));
@@ -44,6 +90,8 @@ export interface SwEnvironment {
   now?: () => number;
   /** True when background downloads should be skipped (data saver, 2G). */
   lowData?: () => boolean;
+  /** Lazy files the page has used, named in every KEEP_USED. */
+  used?: UsedFiles;
 }
 
 /** The registration logic, separated from globals for tests. */
@@ -57,10 +105,15 @@ export async function setupServiceWorker(
   let controller = container.controller;
   let reloading = false;
   // Files the page loaded before a worker controlled it (the road graph on
-  // a first visit through a shared link) are kept from the HTTP cache.
-  // ServiceWorker.postMessage has no targetOrigin; the rule is for window.postMessage.
-  // oxlint-disable-next-line unicorn/require-post-message-target-origin
-  const keepUsed = () => container.controller?.postMessage(KEEP_USED);
+  // a first visit through a shared link) are kept: from the HTTP cache when
+  // it has them, else, for the files the page names, from the network.
+  const keepUsed = () =>
+    // ServiceWorker.postMessage has no targetOrigin; the rule is for window.postMessage.
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin
+    container.controller?.postMessage(keepUsedMessage(env.used?.list() ?? []));
+  // A file used while a worker already controls the page went through it and
+  // is cached already, unless the worker took over during the download.
+  env.used?.listen(keepUsed);
   container.addEventListener('controllerchange', () => {
     const previous = controller;
     controller = container.controller;

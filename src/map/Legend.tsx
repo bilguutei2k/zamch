@@ -1,16 +1,21 @@
 /**
  * The map's key, in the strip under the map (never over it): only what the
- * trip puts on the map, with swatches drawn the same way as the map draws
- * them (and as the trip strip's legend). Fuel stations are listed whenever
- * the detail map has some on the route, also below zoom 8 where they are not
- * drawn yet: an entry that came and went with the zoom would change the
- * strip's height, and the map's with it, in the middle of a pinch.
+ * map draws, with swatches drawn the same way as the map draws them (and as
+ * the trip strip's legend).
+ *
+ * Two marks of the detail map appear only from some zoom on: the small rings
+ * of towns, villages and passes (STOP_RINGS_MINZOOM) and fuel stations
+ * (FUEL_MINZOOM). Their entries are listed only while they are drawn; below
+ * that zoom the entry keeps its place in the strip but is not shown (nor
+ * read out), so the strip, and the map above it, keeps its height when a
+ * pinch crosses that zoom.
  */
 
 import type { ComponentChildren } from 'preact';
 import type { HazardKind, Surface } from '../contracts';
 import { hazardNameLower, hazardTone } from '../lib/format';
 import type { LegendFacts } from './data';
+import { FUEL_MINZOOM, STOP_RINGS_MINZOOM } from './fit';
 
 const SURFACE_TEXT: Record<Surface, string> = {
   paved: 'хатуу хучилт',
@@ -38,7 +43,7 @@ export function SurfaceSwatch({ surface, color = 'var(--m-ink)' }: { surface: Su
   );
 }
 
-/** Darkness: the neutral band under the route's paper casing, the line on top. */
+/** Darkness: the neutral band under the route's paper casing, the line on top, all on one centre line. */
 function DarkSwatch() {
   return (
     <Swatch>
@@ -58,6 +63,15 @@ function FuelSwatch() {
   );
 }
 
+/** A town, village or pass on the way: a small open ring, as on the route. */
+function RingSwatch() {
+  return (
+    <Swatch>
+      <circle cx="12" cy="6" r="3.25" fill="var(--m-paper)" stroke="var(--m-ink)" stroke-width="1.5" />
+    </Swatch>
+  );
+}
+
 function HazardItem({ kind, severe }: { kind: HazardKind; severe: boolean }) {
   const tone = hazardTone(kind, false);
   return (
@@ -69,13 +83,37 @@ function HazardItem({ kind, severe }: { kind: HazardKind; severe: boolean }) {
   );
 }
 
-interface Props {
-  facts: LegendFacts;
-  /** The trip has fuel stations and the detail map is shown. */
-  fuel: boolean;
+/** An entry for a mark drawn only from some zoom on: kept in place but hidden below it. */
+function ZoomItem({ shown, children }: { shown: boolean; children: ComponentChildren }) {
+  return (
+    <li class={shown ? undefined : 'map-key__held'} aria-hidden={shown ? undefined : 'true'}>
+      {children}
+    </li>
+  );
 }
 
-export function Legend({ facts, fuel }: Props) {
+/** What the small rings stand for on this trip. */
+export function ringsText(rings: { settlement: boolean; pass: boolean }): string {
+  if (rings.settlement && rings.pass) return 'суурин газар, даваа';
+  return rings.pass ? 'даваа' : 'суурин газар';
+}
+
+export interface DetailKey {
+  /** The detail map's zoom after its last move. */
+  zoom: number;
+  /** The trip has fuel stations on the route. */
+  fuel: boolean;
+  /** The trip passes towns, villages or passes (small rings), or null. */
+  rings: { settlement: boolean; pass: boolean } | null;
+}
+
+interface Props {
+  facts: LegendFacts;
+  /** Given while the detail map is shown (the overview draws neither rings nor stations). */
+  detail?: DetailKey | null;
+}
+
+export function Legend({ facts, detail }: Props) {
   return (
     <ul class="map-key" aria-label="Газрын зургийн тайлбар">
       {facts.surfaces.map((s) => (
@@ -93,11 +131,17 @@ export function Legend({ facts, fuel }: Props) {
       {facts.hazards.map((h) => (
         <HazardItem key={h.kind} kind={h.kind} severe={h.severe} />
       ))}
-      {fuel && (
-        <li>
+      {detail?.rings && (
+        <ZoomItem shown={detail.zoom >= STOP_RINGS_MINZOOM}>
+          <RingSwatch />
+          {ringsText(detail.rings)}
+        </ZoomItem>
+      )}
+      {detail?.fuel && (
+        <ZoomItem shown={detail.zoom >= FUEL_MINZOOM}>
           <FuelSwatch />
           ШТС
-        </li>
+        </ZoomItem>
       )}
     </ul>
   );

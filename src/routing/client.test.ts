@@ -3,6 +3,7 @@ import { ROAD_CLASS, type DataMeta, type FuelFile, type LoadProgress, type Place
 import { encodeGraph, gzipGraph, type FxEdge, type FxNode } from './__fixtures__/encode';
 import { RoutingClient, RoutingError, type RoutingLoadProgress } from './client';
 import { GRAPH_FILE } from './format';
+import { loadPlacesFile } from '../places/file';
 import { createRoutingHandler, type LoadOptions } from './handler';
 import type { WorkerRequest } from './protocol';
 
@@ -331,5 +332,62 @@ describe('RoutingClient', () => {
       return w as unknown as Worker;
     });
     expect((await rejection(router.load())).kind).toBe('network');
+  });
+});
+
+/** The places along the test route, by id. */
+async function stopsAlong(router: RoutingClient): Promise<string[]> {
+  const res = await router.route({ lat: 47.9, lon: 106.9 }, { lat: 48.0, lon: 106.3 }, 'fastest');
+  if (!res.ok) throw new Error('no route');
+  return (await router.placesAlong(res.route, 1000)).map((a) => a.item.id);
+}
+
+describe('RoutingClient and the page\'s places (a11y-perf-7)', () => {
+  // A data directory of its own: workers of earlier tests may still be fetching from BASE.
+  const OWN = 'https://example.test/shared/data/';
+  const sharing = () => new RoutingClient(OWN, () => new FakeWorker() as unknown as Worker, true);
+  const placeFetches = (m: { mock: { calls: unknown[][] } }) => m.mock.calls.filter(([url]) => url === OWN + 'places.json').length;
+  /** Serves the standard files from OWN; `fail` answers the first request for places.json with 503. */
+  const serveOwn = (fail = false) => {
+    const inner = serve(standardFiles());
+    let failed = !fail;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (!url.startsWith(OWN)) return new Response('not found', { status: 404 });
+      if (!failed && url.endsWith('places.json')) {
+        failed = true;
+        return new Response('', { status: 503 });
+      }
+      return inner(url.replace(OWN, BASE));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  };
+
+  it('downloads places.json itself when the page\'s download fails', async () => {
+    const fetchMock = serveOwn(true);
+    const page = loadPlacesFile(OWN);
+    page.catch(() => {});
+    const router = sharing();
+    await router.load();
+    await expect(page).rejects.toMatchObject({ kind: 'network' });
+    expect(placeFetches(fetchMock)).toBe(2);
+    expect(await stopsAlong(router)).toEqual(['n1', 'n2']);
+    router.terminate();
+  });
+
+  it('waits for the page\'s download instead of starting its own, or takes the copy it has', async () => {
+    const fetchMock = serveOwn();
+    const page = loadPlacesFile(OWN);
+    const router = sharing();
+    await Promise.all([router.load(), page]);
+    expect(placeFetches(fetchMock)).toBe(1);
+    expect(await stopsAlong(router)).toEqual(['n1', 'n2']);
+    router.terminate();
+    // A later worker (after a failed graph download) is handed the copy at once.
+    const again = sharing();
+    await again.load();
+    expect(placeFetches(fetchMock)).toBe(1);
+    expect(await stopsAlong(again)).toEqual(['n1', 'n2']);
+    again.terminate();
   });
 });

@@ -17,9 +17,10 @@
  * `score` is the position in that order (0 = best; equal departures share
  * a score), so it is one number that sorts exactly like the rule.
  */
-import type { DepartureOption, Forecast, HazardKind, Route } from '../contracts';
+import type { AlongItem, DepartureOption, Forecast, FuelStation, HazardKind, Place, Route } from '../contracts';
 import { UB_OFFSET_S, localParts } from '../lib/time';
 import { createTripContext, evaluateTrip, sunTableFor, type TripTotals } from './evaluate';
+import { stopDrafts, stopReads, withStops } from './timeline';
 
 export const DEPARTURE_SCORE = {
   /** A night start: local hour ≥ nightFromHour or < nightToHour (23:00–04:59). */
@@ -55,6 +56,16 @@ export interface RankDeparturesInput {
   speedFactor: number;
   /** Clock used for the night start. Default Ulaanbaatar (UTC+8). */
   utcOffsetS?: number;
+  /**
+   * What planTrip lays the stops out from, given exactly as to planTrip. The
+   * stops' own forecast reads count in minTemp and maxGust as they do in
+   * the plan, so a departure shows the numbers of the plan it opens. Left
+   * out: no places or fuel, so only the route's two ends count.
+   */
+  places?: readonly AlongItem<Place>[];
+  fuel?: readonly AlongItem<FuelStation>[];
+  startLabel?: string;
+  endLabel?: string;
 }
 
 /** Leaving between 23:00 and 05:00 on the given clock. */
@@ -102,6 +113,11 @@ function compareKeys(a: readonly number[], b: readonly number[]): number {
  * have covered=false and score=Infinity, so they never beat a covered
  * option; their other numbers, the level included, describe only the
  * covered part of the trip (darkS is always complete).
+ *
+ * An option's numbers are the plan's for that departure: minTemp and maxGust
+ * count the stops as planTrip does (given `places`, `fuel` and the labels),
+ * and darkS is the darkness as the plan prints it (TripTotals.darkShownS);
+ * the order and the level use the exact seconds.
  */
 export function rankDepartures(input: RankDeparturesInput): DepartureOption[] {
   const stepS = input.stepS ?? 3600;
@@ -111,10 +127,22 @@ export function rankDepartures(input: RankDeparturesInput): DepartureOption[] {
   const offset = input.utcOffsetS ?? UB_OFFSET_S;
   const ctx = createTripContext(input.route, input.speedFactor, input.forecast);
   const sun = sunTableFor(ctx, input.from, input.to);
+  const table = ctx.table!;
+  const reads = stopReads(
+    input.route,
+    table,
+    stopDrafts(input.route, {
+      places: input.places ?? [],
+      fuel: input.fuel ?? [],
+      startLabel: input.startLabel ?? '',
+      endLabel: input.endLabel ?? '',
+    }),
+  );
   const out: DepartureOption[] = [];
   const keys: ([number, number, number, number] | null)[] = [];
   for (let dep = input.from; dep <= input.to; dep += stepS) {
     const t = evaluateTrip(ctx, sun, dep);
+    const ext = withStops(table, reads, dep, input.speedFactor, t.minTemp, t.maxGust);
     const night = isNightStart(dep, offset);
     const key = departureKey(t, ctx.durationS, night);
     const hazardS: Partial<Record<HazardKind, number>> = {};
@@ -127,11 +155,12 @@ export function rankDepartures(input: RankDeparturesInput): DepartureOption[] {
       departure: dep,
       arrival: dep + ctx.durationS,
       score: Infinity,
-      darkS: t.darkS,
+      // As the plan of this departure prints it, so the line under the grid and the summary agree.
+      darkS: t.darkShownS,
       hazardS,
       severeS: t.severeS,
-      minTemp: t.minTemp,
-      maxGust: t.maxGust,
+      minTemp: ext.minTemp,
+      maxGust: ext.maxGust,
       covered: t.covered,
       level: key[0] as 0 | 1 | 2,
     });
@@ -151,19 +180,52 @@ export function rankDepartures(input: RankDeparturesInput): DepartureOption[] {
   return out;
 }
 
-/**
- * The n best covered options, each at least 3 hours from the others, best
- * first. Ties go to the earlier departure.
- */
-export function bestDepartures(options: readonly DepartureOption[], n = 3): DepartureOption[] {
+/** Covered options best first, ties by the earlier departure. */
+function byRank(options: readonly DepartureOption[]): DepartureOption[] {
   const ranked = options.filter((o) => o.covered && Number.isFinite(o.score));
   // Sorting a fresh array; toSorted() needs Chrome 110+.
   // oxlint-disable-next-line unicorn/no-array-sort
-  ranked.sort((a, b) => a.score - b.score || a.departure - b.departure);
+  return ranked.sort((a, b) => a.score - b.score || a.departure - b.departure);
+}
+
+/**
+ * The departures the list names, best first: up to n entries, one per score
+ * (one option, or several equal on every step of the order, which the list
+ * shows as one entry: the hours they span, since none of them is better than
+ * the others). An option within 3 hours of one already named is left out,
+ * and a score left with none is skipped. An entry of several options ends
+ * the list: the reader already has a choice of equal hours, and the worse
+ * ones after it would only be longer lists of hours. Returned flat, entry by
+ * entry, each entry in departure order: options of one entry share their
+ * score, and no two entries do.
+ */
+export function bestDepartures(options: readonly DepartureOption[], n = 3): DepartureOption[] {
+  const ranked = byRank(options);
   const picked: DepartureOption[] = [];
-  for (const o of ranked) {
-    if (picked.length >= n) break;
-    if (picked.every((p) => Math.abs(p.departure - o.departure) >= BEST_DEPARTURES_MIN_GAP_S)) picked.push(o);
+  let entries = 0;
+  for (let i = 0; i < ranked.length && entries < n; ) {
+    let j = i;
+    while (j < ranked.length && ranked[j].score === ranked[i].score) j++;
+    const free = ranked
+      .slice(i, j)
+      .filter((o) => picked.every((p) => Math.abs(p.departure - o.departure) >= BEST_DEPARTURES_MIN_GAP_S));
+    if (free.length > 0) {
+      picked.push(...free);
+      entries++;
+      if (free.length > 1) break;
+    }
+    i = j;
   }
   return picked;
+}
+
+/** bestDepartures' result as its entries: runs of equal score. */
+export function departureEntries(best: readonly DepartureOption[]): DepartureOption[][] {
+  const out: DepartureOption[][] = [];
+  for (const o of best) {
+    const last = out[out.length - 1];
+    if (last && last[0].score === o.score) last.push(o);
+    else out.push([o]);
+  }
+  return out;
 }

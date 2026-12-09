@@ -7,11 +7,15 @@
 import type { DataMeta } from '../contracts';
 import { loadPlaces } from '../places/search';
 import { RoutingClient } from '../routing/client';
+import { GRAPH_FILE } from '../routing/format';
 
 export type PlaceIndex = Awaited<ReturnType<typeof loadPlaces>>;
 
 /** Where the generated data files are served from (public/data/). */
 export const DATA_BASE_URL = `${import.meta.env.BASE_URL}data/`;
+
+/** The road network file the routing worker downloads. */
+export const GRAPH_URL = `${DATA_BASE_URL}${GRAPH_FILE}`;
 
 let placesPromise: Promise<PlaceIndex> | null = null;
 

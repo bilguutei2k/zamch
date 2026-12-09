@@ -14,6 +14,7 @@ import osmium
 import shapely
 from shapely.geometry import LineString, Point, Polygon
 
+from .quarters import EVIDENCE_NODE_IDS
 from .roads import classify_way
 
 PLACE_VALUES = {"city", "town", "village", "hamlet", "suburb", "quarter", "neighbourhood"}
@@ -21,6 +22,22 @@ CAMP_VALUES = {"camp_site", "alpine_hut", "wilderness_hut"}
 ADMIN_LEVELS = {"2", "4", "6", "7", "8"}
 # landuse values that count as built-up for edgeFlags bit 4 (docs/ARCHITECTURE.md).
 BUILT_LANDUSE = {"residential", "commercial", "retail", "industrial"}
+# Destinations other than settlements (places.py decides which of them become places).
+PROTECTED_BOUNDARIES = {"national_park", "protected_area"}
+SIGHT_TOURISM = {"attraction", "viewpoint"}
+SIGHT_NATURAL = {"peak", "volcano", "sand", "gorge", "rock", "cave_entrance", "hot_spring", "glacier", "cliff", "valley"}
+SIGHT_HISTORIC = {"monastery", "archaeological_site", "memorial", "monument", "ruins", "castle", "fort"}
+
+
+def is_destination(tags: dict[str, str]) -> bool:
+    """Airports (and their terminals), protected areas and sights (places.py keeps the named, notable ones)."""
+    if tags.get("aeroway") in ("aerodrome", "terminal"):
+        return True
+    if tags.get("boundary") in PROTECTED_BOUNDARIES or tags.get("leisure") == "nature_reserve":
+        return True
+    if tags.get("tourism") in SIGHT_TOURISM or tags.get("natural") in SIGHT_NATURAL or tags.get("historic") in SIGHT_HISTORIC:
+        return True
+    return tags.get("amenity") == "place_of_worship" and tags.get("religion") == "buddhist"
 
 
 def is_feature(tags: dict[str, str]) -> bool:
@@ -34,6 +51,8 @@ def is_feature(tags: dict[str, str]) -> bool:
     if tags.get("barrier") == "border_control":
         return True
     if tags.get("tourism") in CAMP_VALUES:
+        return True
+    if is_destination(tags):
         return True
     return tags.get("amenity") == "fuel"
 
@@ -84,6 +103,8 @@ class OsmData:
     osm_timestamp: str
     timestamp_source: str
     seconds: float = 0.0
+    # Nodes cited by quarters.QUARTERS: id -> (name, lon, lat).
+    evidence: dict[int, tuple[str, float, float]] = field(default_factory=dict)
     counters: dict[str, int] = field(default_factory=dict)
 
 
@@ -215,16 +236,29 @@ def read_osm(pbf: Path) -> OsmData:
     admin: list[Feature] = []
     landuse: list[Feature] = []
     admin_members: dict[int, dict[str, int]] = {}
+    evidence: dict[int, tuple[str, float, float]] = {}
     counters: collections.Counter[str] = collections.Counter()
     wkb = osmium.geom.WKBFactory()
     max_ts: Optional[dt.datetime] = None
 
     fp = (
         osmium.FileProcessor(str(pbf))
-        .with_areas(osmium.filter.KeyFilter("boundary", "natural", "place", "landuse"))
+        .with_areas(osmium.filter.KeyFilter("boundary", "natural", "place", "landuse", "aeroway", "leisure", "tourism", "historic"))
         .with_filter(
             osmium.filter.KeyFilter(
-                "highway", "place", "natural", "amenity", "tourism", "barrier", "mountain_pass", "boundary", "landuse"
+                "highway",
+                "place",
+                "natural",
+                "amenity",
+                "tourism",
+                "barrier",
+                "mountain_pass",
+                "boundary",
+                "landuse",
+                "aeroway",
+                "leisure",
+                "historic",
+                "shop",
             )
         )
     )
@@ -267,6 +301,8 @@ def read_osm(pbf: Path) -> OsmData:
             tags = {t.k: t.v for t in obj.tags}
             if is_feature(tags) and obj.location.valid():
                 features.append(Feature("n", obj.id, tags, Point(obj.location.lon, obj.location.lat)))
+            if obj.id in EVIDENCE_NODE_IDS and obj.location.valid():
+                evidence[obj.id] = (tags.get("name") or tags.get("name:mn") or "", obj.location.lon, obj.location.lat)
             continue
         if obj.is_way():
             tags = {t.k: t.v for t in obj.tags}
@@ -313,6 +349,7 @@ def read_osm(pbf: Path) -> OsmData:
         landuse=landuse,
         admin_members=admin_members,
         member_locations=member_locations,
+        evidence=evidence,
         osm_timestamp=stamp,
         timestamp_source=source,
         seconds=time.time() - t0,

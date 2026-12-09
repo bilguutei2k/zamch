@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Place, Route, TimelineStop } from '../contracts';
 import { SNAP_NOTE_M } from '../lib/format';
-import { boxWith, focusFeatures, isMainStop, snapLinks, stopMarks } from './data';
+import { bearingAt, boxWith, focusFeatures, isMainStop, snapLinks, stopMarks } from './data';
 import { pointAtDist } from './geometry';
+import { PALETTES } from './palette';
 import { buildStyle, CASING_STOPS, DIAGONAL, LABEL_PAD, MARKS, RING_KEEP, STOP_RING_MAX } from './style';
 
 /** 0 → 1000 → 3000 m east along 47° N. */
@@ -64,13 +65,15 @@ describe('trip labels keep off the route and off other rings', () => {
   it('places every label position clear of its own ring and of the route corridor', () => {
     for (const [role, m] of Object.entries(MARKS)) {
       const ring = (typeof m.radius === 'number' ? m.radius + m.stroke / 2 : STOP_RING_MAX) + RING_KEEP;
-      const straight = m.offsetEm * m.minLabelPx - LABEL_PAD;
-      const diagonal = m.offsetEm * DIAGONAL * m.minLabelPx - LABEL_PAD;
-      expect(straight, role).toBeGreaterThan(ring);
-      expect(diagonal, role).toBeGreaterThan(ring);
-      // Beside a straight stretch through the ring, and off a 45° one.
-      expect(straight, role).toBeGreaterThan(corridorHalf);
-      expect(diagonal, role).toBeGreaterThan(corridorHalf);
+      const beside = m.besideEm * m.minLabelPx - LABEL_PAD;
+      // Above or below, centred or aligned with the ring's edge: the gap is across the route.
+      const across = m.acrossEm * m.minLabelPx - LABEL_PAD;
+      const diagonal = m.besideEm * DIAGONAL * m.minLabelPx - LABEL_PAD;
+      for (const gap of [beside, across, diagonal]) {
+        expect(gap, role).toBeGreaterThan(ring);
+        // Beside a straight stretch through the ring, and off a 45° one.
+        expect(gap, role).toBeGreaterThan(corridorHalf);
+      }
     }
   });
 
@@ -127,5 +130,22 @@ describe('what the results column points at', () => {
     const line = focusFeatures(route, { fromM: 500, toM: 9000 }).features[0].geometry;
     expect(line.type).toBe('LineString');
     expect((line.coordinates as number[][]).at(-1)).toEqual([103, 47]);
+  });
+
+  it('marks each end of a stretch with a bar across the route', () => {
+    const fc = focusFeatures(route, { fromM: 500, toM: 2500 });
+    const ticks = fc.features.filter((f) => f.properties.tick !== undefined);
+    expect(ticks.map((f) => f.geometry.coordinates)).toEqual([pointAtDist(route, 500), pointAtDist(route, 2500)]);
+    // The route runs east: a bearing of 90°, which turns the bar (drawn along x) to north–south.
+    for (const t of ticks) expect(t.properties.tick).toBeCloseTo(90, 0);
+    expect(bearingAt(route, 1500)).toBeCloseTo(90, 0);
+  });
+
+  it('draws a pointed-at stretch in a style no legend entry uses', () => {
+    const band = layer('trip-focus-band') as { paint: Record<string, unknown>; layout?: Record<string, unknown> };
+    expect(band.paint['line-color']).toBe(PALETTES.dark.focus);
+    expect(band.paint['line-color']).not.toBe(PALETTES.dark.nightBand);
+    expect(band.paint['line-opacity']).toBeLessThan(1);
+    expect(layer('trip-focus-ring').paint?.['circle-stroke-color']).toBe(PALETTES.dark.focus);
   });
 });

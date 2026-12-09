@@ -85,10 +85,13 @@ export interface ZamchWorker {
   handleFetch(request: Request, ctx: FetchContext): Promise<Response> | null;
   /**
    * Stores files of this build that are not cached yet but are in the HTTP
-   * cache (the page loaded them before this worker controlled it). Never
-   * touches the network. Returns how many were stored.
+   * cache (the page loaded them before this worker controlled it). A lazy
+   * file named in `used` (absolute URLs: the page has loaded it, e.g. the
+   * road graph) that the HTTP cache did not keep is downloaded once more,
+   * except with data saver on or on 2G; nothing else touches the network.
+   * Returns how many were stored.
    */
-  keepUsed(): Promise<number>;
+  keepUsed(used?: readonly string[]): Promise<number>;
 }
 
 const TIMEOUT = Symbol('timeout');
@@ -411,18 +414,76 @@ export function createWorker(deps: WorkerDeps): ZamchWorker {
     return res;
   }
 
-  async function keepUsed(): Promise<number> {
+  /** Stores this build's revision of a file under its key and drops other revisions of the same path. */
+  async function store(entry: PrecacheEntry, res: Response): Promise<void> {
+    const cache = await caches.open(precache);
+    const key = keyOf.get(entry)!;
+    await cache.put(key, res);
+    const others = await cache.keys(new URL(entry.url, scopeUrl).href, { ignoreSearch: true });
+    await Promise.all(others.filter((r) => r.url !== key).map((r) => cache.delete(r)));
+  }
+
+  /** Downloads of used files in progress, so two messages close together download a file once. */
+  const keeping = new Map<PrecacheEntry, Promise<boolean>>();
+  /** Files the server sent in another revision (a deploy in between): not downloaded again by this worker. */
+  const refused = new Set<PrecacheEntry>();
+
+  /**
+   * A lazy file the page has used, downloaded once more and stored if it is
+   * this build's revision. The HTTP cache answers first when it can (a fresh
+   * copy, or a cheap revalidation). True when stored.
+   */
+  function keepFromNetwork(entry: PrecacheEntry): Promise<boolean> {
+    let p = keeping.get(entry);
+    if (!p) {
+      p = (async () => {
+        const res = await deps.fetch(new Request(new URL(entry.url, scopeUrl).href, { credentials: 'same-origin' }));
+        if (!res.ok) return false;
+        const body = await res.arrayBuffer();
+        const revision = await digest(body);
+        if (!accepts(entry, revision)) {
+          refused.add(entry);
+          log(`${entry.url}: server has revision ${revision}, this build expects ${entry.revision}; not kept`);
+          return false;
+        }
+        // A request of the page may have stored it meanwhile.
+        if (await fromPrecache(entry)) return false;
+        await store(entry, storable(res, body));
+        return true;
+      })()
+        .catch((err: unknown) => {
+          log(`keeping ${entry.url} failed`, err);
+          return false;
+        })
+        .finally(() => keeping.delete(entry));
+      keeping.set(entry, p);
+    }
+    return p;
+  }
+
+  async function keepUsed(used: readonly string[] = []): Promise<number> {
+    const named = new Set<string>();
+    for (const u of used) {
+      try {
+        named.add(stripSearch(u));
+      } catch {
+        /* not a URL */
+      }
+    }
     let kept = 0;
     for (const e of entries) {
       if (await fromPrecache(e)) continue;
       const res = await fromHttpCache(e);
-      if (!res) continue;
-      const cache = await caches.open(precache);
-      const key = keyOf.get(e)!;
-      await cache.put(key, res);
-      const others = await cache.keys(new URL(e.url, scopeUrl).href, { ignoreSearch: true });
-      await Promise.all(others.filter((r) => r.url !== key).map((r) => cache.delete(r)));
-      kept++;
+      if (res) {
+        await store(e, res);
+        kept++;
+        continue;
+      }
+      const wanted = e.lazy && !refused.has(e) && named.has(stripSearch(new URL(e.url, scopeUrl).href));
+      if (!wanted || deps.lowData?.()) continue;
+      // Counted by the call that started the download.
+      const first = !keeping.has(e);
+      if ((await keepFromNetwork(e)) && first) kept++;
     }
     return kept;
   }

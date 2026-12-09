@@ -1,4 +1,5 @@
-"""Places (PlacesFile in src/contracts.ts): settlements, UB districts, lakes, passes, border crossings, camps."""
+"""Places (PlacesFile in src/contracts.ts): settlements, UB districts and quarters, lakes, passes,
+border crossings, camps, airports, protected areas and sights."""
 
 from __future__ import annotations
 
@@ -27,19 +28,25 @@ from .names import (
     pick_name,
     tidy_name,
 )
-from .osm_read import CAMP_VALUES, Feature
+from .osm_read import CAMP_VALUES, PROTECTED_BOUNDARIES, SIGHT_HISTORIC, SIGHT_NATURAL, SIGHT_TOURISM, Feature
+from .quarters import QUARTERS, SPREAD_M
 
 RANK = {
     "capital": 100,
     "aimag": 90,
     "town": 70,
+    "airport": 60,
     "border": 55,
+    "park": 50,
     "lake": 50,
     "village": 45,
     "district": 40,
+    "sight": 35,
     "camp": 30,
     "pass": 25,
 }
+# An airport tagged aerodrome:type=international (Чингис хаан) leads «нисэх буудал».
+RANK_INTERNATIONAL_AIRPORT = 65
 FAMILY = {
     "capital": "settlement",
     "aimag": "settlement",
@@ -50,7 +57,11 @@ FAMILY = {
     "pass": "pass",
     "border": "border",
     "camp": "camp",
+    "airport": "airport",
+    "park": "park",
+    "sight": "sight",
 }
+NEW_KINDS = ("airport", "park", "sight")
 
 # The 21 aimag centres, keyed by aimag (names as cleaned from OSM admin boundaries).
 AIMAG_CENTRES: dict[str, str] = {
@@ -111,6 +122,115 @@ _TRAILING_ADMIN = re.compile(r"\s+(сум|дүүрэг|аймаг)$", re.IGNOREC
 _ELE = re.compile(r"-?\d+(?:[.,]\d+)?")
 
 
+# --- Airports, protected areas, sights (review round 3, qa-6) --------------------------------
+
+# Protected areas known by a shorter name than their official one, keyed by OSM id with the
+# official name they had when checked (the entry stops applying when the name changes). The
+# official name stays a search name (Place.alt), and the app reads its category from it.
+PARK_NAMES: dict[str, tuple[str, str]] = {
+    "r5973193": ("Хустайн Байгалийн Цогцолборт Газар", "Хустай"),
+    "r19595781": ("Онон Балжийн байгалийн цогцолборт газар", "Онон-Балж"),
+    "r21785019": ("Нөмрөгийн дархан цаазат газрын", "Нөмрөг"),
+    "w1305423893": ("Богдхан уулын дархан цаазат газар", "Богдхан уул"),
+    "r3126181": ("Алтай Таван богд байгалийн цогцолбор газар", "Алтай Таван Богд"),
+    "w1014951105": ("Бурхан Халдун уул түүнийг тойрсон бүс нутаг", "Бурхан Халдун"),
+    "w49186176": ("Уран-Тогоо Тулга уулын дурсгалт газар", "Уран-Тогоо Тулга уул"),
+}
+# A protected area mapped as a polygon smaller than this is a city park or a plot, not a destination.
+MIN_PARK_KM2 = 1.0
+# snap_area_sights() moves a sight to its edge only when that is this much closer to a road.
+SNAP_AREA_GAIN_M = 1000.0
+# Sights are features with a wikidata or wikipedia tag (tourism attraction/viewpoint, natural and
+# historic features, Buddhist monasteries), plus named features of these natural kinds, which
+# are destinations by nature even without one:
+SIGHT_NATURAL_ANY = {"volcano", "sand", "gorge", "cave_entrance", "hot_spring"}
+# Well-known destinations OSM tags only as tourism=attraction/viewpoint or as a monastery without
+# wikidata, keyed by OSM id with the name they had when checked.
+SIGHT_ALLOW: dict[str, str] = {
+    "n4934871521": "Баянзаг",  # name:ru «Скалы Баянзаг (Пылающие скалы)»
+    "n701857032": "Бага газрын чулуу",
+    "n2360403032": "Улаан Цутгалан",  # the Orkhon waterfall (n2078132147 has only a Russian name)
+    "n479940383": "Онгийн хийд",
+    "n3887583330": "Хамрийн хийд",
+    "n4006545682": "Шивэртийн халуун рашаан",
+    "n4218403997": "Их тэнгэрийн ам",
+    "n6366690490": "Өгөөдэй хааны ордон",
+}
+# Not shown although they qualify: the name is a Russian rendering.
+SIGHT_EXCLUDE: dict[str, str] = {
+    "n659656263": "Мунку-Сардык",  # Мөнх Сарьдаг; OSM has only the Russian spelling
+}
+# Words and endings that only occur in Russian names of these kinds («Орхонский водопад»,
+# «Аэропорт Ховд», «Заповедник ...»).
+RUSSIAN_DESTINATION_WORDS = {
+    "аэропорт", "водопад", "заповедник", "заказник", "национальный", "парк", "хребет", "котловина",
+    "горы", "долина", "скалы", "пещера", "вулкан", "монастырь", "зона", "покоя", "озеро",
+}  # fmt: skip
+_RUSSIAN_ADJ = re.compile(r"(ский|ская|ское|ские|ный|ная|ное)$")
+# Generic words written lower case at the end of a sight's name («Ёлын ам», «Хонгорын элс»).
+SIGHT_TERMS = {"ам", "элс", "хад", "чулуу", "агуй", "хүрхрээ", "хавцал", "суварга", "сүм", "туурь", "хөшөө", "оргил", "цутгалан", "хийд", "рашаан", "уул"}
+# Official categories of protected areas, as they end an official name.
+PARK_CATEGORY = re.compile(
+    r"\s+(байгалийн\s+цогцолборт?\s+газар|дархан\s+цаазат\s+газр(?:ын)?|дархан\s+цаазат\s+газар|(?:байгалийн\s+)?дурсгалт\s+газар|байгалийн\s+нөөц\s+газар)$",
+    re.IGNORECASE,
+)
+_AIRPORT_GENERIC = re.compile(r"\s*\bнисэх(?:\s+онгоцны)?\s+буудал\b", re.IGNORECASE)
+
+
+def looks_russian(name: str) -> bool:
+    words = [w.strip(",.«»\"()").lower() for w in re.split(r"[\s-]+", name)]
+    return any(w in RUSSIAN_DESTINATION_WORDS or (len(w) > 4 and _RUSSIAN_ADJ.search(w)) for w in words)
+
+
+def is_sight(f: Feature) -> bool:
+    t = f.tags
+    if f.id in SIGHT_EXCLUDE:
+        return False
+    if f.id in SIGHT_ALLOW:
+        return True
+    if t.get("natural") == "water" or t.get("tourism") == "museum":
+        return False
+    wiki = "wikidata" in t or "wikipedia" in t
+    kind_ok = (
+        t.get("tourism") in SIGHT_TOURISM
+        or t.get("natural") in SIGHT_NATURAL
+        or t.get("historic") in SIGHT_HISTORIC
+        or (t.get("amenity") == "place_of_worship" and t.get("religion") == "buddhist")
+    )
+    return (wiki and kind_ok) or t.get("natural") in SIGHT_NATURAL_ANY
+
+
+def lower_last_term(name: str, terms: set[str]) -> str:
+    words = name.split(" ")
+    if len(words) >= 2 and words[-1].lower() in terms:
+        words[-1] = words[-1].lower()
+    return " ".join(words)
+
+
+def airport_name(name: str) -> Optional[str]:
+    """«Мөрөн Нисэх Буудал», «Эрдэнэт Нисэх онгоцны буудал» -> «… нисэх буудал»; «Хатгал» ->
+    «Хатгал нисэх буудал». None when nothing but the generic words is left («Онгоцны буудал»)."""
+    proper = _AIRPORT_GENERIC.sub("", name).strip(" -,")
+    proper = re.sub(r"\s+олон\s+улсын$", "", proper, flags=re.IGNORECASE).strip()
+    if not proper or proper.lower() in {"онгоцны буудал", "буудал", "нисэх"}:
+        return None
+    intl = re.search(r"\bолон\s+улсын\b", name, re.IGNORECASE)
+    return f"{proper} олон улсын нисэх буудал" if intl else f"{proper} нисэх буудал"
+
+
+def park_name(f: Feature, name: str) -> tuple[str, list[str]]:
+    """(display name, extra search names) of a protected area."""
+    known = PARK_NAMES.get(f.id)
+    if known and fold(known[0]) == fold(name):
+        return known[1], [lower_park_category(name)]
+    return lower_park_category(name), []
+
+
+def lower_park_category(name: str) -> str:
+    m = PARK_CATEGORY.search(name)
+    return name[: m.start()] + m.group(0).lower() if m else name
+
+
 @dataclass
 class Candidate:
     id: str
@@ -133,6 +253,10 @@ class Candidate:
     soum_centre: bool = False  # the soum's admin_centre member is this node
     node: int = -1
     snap_m: float = math.inf
+    rank_override: Optional[int] = None
+    wikidata: Optional[str] = None
+    # The polygon of an area feature, kept until anchor_destinations() has placed it.
+    geom: Optional[shapely.Geometry] = None
 
     @property
     def family(self) -> str:
@@ -140,7 +264,7 @@ class Candidate:
 
     @property
     def rank(self) -> int:
-        return RANK[self.kind]
+        return self.rank_override if self.rank_override is not None else RANK[self.kind]
 
 
 def raw_display_name(tags: dict[str, str]) -> Optional[str]:
@@ -287,6 +411,13 @@ def feature_kind(f: Feature) -> Optional[str]:
         return "border" if named else None
     if t.get("tourism") in CAMP_VALUES:
         return "camp" if named else None
+    if t.get("aeroway") == "aerodrome":
+        military = "military" in t or t.get("landuse") == "military"
+        return "airport" if not military and (named or "iata" in t or "icao" in t) else None
+    if t.get("boundary") in PROTECTED_BOUNDARIES or t.get("leisure") == "nature_reserve":
+        return "park" if named else None
+    if is_sight(f):
+        return "sight" if named else None
     return None
 
 
@@ -309,6 +440,11 @@ def collect_candidates(
         if kind == "lake":
             km2 = area_km2(f.geom)
             if km2 < MIN_LAKE_KM2:
+                continue
+        if kind == "park" and not isinstance(f.geom, Point):
+            km2 = area_km2(f.geom)
+            if km2 < MIN_PARK_KM2:
+                drops["park: smaller than 1 km²"] += 1
                 continue
         pt = inside_point(f.geom)
         if not country.contains(pt):
@@ -337,12 +473,166 @@ def collect_candidates(
             if len(examples) < 40:
                 examples.append(f"{pick_name(f.tags)} ({f.id})")
             continue
+        if kind in NEW_KINDS:
+            if looks_russian(name) or looks_russian(raw):
+                drops[f"{family}: a Russian name"] += 1
+                continue
+            if kind == "airport":
+                if "цэргийн" in name.lower():
+                    drops["airport: military"] += 1
+                    continue
+                fixed = airport_name(name)
+                if not fixed:
+                    drops["airport: no name but the generic words"] += 1
+                    continue
+                # «… нисэх онгоцны буудал» stays a search name; a bare «Хатгал» does not (the village is).
+                if _AIRPORT_GENERIC.search(name) and fold(fixed) != fold(name):
+                    extra_alt = [*extra_alt, name]
+                name = fixed
+            elif kind == "park":
+                name, more = park_name(f, name)
+                name = lower_last_term(name, SIGHT_TERMS)
+                extra_alt = [*extra_alt, *more]
+            else:
+                name = lower_last_term(name, SIGHT_TERMS)
         if name != (settlement_name(raw) if family == "settlement" else raw):
             changed = name_report.setdefault("changed", [])
             changed.append(f"{pick_name(f.tags)} -> {name}")
         c = _base(f, name, kind, pt, osm_place=f.tags.get("place"), extra_alt=extra_alt)
         c.area_km2 = km2
+        if kind in NEW_KINDS:
+            c.wikidata = f.tags.get("wikidata")
+            if not isinstance(f.geom, Point):
+                c.geom = f.geom
+            if kind == "airport":
+                if f.tags.get("aerodrome:type") == "international":
+                    c.rank_override = RANK_INTERNATIONAL_AIRPORT
+                # IATA and ICAO codes are search names («ULN», «ZMUB»).
+                seen = {fold(c.name)} | {fold(a) for a in c.alt}
+                for code in (f.tags.get("iata"), f.tags.get("icao")):
+                    code = (code or "").strip().upper()
+                    if re.fullmatch(r"[A-Z]{3,4}", code) and fold(code) not in seen:
+                        c.alt.append(code)
+                        seen.add(fold(code))
         out.append(c)
+    return out
+
+
+def anchor_destinations(cands: list[Candidate], features: list[Feature], report: dict) -> None:
+    """Where an airport or a sight mapped as an area is reached: an airport at its terminal
+    building when OSM has one inside it; a sight at the attraction or viewpoint of the same name
+    in or within about 3 km of it (the visitors' end of «Хонгорын элс», a dune belt 100 km long;
+    the car park of «Ёлын ам»). A sight without one keeps its area until snap_area_sights();
+    protected areas keep their label point, and the route goes to the road nearest to it."""
+    terminals = [f for f in features if f.tags.get("aeroway") == "terminal"]
+    named = [f for f in features if isinstance(f.geom, Point) and f.tags.get("tourism") in ("attraction", "viewpoint")]
+    moved: list[str] = []
+    for c in cands:
+        if c.geom is None:
+            continue
+        at: Optional[Point] = None
+        if c.kind == "airport":
+            area = c.geom.buffer(0.005)
+            inside = [f for f in terminals if area.contains(inside_point(f.geom))]
+            if inside:
+                at = inside_point(max(inside, key=lambda f: f.geom.area).geom)
+        elif c.kind == "sight":
+            area = c.geom.buffer(0.03)
+            key = fold(c.name)
+            for f in named:
+                if f.id != c.id and fold(display_name(f.tags) or "") == key and area.contains(f.geom):
+                    at = f.geom
+                    break
+        if at is not None:
+            moved.append(f"{c.name} ({c.id}): {haversine_m(c.lat, c.lon, at.y, at.x) / 1000:.1f} km")
+            c.lon, c.lat = float(at.x), float(at.y)
+        if at is not None or c.kind != "sight":
+            c.geom = None
+    report["destinations_anchored"] = moved
+
+
+def snap_area_sights(cands: list[Candidate], node_lat: np.ndarray, node_lon: np.ndarray, report: dict) -> None:
+    """A sight mapped as an area with no named point (Элсэн тасархай, a dune strip 80 km long
+    beside the road to Хархорин) is reached where its edge comes closest to the road network,
+    when that is more than SNAP_AREA_GAIN_M closer than from its middle."""
+    grid = GridIndex(node_lat, node_lon, cell_deg=0.05)
+    moved: list[str] = []
+    for c in cands:
+        geom, c.geom = c.geom, None
+        if geom is None or c.snap_m <= 2000:
+            continue
+        polys = [g for g in getattr(geom, "geoms", [geom]) if isinstance(g, Polygon)]
+        if not polys:
+            continue
+        ring = np.asarray(max(polys, key=lambda g: g.area).exterior.coords)
+        step = max(1, len(ring) // 600)
+        best = (c.snap_m, -1, c.lat, c.lon)
+        for lon, lat in ring[::step].tolist():
+            lat, lon = round(lat, 5), round(lon, 5)
+            i, d = grid.nearest(lat, lon)
+            if i >= 0 and d < best[0]:
+                best = (d, i, lat, lon)
+        if best[1] >= 0 and best[0] + SNAP_AREA_GAIN_M < c.snap_m:
+            moved.append(f"{c.name} ({c.id}): {c.snap_m / 1000:.1f} -> {best[0] / 1000:.1f} km")
+            c.snap_m, c.node, c.lat, c.lon = best
+    report["sights_reached_at_their_edge"] = moved
+
+
+def dedupe_wikidata(cands: list[Candidate], report: dict) -> list[Candidate]:
+    """One place per wikidata item among airports, protected areas and sights («Бурхан Халдун»
+    is both a protected landscape and its peak): a protected area first, then a node."""
+    order = {"park": 0, "airport": 1, "sight": 2}
+    best: dict[str, Candidate] = {}
+    for c in cands:
+        if c.kind in NEW_KINDS and c.wikidata:
+            b = best.get(c.wikidata)
+            if b is None or (order[c.kind], c.source, c.id) < (order[b.kind], b.source, b.id):
+                best[c.wikidata] = c
+    dropped = [c for c in cands if c.kind in NEW_KINDS and c.wikidata and best[c.wikidata] is not c]
+    report["same_wikidata_merged"] = [f"{c.name} ({c.kind} {c.id} -> {best[c.wikidata].kind} {best[c.wikidata].id})" for c in dropped]
+    gone = {id(c) for c in dropped}
+    return [c for c in cands if id(c) not in gone]
+
+
+def ub_quarters(evidence: dict[int, tuple[str, float, float]], report: dict) -> list[Candidate]:
+    """The quarters of quarters.QUARTERS whose cited nodes still name them and agree on where they are."""
+    out: list[Candidate] = []
+    missing: list[str] = []
+    for q in QUARTERS:
+        pts = []
+        why = ""
+        for n in q.nodes:
+            got = evidence.get(n)
+            if got is None:
+                why = f"n{n} is gone"
+                break
+            if q.token not in got[0].lower():
+                why = f"n{n} is now «{got[0]}»"
+                break
+            pts.append((got[1], got[2]))
+        if not why:
+            lon = sum(p[0] for p in pts) / len(pts)
+            lat = sum(p[1] for p in pts) / len(pts)
+            far = max(haversine_m(lat, lon, p[1], p[0]) for p in pts)
+            if far > SPREAD_M:
+                why = f"cited nodes {far:.0f} m apart from their mean"
+        if why:
+            missing.append(f"{q.name}: {why}")
+            continue
+        out.append(
+            Candidate(
+                id=f"n{q.nodes[0]}",
+                name=q.name,
+                kind="district",
+                lon=lon,
+                lat=lat,
+                source=0,
+                osm_place="quarter",
+                alt=list(q.alt),
+            )
+        )
+    report["ub_quarters_from_names"] = [c.name for c in out]
+    report["ub_quarters_left_out"] = missing
     return out
 
 

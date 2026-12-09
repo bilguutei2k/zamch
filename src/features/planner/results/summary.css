@@ -3,18 +3,18 @@
  * so they win over the first version of these rules in results.css whatever
  * the order the two files load in.
  *
- * Below 1024 px the map sits right under the summary, so every part that
- * varies with the trip has a slot of fixed size (in rem, so it grows with
- * the reader's text size): the hold (SummaryHold) and the answer have the
- * same height and the map never moves. From 1024 px the map is beside the
- * column and nothing needs holding.
+ * Below 1024 px the map sits right under the summary. The parts that arrive
+ * after the first paint have slots in rem (so they grow with the reader's
+ * text size), sized for the usual answer at each width: the hold
+ * (SummaryHold) and a usual answer have the same height, the map does not
+ * move, and no blank band is left under the answer. A longer answer (several
+ * conditions, a forecast from the stored copy, a place the road ends short
+ * of) grows the summary by a line or two, once.
  */
 
-/* Arrival: label, then the time with its day beside it. The day shares the
-   time's line and wraps within it (two lines of it are no taller than the
-   time); only when even 6em is not left (large text) does it go below. The
-   arrival in Ховд time sits at the end of the label's line (read after the
-   day). */
+/* Arrival: the label with its day («Хүрэх: маргааш»), then the time on a
+   line of its own. The arrival in Ховд time sits at the end of the label's
+   line (read after the day). */
 .summary .summary__arrive {
   display: flex;
   flex-wrap: wrap;
@@ -47,14 +47,6 @@
   font: 600 2.75rem/1.1 var(--font);
 }
 
-.summary .summary__day {
-  order: 4;
-  flex: 1 1 0;
-  min-width: 6em;
-  font: 500 1.25rem/1.2 var(--font);
-  color: var(--ink-2);
-}
-
 .summary .summary__nums {
   display: flex;
   flex-wrap: wrap;
@@ -70,17 +62,6 @@
 .summary .summary__nums dd {
   margin: 0;
   font: 600 var(--t-l) var(--font);
-}
-
-/* Everything below the numbers; in the hold the state of the answer is
-   written over the empty slots (one grid cell for both). */
-.summary .summary__rest {
-  display: grid;
-}
-
-.summary .summary__rest > * {
-  grid-area: 1 / 1;
-  min-width: 0;
 }
 
 .summary .summary__notes {
@@ -131,14 +112,65 @@
 
 .summary .summary__wx {
   margin-top: var(--s4);
-  min-height: 0;
 }
 
-.summary .summary__wx .meta {
+.summary .summary__wx .meta,
+.summary .summary__wx .summary__note {
   margin-top: var(--s1);
 }
 
-/* The hold: the same slots, numbers as dashes in the quiet ink. */
+/* What happened to the forecast, in the slot of its finding: one paragraph,
+   its retry at the end of the text. */
+.summary .summary__note {
+  padding-left: var(--s3);
+  border-left: 2px solid var(--line-strong);
+  font: 400 var(--t-s) var(--font);
+  color: var(--ink-2);
+}
+
+.summary .summary__note--error {
+  border-left-color: var(--severe);
+  color: var(--ink);
+}
+
+.summary .summary__wx .summary__note:first-child {
+  margin-top: 0;
+}
+
+/* A text button inside the line; its target is 44 px tall without making the line taller. */
+.summary .summary__retry {
+  display: inline-block;
+  padding: 12px 4px;
+  margin: -12px -4px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* The hold: the same slots, numbers as dashes in the quiet ink, and the
+   state of the answer written over the empty slots (one grid cell for both). */
+.summary.summary--hold {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.summary--hold > * {
+  grid-column: 1;
+  min-width: 0;
+}
+
+.summary--hold > .summary__arrive {
+  grid-row: 1;
+}
+
+.summary--hold > .summary__nums {
+  grid-row: 2;
+}
+
+.summary--hold > .summary__slots,
+.summary--hold > .summary__status {
+  grid-row: 3;
+}
+
 .summary--hold .summary__time,
 .summary--hold .summary__nums dd {
   font-weight: 400;
@@ -150,27 +182,38 @@
   margin-top: var(--s3);
 }
 
+/* A final state (the planner page writes it as a Notice: no route, the road
+   network not on the device while offline): no dashes that will never fill,
+   only what happened. No answer is coming to fill the held height, so it is
+   given up: a blank band under the message would read as something missing. */
+.summary--hold:has(> .summary__status > .notice) > [aria-hidden] {
+  display: none;
+}
+
+.summary--hold:has(> .summary__status > .notice) > .summary__status {
+  grid-row: 1;
+  margin-top: 0;
+}
+
 /*
- * Slot sizes. A line of small text is 1.25rem, of body text 1.5rem. Phones
- * first; then 480–759 px, 760–1023 px (the 680 px measure) and the column
- * beside the map from 1024 px (440 px, 520 px from 1280 px). Held at every
- * width: on phones so the map does not move, beside the map so the results
- * below the summary do not move when the forecast arrives.
+ * Slot sizes, for the usual answer. A line of small text is 1.25rem, of body
+ * text 1.5rem. Phones first; then 480–759 px, 760–1023 px (the 680 px
+ * measure) and the column beside the map from 1024 px (440 px, 520 px from
+ * 1280 px), where the results below the summary are what would move.
  */
 .summary {
   /* Paved comparison: three lines. */
   --sum-paved: 3.75rem;
-  /* One snap note, with the gap before it: two lines. */
+  /* One snap note («Хөвсгөл нуур: хамгийн ойрын зам 16 км зайтай, …»), with the gap before it: two lines. */
   --sum-snap: calc(2.5rem + var(--s1));
-  /* Surfaces, each whole: three lines when all three are there. */
-  --sum-surface: 3.75rem;
-  /* The forecast's finding: up to three lines of headline, one of other
-     conditions and one of extremes; or a failure with its button. */
-  --sum-wx: 8.5rem;
+  /* Surfaces, each whole: two lines (two or three of them side by side). */
+  --sum-surface: 2.5rem;
+  /* The forecast's finding: two lines of headline and one of extremes. */
+  --sum-wx: calc(3rem + var(--s1) + 1.25rem);
 }
 
 .summary .summary__notes {
-  min-height: calc(var(--sum-paved-on, 0rem) + var(--sum-snap-on, 0rem));
+  min-height: calc(var(--sum-paved-on, 0rem) + var(--sum-snap-on, 0rem) + var(--sum-snap-first, 0rem));
 }
 
 .summary--paved {
@@ -185,13 +228,23 @@
   --sum-snap-on: calc(2 * var(--sum-snap));
 }
 
+/* Without the paved comparison the first note has no gap before it. */
+.summary--snap1:not(.summary--paved),
+.summary--snap2:not(.summary--paved) {
+  --sum-snap-first: calc(-1 * var(--s1));
+}
+
 .summary .summary__facts {
   min-height: calc(1.25rem + 2px + var(--sum-surface));
 }
 
 .summary .summary__wx {
-  /* Room the finding does not use stays below it, before the map. */
-  min-height: calc(var(--sum-wx) + var(--sum-coverage-on, 0rem));
+  min-height: calc(var(--sum-wx) + var(--sum-coverage-on, 0rem) + var(--sum-offline-on, 0rem));
+}
+
+/* Offline: the stored forecast's age, two lines. */
+.summary--offline {
+  --sum-offline-on: calc(2.5rem + var(--s1));
 }
 
 /* What the forecast does not cover: three lines. */
@@ -202,14 +255,25 @@
 @media (min-width: 480px) {
   .summary {
     --sum-paved: 2.5rem;
-    --sum-surface: 2.5rem;
+    --sum-surface: 1.25rem;
   }
 }
 
 @media (min-width: 760px) and (max-width: 1023.98px) {
   .summary {
     --sum-snap: calc(1.25rem + var(--s1));
-    --sum-surface: 1.25rem;
-    --sum-wx: 7rem;
+  }
+}
+
+/* The 440 px column: two surfaces take two lines. */
+@media (min-width: 1024px) and (max-width: 1279.98px) {
+  .summary {
+    --sum-surface: 2.5rem;
+  }
+}
+
+@media (min-width: 1280px) {
+  .summary {
+    --sum-snap: calc(1.25rem + var(--s1));
   }
 }

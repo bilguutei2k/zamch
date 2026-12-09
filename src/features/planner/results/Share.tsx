@@ -70,8 +70,8 @@ export function Share({ url, title, text }: Props) {
     <section class="sec share" aria-labelledby="share-h">
       <h2 id="share-h">Хуваалцах</h2>
       <p class="meta share__lead">
-        Холбоосоор орсон хүн ижил замыг харна. Цаг агаарыг тухайн үед гарсан хамгийн сүүлийн урьдчилсан мэдээгээр
-        дахин тооцоолно.
+        Холбоосыг нээсэн хүн ижил замыг харна. Цаг агаарыг холбоос нээх үеийн хамгийн сүүлийн урьдчилсан мэдээгээр
+        тооцно.
       </p>
       <div class="share__actions">
         {canShare && (

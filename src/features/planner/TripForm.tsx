@@ -11,17 +11,17 @@
  * the answer is in the first screen; «Засах» opens the full form in place.
  */
 
-import type { Profile } from '../../contracts';
+import type { Place, Profile } from '../../contracts';
 import { DEFAULT_FORECAST_DAYS } from '../../forecast';
 import { DAY, nowS, startOfLocalDay } from '../../lib/time';
 import {
   BEYOND_FORECAST,
   DAYS_COVERED,
   DAYS_NOT_COVERED,
-  PAST_DEPARTURE,
   PLACES_FAILED,
   PLACES_LOADING,
   UB_TIME,
+  pastDeparture,
 } from './copy';
 import type { PlannerState, PlaceIndexLike } from './controller';
 import { SLOT_S, dayOptions, timeOptions, withDay, type DayOption, type TimeOption } from './departure';
@@ -36,7 +36,8 @@ interface Props {
   onSwap: () => void;
   onDeparture: (t: number) => void;
   onProfile: (p: Profile) => void;
-  onInteract: () => void;
+  /** The suggestion highlighted in either field's list (PlaceField onPreview). */
+  onPreview?: (field: 'from' | 'to', place: Place | null) => void;
 }
 
 const PROFILES = [
@@ -77,13 +78,14 @@ function DayGroup({ label, days }: { label: string; days: DayOption[] }) {
   );
 }
 
-export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProfile, onInteract }: Props) {
+export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProfile, onPreview }: Props) {
   const t = state.departure;
   const now = nowS();
   const end = forecastEnd(state, now);
   const days = dayOptions(now, t, end);
   const times = upcomingTimes(timeOptions(now, t), now, t);
   const beyond = t >= end;
+  const past = state.departureAdjusted && state.inputs.t !== null ? pastDeparture(state.inputs.t, now) : null;
   const canSwap = state.inputs.a !== null || state.inputs.b !== null;
 
   const swap = canSwap ? (
@@ -102,7 +104,7 @@ export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProf
           index={index}
           placesStatus={state.places}
           onSelect={(ref, own) => onEndpoint('a', ref, own)}
-          onInteract={onInteract}
+          onPreview={(p) => onPreview?.('from', p)}
         />
         <PlaceField
           id="to"
@@ -111,7 +113,7 @@ export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProf
           index={index}
           placesStatus={state.places}
           onSelect={(ref, own) => onEndpoint('b', ref, own)}
-          onInteract={onInteract}
+          onPreview={(p) => onPreview?.('to', p)}
           labelAction={swap}
         />
       </div>
@@ -157,7 +159,7 @@ export function TripForm({ state, index, onEndpoint, onSwap, onDeparture, onProf
         <p id="dep-note" class="trip__dep">
           {UB_TIME}
           {beyond && ` ${BEYOND_FORECAST}`}
-          {state.departureAdjusted && ` ${PAST_DEPARTURE}`}
+          {past && ` ${past}`}
         </p>
       </div>
 
@@ -197,14 +199,18 @@ interface BarProps {
 /**
  * «Улаанбаатар → Мөрөн / Маргааш 07:00 · хатуу хучилттай» and a button that
  * opens or closes the full form below it. Long names wrap rather than lose
- * the destination.
+ * the destination. A shared link whose departure had passed says so, naming
+ * the link's time, under the departure that replaced it (qa-3): set before
+ * the first paint, so the bar is that tall from the start.
  */
 export function TripBar({ state, expanded, onToggle, barRef }: BarProps) {
   const pending = state.from.status === 'pending' || state.to.status === 'pending';
   const failed = pending && state.places === 'error';
   const from = endLabel(state.from);
   const to = endLabel(state.to);
-  const when = whenText(state.departure, nowS());
+  const now = nowS();
+  const when = whenText(state.departure, now);
+  const past = state.departureAdjusted && state.inputs.t !== null ? pastDeparture(state.inputs.t, now) : null;
   return (
     <div class="tripbar" ref={barRef} tabIndex={-1} role="group" aria-label="Аялал">
       <p class="tripbar__text">
@@ -224,8 +230,13 @@ export function TripBar({ state, expanded, onToggle, barRef }: BarProps) {
           <span class="vh">Гарах: </span>
           {when}
           {state.inputs.p === 'paved' && ' · хатуу хучилттай'}
-          {state.departureAdjusted && <span class="vh">. {PAST_DEPARTURE}</span>}
         </span>
+        {past && (
+          <span class="tripbar__note">
+            <span class="vh">. </span>
+            {past}
+          </span>
+        )}
       </p>
       <button
         type="button"

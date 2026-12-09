@@ -79,7 +79,22 @@ BUILTUP_SPOTS = [
 ]
 CLASS_NAMES = ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "track", "residential", "service", "living_street", "road"]
 SURFACES = ["unknown", "paved", "unpaved"]
-KIND_RANK = {"capital": 100, "aimag": 90, "town": 70, "border": 55, "lake": 50, "village": 45, "district": 40, "camp": 30, "pass": 25}
+KIND_RANK = {
+    "capital": 100,
+    "aimag": 90,
+    "town": 70,
+    "airport": 60,
+    "border": 55,
+    "lake": 50,
+    "park": 50,
+    "village": 45,
+    "district": 40,
+    "sight": 35,
+    "camp": 30,
+    "pass": 25,
+}
+# An airport tagged aerodrome:type=international ranks above the others (places.RANK_INTERNATIONAL_AIRPORT).
+RANK_INTERNATIONAL_AIRPORT = 65
 
 # Sükhbaatar Square, Ulaanbaatar.
 UB_SQUARE = (47.91885, 106.91758)
@@ -727,7 +742,10 @@ def main() -> int:
     checks.add("place names Cyrillic, non-empty, no traditional script", not bad_names, ", ".join(bad_names[:5]))
     bad_extra = [p["id"] for p in P if any(has_traditional(x) for x in [p.get("aimag", ""), p.get("soum", ""), p.get("latin", "")] + p.get("alt", []))]
     checks.add("no traditional script in aimag/soum/latin/alt", not bad_extra, ", ".join(bad_extra[:5]))
-    checks.add("place kinds and ranks follow the table", all(KIND_RANK.get(p["kind"]) == p["rank"] for p in P))
+    checks.add(
+        "place kinds and ranks follow the table",
+        all(KIND_RANK.get(p["kind"]) == p["rank"] or (p["kind"] == "airport" and p["rank"] == RANK_INTERNATIONAL_AIRPORT) for p in P),
+    )
     checks.add("place nodes index into the graph", all(0 <= p["node"] < g.N for p in P))
     if P:
         plat = np.array([p["lat"] for p in P])
@@ -1101,11 +1119,11 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
     for p in ctx["places"]:
         kinds[p["kind"]] = kinds.get(p["kind"], 0) + 1
     L.append("- By kind: " + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items(), key=lambda kv: -KIND_RANK[kv[0]])) + ".")
-    L.append(f"- Ranks: " + ", ".join(f"{k} {v}" for k, v in KIND_RANK.items()) + " (as briefed).")
+    L.append(f"- Ranks: " + ", ".join(f"{k} {v}" for k, v in KIND_RANK.items()) + f" (as briefed); an airport tagged aerodrome:type=international {RANK_INTERNATIONAL_AIRPORT}.")
     if pst:
         miss = pst.get("aimag_centres_missing", [])
         L.append(f"- Aimag centres matched by name and aimag polygon: {21 - len(miss)} of 21" + (f"; missing: {', '.join(miss)}" if miss else "") + ".")
-        L.append(f"- Same name within 5 km in the same family (settlement / lake / pass / border / camp), or a settlement area and a settlement of the same kind in the same soum within 10 km (the area's centre can lie off the village: Түнэл), merged: {pst.get('deduplicated', 0)}; e.g. " + "; ".join(pst.get("dedupe_examples", [])[:6]) + ".")
+        L.append(f"- Same name within 5 km in the same family (settlement / lake / pass / border / camp / airport / park / sight), or a settlement area and a settlement of the same kind in the same soum within 10 km (the area's centre can lie off the village: Түнэл), merged: {pst.get('deduplicated', 0)}; e.g. " + "; ".join(pst.get("dedupe_examples", [])[:6]) + ".")
         L.append(f"- Suburbs/neighbourhoods more than 6 km from any city or town, kept as villages: {pst.get('suburbs_outside_towns_as_village', 0)}.")
         if "soum_centres_promoted_to_town" in pst:
             ex = pst.get("soum_centres_promoted_examples", [])
@@ -1125,6 +1143,25 @@ def write_report(checks: Checks, ctx: dict, t0: float) -> None:
             )
         if pst.get("extra_alt"):
             L.append("- Search names added by hand (`EXTRA_ALT`, each backed by OSM tags): " + "; ".join(pst["extra_alt"]) + ".")
+        if pst.get("ub_quarters_from_names") is not None:
+            left = pst.get("ub_quarters_left_out", [])
+            L.append(
+                "- UB quarters OSM names only in the bus stops, shops and pharmacies inside them (`zamch_data/quarters.py`, each citing its nodes; "
+                "the point is their mean): " + ", ".join(pst["ub_quarters_from_names"]) + "." + (f" Left out: {'; '.join(left)}." if left else "")
+            )
+        if "destinations_anchored" in pst:
+            L.append(
+                "- Airports (aeroway=aerodrome with a Cyrillic name, not military), protected areas (boundary=national_park/protected_area, "
+                "leisure=nature_reserve; polygons of 1 km² or more) and sights (attractions, viewpoints, natural and historic features and "
+                "Buddhist monasteries with wikidata or wikipedia; named volcanoes, dunes, gorges, caves and hot springs; `SIGHT_ALLOW` by hand). "
+                "An airport is reached at its terminal, an area sight at the attraction or viewpoint of its name: "
+                + "; ".join(pst["destinations_anchored"])
+                + ". Area sights with no such point, at their edge nearest the road network: "
+                + "; ".join(pst.get("sights_reached_at_their_edge", []))
+                + ". One place per wikidata item: "
+                + "; ".join(pst.get("same_wikidata_merged", []))
+                + "."
+            )
         if pst.get("ub_districts_from_boundaries"):
             L.append(f"- UB districts added from admin_level 6 boundaries (no place node of that name): {', '.join(pst['ub_districts_from_boundaries'])}.")
         drops = pst.get("dropped", {})

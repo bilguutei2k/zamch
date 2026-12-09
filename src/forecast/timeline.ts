@@ -13,11 +13,12 @@ import type {
   TimelineStop,
   TripPlan,
 } from '../contracts';
-import { conditionsAt } from './conditions';
+import { conditionsAt, readPoint, tempGustAt } from './conditions';
 import { createTripContext, evaluateTrip, sampleDetail, sunTableFor, type SampleDetail, type TripContext } from './evaluate';
 import { HAZARD_BIT, HAZARD_ORDER } from './hazards';
 import { END_STOP_ID, START_STOP_ID, nominalTimeAt, positionAt, routeLengthM } from './sample';
-import { buildStops, longestFuelGap } from './stops';
+import { buildStops, longestFuelGap, type StopDraft } from './stops';
+import type { ForecastTable } from './table';
 
 export interface PlanTripInput {
   route: Route;
@@ -60,6 +61,60 @@ export interface PlannedTrip extends TripPlan {
  */
 const EPS = 1e-9;
 
+/** What the stops are laid out from: the fields of PlanTripInput besides the route and the departure. */
+export type StopsInput = Pick<PlanTripInput, 'places' | 'fuel' | 'startLabel' | 'endLabel'>;
+
+/** The stops of a route, without times (planTrip adds them). */
+export function stopDrafts(route: Route, input: StopsInput): StopDraft[] {
+  return buildStops({
+    totalM: routeLengthM(route),
+    startLabel: input.startLabel,
+    endLabel: input.endLabel,
+    places: input.places,
+    fuel: input.fuel,
+  });
+}
+
+/** The point ids a stop's weather is read from, first match wins: its place, else the route end it is. */
+function ownIds(s: StopDraft): (string | undefined)[] {
+  return [s.place?.id, s.kind === 'start' ? START_STOP_ID : s.kind === 'end' ? END_STOP_ID : undefined];
+}
+
+/** Where a stop's weather comes from: the forecast point it reads and its nominal time from the start. */
+export interface StopRead {
+  point: number;
+  nominalS: number;
+}
+
+/** The forecast read of every stop, in stop order; computed once per route and forecast. */
+export function stopReads(route: Route, table: ForecastTable, stops: readonly StopDraft[]): StopRead[] {
+  return stops.map((s) => ({ point: readPoint(table, s.distM, ownIds(s)), nominalS: nominalTimeAt(route, s.distM) }));
+}
+
+/**
+ * A departure's coldest temperature and strongest gust with the stops
+ * counted, as planTrip counts them: the samples' extremes, then each stop
+ * in order that is colder (windier) by more than EPS. rankDepartures uses it,
+ * so a departure in the list shows the numbers of the plan it opens.
+ */
+export function withStops(
+  table: ForecastTable,
+  reads: readonly StopRead[],
+  departure: number,
+  speedFactor: number,
+  minTemp: number | null,
+  maxGust: number | null,
+): { minTemp: number | null; maxGust: number | null } {
+  const v = { temp: 0, gust: 0 };
+  for (const r of reads) {
+    // The same expression as a stop's eta in planTrip.
+    if (!tempGustAt(table, r.point, departure + r.nominalS / speedFactor, v)) continue;
+    if (minTemp === null || v.temp < minTemp - EPS) minTemp = v.temp;
+    if (maxGust === null || v.gust > maxGust + EPS) maxGust = v.gust;
+  }
+  return { minTemp, maxGust };
+}
+
 export function planTrip(input: PlanTripInput): PlannedTrip {
   const { route, departure, speedFactor, forecast } = input;
   const ctx = createTripContext(route, speedFactor, forecast);
@@ -68,19 +123,12 @@ export function planTrip(input: PlanTripInput): PlannedTrip {
   const totals = evaluateTrip(ctx, sun, departure, detail);
   const totalM = routeLengthM(route);
 
-  const stops: TimelineStop[] = buildStops({
-    totalM,
-    startLabel: input.startLabel,
-    endLabel: input.endLabel,
-    places: input.places,
-    fuel: input.fuel,
-  }).map((s) => {
+  const stops: TimelineStop[] = stopDrafts(route, input).map((s) => {
     const eta = departure + nominalTimeAt(route, s.distM) / speedFactor;
     const stop: TimelineStop = { ...s, eta };
     if (forecast) {
       // A named stop reads its own point (its place, else the route end it is), others the nearest.
-      const own = [s.place?.id, s.kind === 'start' ? START_STOP_ID : s.kind === 'end' ? END_STOP_ID : undefined];
-      const c = conditionsAt(forecast, s.distM, eta, positionAt(route, s.distM), own);
+      const c = conditionsAt(forecast, s.distM, eta, positionAt(route, s.distM), ownIds(s));
       if (c) stop.conditions = c;
     }
     return stop;
@@ -98,8 +146,10 @@ export function planTrip(input: PlanTripInput): PlannedTrip {
 
   // The samples are a few minutes apart; a stop between two of them can fall
   // on an hour of the forecast and be a fraction of a degree colder (or
-  // windier) than both. Count the stops too, so the plan's extremes and the
-  // span peaks are never milder than a value the timeline shows.
+  // windier) than both, and a named stop reads its own point. Count the
+  // stops too, so the plan's extremes and the span peaks are never milder
+  // than a value the timeline shows. withStops repeats this fold for the
+  // departure ranking; keep the two the same.
   for (const s of stops) {
     const c = s.conditions;
     if (!c) continue;

@@ -50,6 +50,9 @@ export type Surface = 'paved' | 'unpaved' | 'unknown';
  * pass        a named mountain pass (даваа)
  * border      a border crossing
  * camp        a named tourist camp or campsite
+ * airport     an airport («Чингис хаан олон улсын нисэх буудал»)
+ * park        a protected area («Хустай», «Горхи-Тэрэлж»); its official name is in `alt`
+ * sight       a natural or historic sight («Хонгорын элс», «Эрдэнэ Зуу», «Хорго»)
  */
 export type PlaceKind =
   | 'capital'
@@ -60,7 +63,10 @@ export type PlaceKind =
   | 'lake'
   | 'pass'
   | 'border'
-  | 'camp';
+  | 'camp'
+  | 'airport'
+  | 'park'
+  | 'sight';
 
 export interface Place {
   /** Stable OSM-derived id: "n<id>", "w<id>" or "r<id>". */
@@ -76,7 +82,10 @@ export interface Place {
   soum?: string;
   /** Latin spelling from OSM (name:en, int_name, name:latin) for Latin-typed search. */
   latin?: string;
-  /** Other Cyrillic names people search by: old_name, alt_name, short_name (e.g. «Өндөрхаан» for Чингис хот, «УБ»). */
+  /**
+   * Other names people search by: old_name, alt_name, short_name (e.g. «Өндөрхаан» for Чингис хот,
+   * «УБ»), a protected area's official name, an airport's IATA and ICAO codes («ULN»).
+   */
   alt?: string[];
   /** Elevation in metres when OSM has it (passes, lakes). */
   ele?: number;

@@ -138,11 +138,24 @@
   stroke-linecap: butt;
 }
 
-/* Desktop: the stretch or point the results column points at, as on the detail map. */
+/*
+ * Desktop: the stretch or point the results column points at, as on the
+ * detail map: in the focus colour, which no legend entry uses. A stretch is
+ * a wash over the darkness band and under the casing, ending square, with a
+ * bar across each end; a point is a ring.
+ */
 .ov__focus-band {
-  stroke: var(--m-ink);
-  stroke-width: 17;
-  stroke-linecap: round;
+  stroke: var(--m-focus);
+  stroke-opacity: 0.4;
+  stroke-width: 19;
+  stroke-linecap: butt;
+}
+
+.ov__focus-tick {
+  fill: none;
+  stroke: var(--m-focus);
+  stroke-width: 3;
+  stroke-linecap: butt;
 }
 
 .ov__focus-halo {
@@ -151,7 +164,7 @@
 }
 
 .ov__focus-ring {
-  stroke: var(--m-ink);
+  stroke: var(--m-focus);
   stroke-width: 2.5;
 }
 
@@ -243,6 +256,11 @@
   list-style: none;
 }
 
+/* A trip is on its way: one row of keys and the credits' row, held (24 px rows, 1 px border). */
+.map__foot--trip {
+  min-height: calc(4em + 1px);
+}
+
 /*
  * With a legend, the credits sit at the right end of its last row: the list
  * ends in a blank as wide as the credits (measured into --attr-w by
@@ -276,6 +294,13 @@
   flex: none;
 }
 
+/* A mark not drawn at this zoom: its entry keeps its place, so the strip keeps its height.
+   The same for the tile credits while the detail map is on its way. */
+.map-key .map-key__held,
+.map__attr .map__attr-held {
+  visibility: hidden;
+}
+
 .map__attr {
   margin: 0 0 0 auto;
   text-align: right;
@@ -296,11 +321,15 @@
   outline-offset: -2px;
 }
 
-/* Why the detail map is not shown, or the offer to fetch it: bottom left, over the overview. */
+/*
+ * Why the detail map is not shown, or the offer to fetch it: bottom left,
+ * over the overview, and above the dock where it covers the map (--map-dock,
+ * set by MapView).
+ */
 .map__note {
   position: absolute;
   left: var(--s2);
-  bottom: var(--s2);
+  bottom: calc(var(--s2) + var(--map-dock, 0px));
   z-index: 2;
   max-width: calc(100% - 16px);
 }
@@ -334,14 +363,16 @@
 .map__refit {
   position: absolute;
   right: var(--s2);
-  bottom: var(--s2);
+  bottom: calc(var(--s2) + var(--map-dock, 0px));
   z-index: 2;
   max-width: calc(100% - 16px);
 }
 
-.map__more:hover,
-.map__refit:hover {
-  background: var(--paper);
+@media (hover: hover) {
+  .map__more:hover,
+  .map__refit:hover {
+    background: var(--paper);
+  }
 }
 
 .map__more:focus-visible,
@@ -412,9 +443,14 @@
   border-radius: 2px;
 }
 
-.map .maplibregl-ctrl.maplibregl-ctrl-group button:not(:disabled):hover,
 .map .maplibregl-ctrl.maplibregl-ctrl-group button:not(:disabled):active {
   background-color: var(--paper);
+}
+
+@media (hover: hover) {
+  .map .maplibregl-ctrl.maplibregl-ctrl-group button:not(:disabled):hover {
+    background-color: var(--paper);
+  }
 }
 
 .map .maplibregl-ctrl-top-right .maplibregl-ctrl {
@@ -475,9 +511,11 @@
   line-height: 1;
 }
 
-.map .map-pop .maplibregl-popup-close-button:hover {
-  background: var(--paper);
-  color: var(--ink);
+@media (hover: hover) {
+  .map .map-pop .maplibregl-popup-close-button:hover {
+    background: var(--paper);
+    color: var(--ink);
+  }
 }
 
 .map .map-pop .maplibregl-popup-close-button:focus-visible {

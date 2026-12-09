@@ -1,14 +1,18 @@
 /**
  * «Хэзээ гарвал дээр вэ?»: the best departures as a short numbered list with
- * a reason each, and an hour grid for the forecast days in three absolute
- * steps (DepartureOption.level). The grid is an ARIA grid with a roving tab
- * stop: arrows move by hour (left, right) and by row (up, down), Enter or
- * Space chooses. A skip link before it leads to the next section, so a
- * screen reader need not pass every hour.
+ * a reason each (hours equal on every step of the ranking are one entry,
+ * naming the hours they span and sharing its number), and an hour grid for the
+ * forecast days in three absolute steps (DepartureOption.level). The grid is
+ * an ARIA grid with a roving tab stop: arrows move by hour (left, right) and
+ * by row (up, down), Enter or Space chooses. A skip link before it leads to
+ * the next section, so a screen reader need not pass every hour.
  *
- * Wide: one row of 24 hours per day. Narrow (and on touch screens up to
- * 680 px, where 24 columns would be under 22 px): each day is two rows of 12
- * under one day label, so a cell stays a thumb's width.
+ * Wide: one row of 24 hours per day under an hour scale. Narrow (and on
+ * touch screens up to 680 px, where 24 columns would be under 22 px): each
+ * day is two rows of 12, each with its own scale (00 03 06 09, 12 15 18 21),
+ * so a cell stays a thumb's width and any hour is on a label or next to one.
+ * Hours already past are not drawn; hours the forecast does not reach are
+ * dashed; a half day that is wholly one or the other is left out.
  *
  * Choosing a time changes the summary above; the chosen element is kept
  * where it was on screen so nothing moves under the pointer. Nothing in this
@@ -17,7 +21,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { DepartureOption } from '../../../contracts';
-import { LONG_TRIP_S } from '../../../forecast';
+import { LONG_TRIP_S, departureEntries } from '../../../forecast';
 import { formatDate, formatDuration } from '../../../lib/format';
 import type { ForecastState, RankingState } from '../controller';
 import {
@@ -27,14 +31,17 @@ import {
   bestCaption,
   departureGrid,
   departureReason,
+  departureWindows,
   describeOption,
   gridDayLabel,
   levelRule,
   optionLevel,
   ratingWord,
+  tieReason,
+  type GridDay,
   type Level,
 } from './logic';
-import { whenText } from './when';
+import { keepRanges, whenText } from './when';
 
 interface Props {
   ranking: RankingState;
@@ -150,6 +157,9 @@ export function Departures({ ranking, forecast, departure, durationS, now, onPic
 
 type PickFn = (t: number, el: Element | null) => void;
 
+/** Most hours of one list entry that carry its number in the grid. */
+const RANK_MARKS = 3;
+
 function DeparturesReady({
   options,
   best,
@@ -165,7 +175,15 @@ function DeparturesReady({
   now: number;
   onPick: PickFn;
 }) {
-  const ranks = useMemo(() => new Map(best.map((o, i) => [o.departure, i + 1])), [best]);
+  // One entry per score: options equal on every step are one choice, never ordered (forecast/departures.ts).
+  const entries = useMemo(() => departureEntries(best), [best]);
+  // An entry's number marks its hours in the grid while that helps find them: up to RANK_MARKS of them.
+  // A longer entry is named by its hours in the list and the grid's colour shows them.
+  const ranks = useMemo(
+    () =>
+      new Map(entries.flatMap((e, i) => (e.length <= RANK_MARKS ? e.map((o) => [o.departure, i + 1] as const) : []))),
+    [entries],
+  );
   return (
     <>
       {/* The ranking leaves darkness out from this length (forecast/departures.ts). */}
@@ -175,46 +193,17 @@ function DeparturesReady({
           харанхуйг тооцоогүй. Замдаа хоноглохоор төлөвлөвөл энэ харьцуулалт хамаарахгүй.
         </p>
       )}
-      {best.length > 0 ? (
+      {entries.length > 0 ? (
         <>
           <p class="dep__cap" id="best-cap">
-            {bestCaption(best)}
+            {bestCaption(entries.map((e) => e[0]))}
           </p>
           <ol class="best" aria-labelledby="best-cap">
-            {best.map((o, i) => {
-              const isCurrent = o.departure === departure;
-              const level = optionLevel(o);
-              return (
-                <li key={o.departure}>
-                  <button
-                    type="button"
-                    class={`best__btn${isCurrent ? ' is-current' : ''}`}
-                    aria-pressed={isCurrent}
-                    onClick={(e) => onPick(o.departure, e.currentTarget)}
-                  >
-                    <span class="best__n num" aria-hidden="true">
-                      {i + 1}
-                    </span>
-                    <span class="best__when">
-                      {/* Spaces outside the no-wrap pieces, so a long line can break between them. */}
-                      <span class="num">{whenText(o.departure, now)}</span>{' '}
-                      <span class="best__arr">· {arrivalShort(o, now)}</span>
-                      {level !== null && level > 0 && (
-                        <>
-                          {' '}
-                          <span class="best__arr">· {LEVEL_WORDS[level]}</span>
-                        </>
-                      )}
-                    </span>
-                    {/* Always there, shown only when chosen: choosing never reflows the list. */}
-                    <span class="best__mark" aria-hidden="true">
-                      сонгосон
-                    </span>
-                    <span class="best__why">{departureReason(o)}</span>
-                  </button>
-                </li>
-              );
-            })}
+            {entries.map((e, i) => (
+              <li key={e[0].departure}>
+                <Entry entry={e} n={i + 1} departure={departure} now={now} onPick={onPick} />
+              </li>
+            ))}
           </ol>
         </>
       ) : (
@@ -235,7 +224,87 @@ function DeparturesReady({
   );
 }
 
+/**
+ * One entry of the list. A single departure: its time, arrival and reason.
+ * Several equal ones: the hours they span and what all of them would meet;
+ * choosing it takes the earliest, and it shows as chosen while the departure
+ * is any of them.
+ */
+function Entry({
+  entry,
+  n,
+  departure,
+  now,
+  onPick,
+}: {
+  entry: DepartureOption[];
+  n: number;
+  departure: number;
+  now: number;
+  onPick: PickFn;
+}) {
+  const o = entry[0];
+  const isCurrent = entry.some((x) => x.departure === departure);
+  const level = optionLevel(o);
+  const levelWord = level !== null && level > 0 && (
+    <>
+      {' '}
+      <span class="best__arr">· {LEVEL_WORDS[level]}</span>
+    </>
+  );
+  return (
+    <button
+      type="button"
+      class={`best__btn${isCurrent ? ' is-current' : ''}`}
+      aria-pressed={isCurrent}
+      onClick={(e) => onPick(o.departure, e.currentTarget)}
+    >
+      <span class="best__n num" aria-hidden="true">
+        {n}
+      </span>
+      {/* Spaces outside the no-wrap pieces, so a long line can break between them. */}
+      {entry.length === 1 ? (
+        <span class="best__when">
+          <span class="num">{whenText(o.departure, now)}</span> <span class="best__arr">· {arrivalShort(o, now)}</span>
+          {levelWord}
+        </span>
+      ) : (
+        <span class="best__when">
+          {departureWindows(entry, now).map((w, i) => (
+            <span key={i}>
+              {i > 0 && ', '}
+              <span class="num">{keepRanges(w)}</span>
+            </span>
+          ))}
+          {levelWord}
+        </span>
+      )}
+      {/* Always there, shown only when chosen: choosing never reflows the list. */}
+      <span class="best__mark" aria-hidden="true">
+        сонгосон
+      </span>
+      <span class="best__why">{entry.length === 1 ? departureReason(o) : tieReason(entry)}</span>
+    </button>
+  );
+}
+
 type Dir = 'left' | 'right' | 'up' | 'down';
+
+/** What a grid position shows: an option, an hour already past, or an hour past the forecast's reach. */
+type Slot = DepartureOption | 'past' | 'beyond';
+
+/** Hours an hour apart, laid out by day; nulls before the first option are past, after the last beyond the forecast. */
+function slotsOf(days: GridDay[], options: readonly DepartureOption[]): Slot[][] {
+  const first = options[0]?.departure ?? 0;
+  return days.map((d) => d.cells.map((o, h) => o ?? (d.dayStart + h * 3600 < first ? 'past' : 'beyond')));
+}
+
+/** A half day drawn only when it holds a covered option or the chosen departure. */
+function halfShown(slots: Slot[], half: number, departure: number): boolean {
+  return slots
+    .slice(half * 12, half * 12 + 12)
+    .some((x) => typeof x !== 'string' && (x.covered || x.departure === departure));
+}
 
 function HourGrid({
   options,
@@ -253,13 +322,28 @@ function HourGrid({
   onPick: PickFn;
 }) {
   const days = useMemo(() => departureGrid(options), [options]);
+  const slots = useMemo(() => slotsOf(days, options), [days, options]);
+  const halves = useMemo(
+    () => slots.map((row) => [halfShown(row, 0, departure), halfShown(row, 1, departure)]),
+    [slots, departure],
+  );
   const split = useMedia(SPLIT_QUERY);
 
+  /** The option drawn at a position, or null (past, beyond the forecast, or in a half day left out). */
+  const cellAt = (r: number, c: number): DepartureOption | null => {
+    const x = slots[r]?.[c];
+    if (x === undefined || typeof x === 'string') return null;
+    return halves[r][c < 12 ? 0 : 1] ? x : null;
+  };
+
   const flat = useMemo(
-    () => days.flatMap((d, r) => d.cells.map((o, c) => ({ o, r, c }))).filter((x) => x.o),
-    [days],
+    () =>
+      slots.flatMap((row, r) =>
+        row.flatMap((x, c) => (typeof x !== 'string' && halves[r][c < 12 ? 0 : 1] ? [{ o: x, r, c }] : [])),
+      ),
+    [slots, halves],
   );
-  const selected = flat.find((x) => x.o!.departure === departure);
+  const selected = flat.find((x) => x.o.departure === departure);
   const [focus, setFocus] = useState<{ r: number; c: number } | null>(null);
   const [hover, setHover] = useState<DepartureOption | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -275,7 +359,6 @@ function HourGrid({
 
   const firstCell = flat[0];
   const tab = focus ?? (selected ? { r: selected.r, c: selected.c } : firstCell ? { r: firstCell.r, c: firstCell.c } : null);
-  const cellAt = (r: number, c: number) => days[r]?.cells[c] ?? null;
 
   const go = (r: number, c: number) => {
     setFocus({ r, c });
@@ -283,9 +366,10 @@ function HourGrid({
   };
 
   /**
-   * Left and right move by hour, across rows and days. Up and down move to the
-   * cell drawn above or below: the same hour of the next day, or, with two rows
-   * per day, twelve hours on. Past hours with no option are skipped sideways.
+   * Left and right move by hour, across rows and days, past the hours that
+   * are not drawn. Up and down move to the cell drawn above or below: the
+   * same hour of the next day, or, with two rows per day, twelve hours on
+   * (over a half day left out).
    */
   const move = (r: number, c: number, dir: Dir) => {
     if (dir === 'left' || dir === 'right') {
@@ -296,14 +380,15 @@ function HourGrid({
       return;
     }
     const step = dir === 'down' ? 1 : -1;
-    if (!split) {
-      if (cellAt(r + step, c)) go(r + step, c);
-      return;
-    }
-    const v = r * 2 + (c >= 12 ? 1 : 0) + step;
-    const nr = Math.floor(v / 2);
-    const nc = (v % 2) * 12 + (c % 12);
-    if (v >= 0 && cellAt(nr, nc)) go(nr, nc);
+    // The rows as drawn: days, or with two rows per day the half days shown.
+    const rows = split
+      ? halves.flatMap((h, rr) => [0, 1].filter((k) => h[k]).map((k) => ({ r: rr, half: k })))
+      : days.map((_, rr) => ({ r: rr, half: -1 }));
+    const at = rows.findIndex((x) => x.r === r && (x.half < 0 || x.half === (c < 12 ? 0 : 1)));
+    const next = rows[at + step];
+    if (at < 0 || !next) return;
+    const nc = next.half < 0 ? c : next.half * 12 + (c % 12);
+    if (cellAt(next.r, nc)) go(next.r, nc);
   };
 
   const onKeyDown = (e: KeyboardEvent, r: number, c: number, o: DepartureOption) => {
@@ -317,17 +402,14 @@ function HourGrid({
     switch (e.key) {
       case 'Home': {
         e.preventDefault();
-        const first = days[r].cells.findIndex(Boolean);
-        if (first >= 0) go(r, first);
+        const first = flat.find((x) => x.r === r);
+        if (first) go(r, first.c);
         break;
       }
       case 'End': {
         e.preventDefault();
-        let last = -1;
-        days[r].cells.forEach((x, i) => {
-          if (x) last = i;
-        });
-        if (last >= 0) go(r, last);
+        const inRow = flat.filter((x) => x.r === r);
+        if (inRow.length > 0) go(r, inRow[inRow.length - 1].c);
         break;
       }
       case 'Enter':
@@ -341,10 +423,14 @@ function HourGrid({
   };
 
   const shown = hover ?? (focus ? cellAt(focus.r, focus.c) : null) ?? options.find((o) => o.departure === departure) ?? null;
-  const hasUncovered = days.some((d) => d.cells.some((o) => o && !o.covered));
+  const hasUncovered = slots.some((row, r) =>
+    row.some((x, c) => halves[r][c < 12 ? 0 : 1] && (x === 'beyond' || (typeof x !== 'string' && !x.covered))),
+  );
 
-  const cell = (o: DepartureOption | null, r: number, c: number) => {
-    if (!o) return <span role="gridcell" key={c} class="hours__cell is-empty" aria-disabled="true" />;
+  const cell = (x: Slot, r: number, c: number) => {
+    // Past hours take their place but draw nothing; hours the forecast does not reach are dashed. Neither is a choice.
+    if (typeof x === 'string') return <span key={c} class={`hours__cell is-${x}`} aria-hidden="true" />;
+    const o = x;
     const level = optionLevel(o);
     const isSel = o.departure === departure;
     const isTab = tab && tab.r === r && tab.c === c;
@@ -354,6 +440,7 @@ function HourGrid({
         role="gridcell"
         key={c}
         data-cell={`${r}-${c}`}
+        aria-colindex={c + 2}
         tabIndex={isTab ? 0 : -1}
         aria-selected={isSel}
         aria-label={describeOption(o, now, rank)}
@@ -382,13 +469,15 @@ function HourGrid({
         role="grid"
         aria-labelledby="hours-cap"
         aria-describedby="hours-legend"
+        aria-colcount={25}
         class="hours__grid"
         onFocusOut={(e) => {
           if (!gridRef.current?.contains(e.relatedTarget as Node | null)) setFocus(null);
         }}
       >
+        {/* The scale of the wide grid, every 3 hours; with two rows per day each row has its own (below). */}
         <div role="row" class="hours__row hours__row--head">
-          <span role="columnheader" class="hours__day">
+          <span role="columnheader" aria-colindex={1} class="hours__day">
             <span class="vh">Өдөр</span>
           </span>
           {[0, 12].map((from) => (
@@ -396,8 +485,8 @@ function HourGrid({
               {Array.from({ length: 12 }, (_, i) => {
                 const h = from + i;
                 return (
-                  <span role="columnheader" key={h} class={`hours__h${h % 6 === 0 ? ' is-tick' : ''}`}>
-                    {h % 6 === 0 && <span aria-hidden="true">{pad(h)}</span>}
+                  <span role="columnheader" aria-colindex={h + 2} key={h} class={`hours__h${h % 3 === 0 ? ' is-tick' : ''}`}>
+                    {h % 3 === 0 && <span aria-hidden="true">{pad(h)}</span>}
                     <span class="vh">{pad(h)}:00</span>
                   </span>
                 );
@@ -407,16 +496,26 @@ function HourGrid({
         </div>
         {days.map((d, r) => (
           <div role="row" class="hours__row" key={d.dayStart}>
-            <span role="rowheader" class="hours__day">
+            <span role="rowheader" aria-colindex={1} class="hours__day">
               <span aria-hidden="true">{gridDayLabel(d.dayStart, now)}</span>
               <span class="vh">{formatDate(d.dayStart + 12 * 3600)}</span>
             </span>
-            {[0, 12].map((from) => (
-              <div class="hours__band" key={from}>
-                <span class="hours__half" aria-hidden="true">
-                  {pad(from)}
-                </span>
-                {d.cells.slice(from, from + 12).map((o, i) => cell(o, r, from + i))}
+            {[0, 1].map((half) => (
+              <div class={`hours__band${halves[r][half] ? '' : ' is-gone'}`} key={half}>
+                {halves[r][half] && (
+                  <>
+                    {[0, 3, 6, 9].map((k) => {
+                      // Over hours that are all past the scale keeps its place but shows nothing.
+                      const gone = slots[r].slice(half * 12 + k, half * 12 + k + 3).every((x) => x === 'past');
+                      return (
+                        <span class={`hours__tick${gone ? ' is-gone' : ''}`} aria-hidden="true" key={`t${k}`}>
+                          {pad(half * 12 + k)}
+                        </span>
+                      );
+                    })}
+                    {slots[r].slice(half * 12, half * 12 + 12).map((x, i) => cell(x, r, half * 12 + i))}
+                  </>
+                )}
               </div>
             ))}
           </div>

@@ -8,7 +8,9 @@
  *   (Зуунмод is 3 px from Улаанбаатар on a phone): two touching dots read as
  *   one blob, not as two places.
  * - Each label tries twelve positions touching its own mark: east, west, the
- *   diagonals, and above or below (centred, or with one end at the mark).
+ *   diagonals, and above or below (centred, or with one end at the mark). A
+ *   trip end's label tries first the positions that grow towards the middle
+ *   of the route (towardOrder), so it never needs room beyond the end.
  *   There are no leader lines: a label is read as belonging to the nearest
  *   dot, so it must touch its own.
  * - A position is taken only if the label stays inside the map, clear of the
@@ -51,6 +53,12 @@ export interface LabelItem {
    * other trip marks; a place dot it merely must not cover.
    */
   trip?: boolean;
+  /**
+   * The way the label should grow (a trip end: towards the middle of the
+   * route): positions on that side come first, those reaching the other way
+   * last (towardOrder).
+   */
+  toward?: { x: -1 | 1; y: -1 | 1 };
 }
 
 export interface PlacedLabel {
@@ -87,7 +95,7 @@ const LOOKAHEAD = 0.25;
  * label above or below, which end of it is at the mark (−1 its start, 1 its
  * end, 0 centred).
  */
-type Dir = { ax: -1 | 0 | 1; ay: -1 | 0 | 1; al?: -1 | 1 };
+export type Dir = { ax: -1 | 0 | 1; ay: -1 | 0 | 1; al?: -1 | 1 };
 /** Preference order: beside, then the diagonals, then above and below. */
 const DIRS: Dir[] = [
   { ax: 1, ay: 0 },
@@ -104,6 +112,30 @@ const DIRS: Dir[] = [
   { ax: 0, ay: 1, al: 1 },
 ];
 const DIAG = Math.SQRT1_2;
+
+/**
+ * The twelve positions for a label that should grow towards (x, y): beside
+ * on that side, then above or below with the label's near end at the mark
+ * (the text running that way), the diagonals on that side, centred above or
+ * below, and only then the positions that reach the other way.
+ */
+export function towardOrder(x: -1 | 1, y: -1 | 1): Dir[] {
+  const al: -1 | 1 = x > 0 ? -1 : 1;
+  return [
+    { ax: x, ay: 0 },
+    { ax: 0, ay: y, al },
+    { ax: 0, ay: -y as -1 | 1, al },
+    { ax: x, ay: y },
+    { ax: x, ay: -y as -1 | 1 },
+    { ax: 0, ay: y },
+    { ax: 0, ay: -y as -1 | 1 },
+    { ax: -x as -1 | 1, ay: 0 },
+    { ax: -x as -1 | 1, ay: y },
+    { ax: -x as -1 | 1, ay: -y as -1 | 1 },
+    { ax: 0, ay: y, al: -al as -1 | 1 },
+    { ax: 0, ay: -y as -1 | 1, al: -al as -1 | 1 },
+  ];
+}
 
 export function overlaps(a: Box, b: Box, m = 0): boolean {
   return a.x0 < b.x1 + m && b.x0 < a.x1 + m && a.y0 < b.y1 + m && b.y0 < a.y1 + m;
@@ -212,7 +244,9 @@ export function placeLabels(
   for (const it of labelled) {
     all.set(
       it,
-      DIRS.map((d) => candidate(it, d)).filter((c) => inside(c.box, area) && !obstacles.some((o) => overlaps(c.box, o))),
+      (it.toward ? towardOrder(it.toward.x, it.toward.y) : DIRS)
+        .map((d) => candidate(it, d))
+        .filter((c) => inside(c.box, area) && !obstacles.some((o) => overlaps(c.box, o))),
     );
   }
   /** …and of those, the clean ones: off the route, unmistakably its own mark's. Again after a mark is hidden. */

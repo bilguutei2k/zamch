@@ -47,13 +47,38 @@ export const FORECAST_PATH = '/v1/forecast';
 export const SKIP_WAITING = 'SKIP_WAITING';
 
 /**
- * Message the page posts to the active worker when it is hidden, and once
- * after the worker first takes over: keep the files the page has used that
- * are not cached yet (a road graph downloaded before the worker controlled
- * the page). The worker takes them from the browser's HTTP cache only, so
- * this never costs network traffic.
+ * Message the page posts to the active worker when it is hidden, once after
+ * the worker first takes over, and when it has used a lazy file: keep the
+ * files the page has used that are not cached yet (a road graph downloaded
+ * before the worker controlled the page). The worker takes them from the
+ * browser's HTTP cache when it has them. The files the message names (as
+ * `used`, see KeepUsedMessage) the page has certainly used, so when the HTTP
+ * cache did not keep one (no-store, evicted, a cache that was off), the
+ * worker downloads it once more rather than leave it to fail offline; never
+ * with data saver on or on 2G.
  */
 export const KEEP_USED = 'KEEP_USED';
+
+export interface KeepUsedMessage {
+  type: typeof KEEP_USED;
+  /** Absolute URLs of lazy files the page has used (the road graph once it loaded). */
+  used: string[];
+}
+
+/** At most this many files are named in one KEEP_USED message. */
+const MAX_USED = 16;
+
+/** The plain message when the page has named no file, else the message with its files. */
+export function keepUsedMessage(used: readonly string[]): typeof KEEP_USED | KeepUsedMessage {
+  return used.length ? { type: KEEP_USED, used: used.slice(0, MAX_USED) } : KEEP_USED;
+}
+
+/** The files a KEEP_USED message names; none for the plain message or anything malformed. */
+export function usedFiles(data: unknown): string[] {
+  if (!data || typeof data !== 'object') return [];
+  const used = (data as { used?: unknown }).used;
+  return Array.isArray(used) ? used.filter((u): u is string => typeof u === 'string').slice(0, MAX_USED) : [];
+}
 
 /**
  * Header added to Open-Meteo responses served from the cache: unix seconds

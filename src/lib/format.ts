@@ -42,9 +42,24 @@ function pad2(n: number): string {
 /* Time                                                                */
 /* ------------------------------------------------------------------ */
 
-/** «07:40» at a fixed offset (Ulaanbaatar time unless told otherwise). */
+/**
+ * An instant as the clock shows it: rounded to the nearest minute (never cut
+ * off), so 20:26:40 reads 20:27. Every printed time and day goes through it,
+ * and a duration printed beside two times is the difference of the rounded
+ * times (shownSpan), so the numbers on screen add up.
+ */
+export function toMinute(unixS: number): number {
+  return Math.round(unixS / 60) * 60;
+}
+
+/** Seconds between two instants as their printed times differ: «18:05 – 08:30» is 14 h 25 min. */
+export function shownSpan(fromS: number, toS: number): number {
+  return toMinute(toS) - toMinute(fromS);
+}
+
+/** «07:40» at a fixed offset (Ulaanbaatar time unless told otherwise), rounded to the nearest minute. */
 export function formatTime(unixS: number, offsetS: number = UB_OFFSET_S): string {
-  const p = localParts(unixS, offsetS);
+  const p = localParts(toMinute(unixS), offsetS);
   return `${pad2(p.hour)}:${pad2(p.minute)}`;
 }
 
@@ -62,13 +77,13 @@ export const WEEKDAYS = ['Ням', 'Даваа', 'Мягмар', 'Лхагва',
 
 /** «12-р сарын 7, Даваа». */
 export function formatDate(unixS: number, offsetS: number = UB_OFFSET_S): string {
-  const p = localParts(unixS, offsetS);
+  const p = localParts(toMinute(unixS), offsetS);
   return `${p.month}-р сарын ${p.day}, ${WEEKDAYS[p.weekday]}`;
 }
 
 /** «12-р сарын 7» without the weekday. */
 export function formatDateShort(unixS: number, offsetS: number = UB_OFFSET_S): string {
-  const p = localParts(unixS, offsetS);
+  const p = localParts(toMinute(unixS), offsetS);
   return `${p.month}-р сарын ${p.day}`;
 }
 
@@ -88,44 +103,13 @@ export function formatIsoDate(iso: string, offsetS: number = UB_OFFSET_S): strin
   return formatDateLong(Math.floor(ms / 1000), offsetS);
 }
 
-/** Whole local days from `nowS` to `unixS` (0 = same day, 1 = tomorrow, −1 = yesterday). */
-export function dayDiff(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): number {
-  return Math.round((startOfLocalDay(unixS, offsetS) - startOfLocalDay(nowS, offsetS)) / DAY);
-}
-
-/** «Өчигдөр», «Өнөөдөр», «Маргааш», «Нөгөөдөр», or null further away. */
-export function relativeDay(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): string | null {
-  switch (dayDiff(unixS, nowS, offsetS)) {
-    case -1:
-      return 'Өчигдөр';
-    case 0:
-      return 'Өнөөдөр';
-    case 1:
-      return 'Маргааш';
-    case 2:
-      return 'Нөгөөдөр';
-    default:
-      return null;
-  }
-}
-
-/** The relative day when there is one, else the full date. */
-export function formatDay(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): string {
-  return relativeDay(unixS, nowS, offsetS) ?? formatDate(unixS, offsetS);
-}
-
-/** «Маргааш 07:40», «12-р сарын 9, Лхагва 07:40». */
-export function formatWhen(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): string {
-  return `${formatDay(unixS, nowS, offsetS)} ${formatTime(unixS, offsetS)}`;
-}
-
 /**
- * formatWhen for the middle of a sentence: «өнөөдөр 05:48», «12-р сарын 9,
- * Лхагва 07:40» (a relative day is lower case; a date starts with a digit).
+ * Whole local days from `nowS` to `unixS` (0 = same day, 1 = tomorrow, −1 =
+ * yesterday), of the instants as printed: 23:59:40 is shown as 00:00, so it
+ * is the next day.
  */
-export function formatWhenInline(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): string {
-  const s = formatWhen(unixS, nowS, offsetS);
-  return s.charAt(0).toLocaleLowerCase('mn') + s.slice(1);
+export function dayDiff(unixS: number, nowS: number, offsetS: number = UB_OFFSET_S): number {
+  return Math.round((startOfLocalDay(toMinute(unixS), offsetS) - startOfLocalDay(toMinute(nowS), offsetS)) / DAY);
 }
 
 /**
@@ -284,6 +268,31 @@ const DURING: Record<HazardKind, string> = {
   visibility: 'үзэгдэх орчин муу үед',
 };
 
+/**
+ * Where a stretch of a condition starts and ends, as forecasters say it: an
+ * adjective name («Үзэгдэх орчин муу») cannot take «эхэлнэ», so each kind has
+ * its own verb. The stronger wording at the severe threshold.
+ */
+const EDGES: Record<HazardKind, { start: [string, string]; end: [string, string] }> = {
+  blizzard: {
+    start: ['Цасан шуурга эхэлнэ', 'Хүчтэй цасан шуурга эхэлнэ'],
+    end: ['Цасан шуурга намдана', 'Хүчтэй цасан шуурга намдана'],
+  },
+  wind: { start: ['Салхи ширүүснэ', 'Салхи маш хүчтэй ширүүснэ'], end: ['Салхи намдана', 'Салхи намдана'] },
+  snow: { start: ['Цас орж эхэлнэ', 'Их цас орж эхэлнэ'], end: ['Цас орохоо болино', 'Цас орохоо болино'] },
+  cold: { start: ['Их хүйтэн эхэлнэ', 'Хэт хүйтэн эхэлнэ'], end: ['Их хүйтэн дуусна', 'Хэт хүйтэн дуусна'] },
+  dark: { start: ['Харанхуй болно', 'Харанхуй болно'], end: ['Үүр цайна', 'Үүр цайна'] },
+  visibility: {
+    start: ['Үзэгдэх орчин муудна', 'Үзэгдэх орчин маш муудна'],
+    end: ['Үзэгдэх орчин сайжирна', 'Үзэгдэх орчин сайжирна'],
+  },
+};
+
+/** «Салхи ширүүснэ», «Цас орохоо болино», «Хэт хүйтэн эхэлнэ». */
+export function hazardEdge(kind: HazardKind, severe: boolean, edge: 'start' | 'end'): string {
+  return EDGES[kind][edge][severe ? 1 : 0];
+}
+
 /** «их хүйтэнд», «харанхуйд»: for «их хүйтэнд 2 цаг 10 мин». */
 export function hazardDuring(kind: HazardKind): string {
   return DURING[kind];
@@ -355,18 +364,48 @@ const PASS_WORD = /(даваа|хөтөл|давхар)$/iu;
 
 const CAPITAL = 'Улаанбаатар';
 
+/** Official categories of protected areas, as an official name ends («… байгалийн цогцолборт газар»). */
+const PARK_CATEGORY = /(байгалийн цогцолбор(?:т)? газар|дархан цаазат газ(?:ар|рын)|дурсгалт газар|байгалийн нөөц газар)$/iu;
+
+/**
+ * What a protected area is: the category its official name ends with
+ * («Байгалийн цогцолборт газар» for Хустай), else «Тусгай хамгаалалттай газар».
+ */
+export function parkNoun(place: Place): string {
+  for (const n of [place.name, ...(place.alt ?? [])]) {
+    const m = PARK_CATEGORY.exec(n.trim());
+    if (!m) continue;
+    const words = m[1].toLowerCase().replace('цогцолбор газар', 'цогцолборт газар').replace('газрын', 'газар');
+    return words[0].toUpperCase() + words.slice(1);
+  }
+  return 'Тусгай хамгаалалттай газар';
+}
+
+/**
+ * The words that say what a place is, before its location, for kinds whose
+ * name may not say it: «Нисэх буудал» (unless the name ends so), a protected
+ * area's category. Nothing when the name already says it.
+ */
+export function kindNoun(place: Place): string | null {
+  if (place.kind === 'airport') return place.name.trim().toLowerCase().endsWith('нисэх буудал') ? null : 'Нисэх буудал';
+  if (place.kind === 'park') return /газа?р(ын)?$|нутаг$/iu.test(place.name.trim()) ? null : parkNoun(place);
+  return null;
+}
+
 /**
  * The line under a place name in suggestions and the timeline:
  * «Хужирт сум, Өвөрхангай аймаг», «Баянзүрх дүүрэг, Улаанбаатар»,
  * «Өвөрхангай аймгийн төв», «Борнуур сум, Төв аймаг» (for «Тахилтын даваа»),
- * «Уулын даваа, Тариат сум, Архангай аймаг», «Нийслэл».
+ * «Уулын даваа, Тариат сум, Архангай аймаг», «Нийслэл»; an airport or a
+ * protected area whose name does not say what it is gets its kind first
+ * («Байгалийн цогцолборт газар, Алтанбулаг сум, Төв аймаг»).
  */
 export function placeSubtitle(place: Place): string {
   if (place.kind === 'capital') return 'Нийслэл';
   if (place.kind === 'aimag' && place.aimag) return `${place.aimag} аймгийн төв`;
 
   const parts: string[] = [];
-  const noun = KIND_NOUN[place.kind];
+  const noun = KIND_NOUN[place.kind] ?? kindNoun(place);
   if (noun && !(place.kind === 'pass' && PASS_WORD.test(place.name.trim()))) parts.push(noun);
 
   if (place.aimag === CAPITAL) {

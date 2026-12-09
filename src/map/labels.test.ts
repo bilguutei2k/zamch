@@ -164,3 +164,19 @@ describe('overview labels', () => {
     expect((performance.now() - t0) / 20).toBeLessThan(5);
   });
 });
+
+describe('a trip end’s label', () => {
+  it('grows towards the middle of the route, so it never needs room past the end', () => {
+    const area = { x0: 8, y0: 4, x1: 352, y1: 258 };
+    // An end 30 px from the right edge with a label far wider than that, and a route arriving from the west.
+    const end: LabelItem = { id: 'end', x: 330, y: 120, r: 7, w: 150, h: 17, priority: 1000, must: true, trip: true, toward: { x: -1, y: 1 } };
+    const route = [100, 120, 330, 120];
+    const { labels } = placeLabels([end], area, [], [route]);
+    expect(labels).toHaveLength(1);
+    const box = labels[0].box;
+    expect(box.x1).toBeLessThanOrEqual(end.x + end.r);
+    // Not across the route: below it, the text running west from the ring's east edge.
+    expect(box.y0).toBeGreaterThan(end.y);
+    expect(labels[0].anchor).toBe('end');
+  });
+});

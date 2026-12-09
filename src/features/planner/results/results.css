@@ -192,11 +192,18 @@
   font: 400 var(--t-s) var(--font);
 }
 
-/* «Хучилт»: a plain label where the other rows have a chip. */
+/* Every key of the strip's text, «Хучилт» and the conditions alike: a plain label. */
 .strip__key {
   padding-top: 1px;
   font-weight: 500;
   color: var(--ink-2);
+}
+
+/* Paper under a short stretch drawn longer than it is, so the line beside it does not show through. */
+.strip__gap {
+  stroke: var(--paper);
+  stroke-width: 8;
+  pointer-events: none;
 }
 
 /* Side by side with the map: a stretch pointed at (or focused in the text) is marked on the route. */
@@ -212,13 +219,15 @@
   pointer-events: none;
 }
 
-.strip__figure.is-linked .strip__hit:hover {
-  fill: var(--line);
-}
+@media (hover: hover) {
+  .strip__figure.is-linked .strip__hit:hover {
+    fill: var(--line);
+  }
 
-.strip__figure.is-linked .strip__span:hover {
-  stroke: var(--ink);
-  stroke-width: 1.5;
+  .strip__figure.is-linked .strip__span:hover {
+    stroke: var(--ink);
+    stroke-width: 1.5;
+  }
 }
 
 .strip__text.is-linked [data-from],
@@ -227,11 +236,16 @@
   transition: background-color var(--fast);
 }
 
-.strip__text.is-linked [data-from]:hover,
 .strip__text.is-linked [data-from]:focus-visible,
-.fuel__linked.is-linked [data-from]:hover,
 .fuel__linked.is-linked [data-from]:focus-visible {
   background: var(--surface);
+}
+
+@media (hover: hover) {
+  .strip__text.is-linked [data-from]:hover,
+  .fuel__linked.is-linked [data-from]:hover {
+    background: var(--surface);
+  }
 }
 
 /* When to leave */
@@ -283,13 +297,15 @@
   transition: border-color var(--fast);
 }
 
-.best__btn:hover {
-  border-left-color: var(--line-strong);
-}
+@media (hover: hover) {
+  .best__btn:hover {
+    border-left-color: var(--line-strong);
+  }
 
-.best__btn:hover .best__when > .num {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  .best__btn:hover .best__when > .num {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 .best__btn.is-current {
@@ -335,20 +351,21 @@
 
 /*
  * Hour grid. Three absolute steps; the good hours carry the most ink in light
- * and the most light in dark, so the eye goes to them and the bad hours never
- * look highlighted. tokens.css names the steps by prominence (--score-2 is the
- * most prominent in both themes), hence good = --score-2.
- * Each row is framed once; cells have no outline of their own.
+ * and the most light in dark, so the eye goes to them. tokens.css names the
+ * steps by prominence (--score-2 is the most prominent in both themes), hence
+ * good = --score-2. An unsuitable hour is marked in the severe colours (the
+ * tint with a 1 px line, ≥ 3:1 against the paper in both themes), never drawn
+ * as an absence. Hours already past are not drawn at all; hours the forecast
+ * does not reach are dashed. No row frames: every hour that is a choice shows
+ * on its own, and blank paper only ever means time gone by.
  */
 .hours {
   --hours-good: var(--score-2);
   --hours-mid: var(--score-1);
-  --hours-bad: var(--score-0);
   /* Text on each step, ≥ 4.5:1 in both themes. */
   --hours-on-good: var(--paper);
   --hours-on-mid: var(--ink);
   --hours-gap: 2px;
-  --hours-half: 22px;
 
   position: relative;
   margin-top: var(--s5);
@@ -401,7 +418,7 @@
   font: 400 var(--t-xs) var(--font);
 }
 
-/* Wide: day label, then 24 hours as two halves drawn as one framed band. */
+/* Wide: day label, then 24 hours as two halves of 12 side by side, under one scale. */
 .hours__row {
   display: grid;
   grid-template-columns: 4.75em minmax(0, 1fr) minmax(0, 1fr);
@@ -419,41 +436,31 @@
 }
 
 .hours__band {
-  position: relative;
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: var(--hours-gap);
   min-width: 0;
-  padding: 2px;
-  border: 1px solid var(--line-strong);
 }
 
+/* The same gap between 11:00 and 12:00 as between any two hours. */
 .hours__band:first-of-type {
   padding-right: calc(var(--hours-gap) / 2);
-  border-right: 0;
-  border-radius: 3px 0 0 3px;
 }
 
 .hours__band:last-of-type {
   padding-left: calc(var(--hours-gap) / 2);
-  border-left: 0;
-  border-radius: 0 3px 3px 0;
 }
 
-.hours__half {
+/* A row's own scale: only with two rows per day (below). */
+.hours__tick {
   display: none;
 }
 
-.hours__row--head {
-  margin-bottom: 0;
-}
-
 .hours__row--head .hours__band {
-  border-color: transparent;
-  padding-top: 0;
   padding-bottom: 4px;
 }
 
+/* The wide scale: the hour every 3 hours, on a tick at the left edge of its column. */
 .hours__h {
   position: relative;
   min-width: 0;
@@ -488,7 +495,8 @@
   cursor: pointer;
 }
 
-.hours__cell.is-empty {
+.hours__cell.is-past,
+.hours__cell.is-beyond {
   cursor: default;
 }
 
@@ -502,12 +510,16 @@
   color: var(--hours-on-mid);
 }
 
+/* «Тохиромжгүй»: the severe tint inside a severe line (line on paper ≥ 6:1, the rank on the tint ≥ 4.5:1). */
 .hours .lv-2 {
-  background: var(--hours-bad);
-  color: var(--ink);
+  border: 1px solid var(--severe);
+  background: var(--severe-tint);
+  color: var(--severe);
 }
 
-.hours .is-uncovered {
+/* Not covered by the forecast, whether a choice (the trip runs past it) or not (the hour is past it). */
+.hours .is-uncovered,
+.hours .is-beyond {
   border: 1px dashed var(--ink-3); /* ≥ 3:1 against paper in both themes */
   background: transparent;
 }
@@ -518,6 +530,16 @@
   box-shadow:
     inset 0 0 0 2px var(--paper),
     0 0 0 2px var(--ink);
+}
+
+/* The hour the line under the grid describes, under the pointer: the same ring, thinner. */
+@media (hover: hover) {
+  .hours__cell[role='gridcell']:not(.is-selected):hover {
+    z-index: 1;
+    box-shadow:
+      inset 0 0 0 1px var(--paper),
+      0 0 0 1px var(--ink);
+  }
 }
 
 .hours__cell:focus-visible {
@@ -532,43 +554,54 @@
   }
 }
 
-/* Narrow: each day is a label over two framed rows of 12 (00–11, 12–23), each row labelled at its left. */
+/*
+ * Narrow: each day is its label over two rows of 12 (00–11, 12–23). Each row
+ * has its own scale (00 03 06 09, 12 15 18 21) on ticks at the left edges of
+ * those columns, so every hour is on a label or next to one, and the only
+ * numbers inside the cells are the ranks of the list. A row that would hold
+ * only past hours, or only hours the forecast does not cover, is left out.
+ */
 @media (max-width: 479.98px), (pointer: coarse) and (max-width: 679.98px) {
   .hours__row {
-    grid-template-columns: var(--hours-half) minmax(0, 1fr);
-    row-gap: 4px;
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
     margin-bottom: var(--s3);
   }
 
   .hours__day {
-    grid-column: 1 / -1;
     padding: 0;
   }
 
   .hours__band,
   .hours__band:first-of-type,
   .hours__band:last-of-type {
-    grid-column: 2;
-    padding: 2px;
-    border: 1px solid var(--line-strong);
-    border-radius: 3px;
+    padding: 0;
   }
 
-  .hours__half {
+  .hours__band.is-gone {
+    display: none;
+  }
+
+  .hours__tick {
     display: block;
-    position: absolute;
-    top: 50%;
-    right: 100%;
-    margin-right: 5px;
-    transform: translateY(-50%);
+    grid-column: span 3;
+    min-width: 0;
+    padding-left: 3px;
+    border-left: 1px solid var(--line-strong);
     color: var(--ink-3);
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+
+  .hours__tick.is-gone {
+    visibility: hidden;
   }
 
   .hours__cell {
     height: 36px;
   }
 
-  /* The hours are in each row's own label; the column headers stay for screen readers. */
+  /* The scale is in each row; the column headers stay for screen readers. */
   .hours__row--head {
     position: absolute;
     width: 1px;
@@ -579,27 +612,12 @@
 }
 
 /*
- * Below 352 px the row labels would push a cell under 22 px: the row takes the
- * whole width. The list drops its «сонгосон» slot too (the ink edge and the
+ * Below 352 px the list drops its «сонгосон» slot (the ink edge and the
  * grid's ring still show the choice), so the time line keeps its width.
  */
 @media (max-width: 351.98px) {
   .best__mark {
     display: none;
-  }
-
-  .hours {
-    --hours-half: 0px;
-  }
-
-  .hours__half {
-    display: none !important;
-  }
-
-  .hours__band,
-  .hours__band:first-of-type,
-  .hours__band:last-of-type {
-    padding: 0;
   }
 }
 
@@ -629,6 +647,7 @@
   color: var(--ink-2);
 }
 
+/* Each key drawn exactly as its cells (the level and uncovered rules above apply to it too). */
 .hours__swatch {
   position: relative;
   display: inline-block;
@@ -636,10 +655,6 @@
   width: 14px;
   height: 12px;
   border-radius: 2px;
-}
-
-.hours__swatch.lv-2 {
-  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 
 .hours__swatch.is-rank {
@@ -654,8 +669,61 @@
 
 .hours__swatch.is-selected {
   margin: 2px;
-  background: var(--hours-bad);
   box-shadow: 0 0 0 2px var(--ink);
+}
+
+/*
+ * Windows contrast themes replace every colour: the steps are painted in
+ * system colours instead (good solid text colour, middle grey, unsuitable
+ * outlined), and the chosen hour gets a Highlight ring, since the usual
+ * one is a box-shadow the theme would drop. The keys follow.
+ */
+@media (forced-colors: active) {
+  .hours__cell,
+  .hours__swatch {
+    forced-color-adjust: none;
+  }
+
+  .hours .lv-0,
+  .hours__swatch.is-rank {
+    background: CanvasText;
+    color: Canvas;
+  }
+
+  .hours .lv-1 {
+    background: GrayText;
+    color: Canvas;
+  }
+
+  .hours .lv-2 {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .hours .is-uncovered,
+  .hours .is-beyond {
+    border-color: GrayText;
+    color: CanvasText;
+  }
+
+  .hours__cell.is-selected,
+  .hours__swatch.is-selected {
+    box-shadow:
+      0 0 0 2px Canvas,
+      0 0 0 4px Highlight;
+  }
+
+  .hours__cell:focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: 5px;
+  }
+}
+
+@media (forced-colors: active) and (hover: hover) {
+  .hours__cell[role='gridcell']:not(.is-selected):hover {
+    box-shadow: 0 0 0 2px Highlight;
+  }
 }
 
 /* Timeline */
@@ -713,7 +781,13 @@
   font: 500 var(--t-s) var(--font);
 }
 
-/* A short line that spreads over more than a few kilometres: until when. */
+/* A short line that spreads over more than a few kilometres: from when (the
+   dash ends its line) and until when, stacked in the narrow time column. */
+.tl__from {
+  display: block;
+  white-space: nowrap;
+}
+
 .tl__until {
   display: block;
   color: var(--ink-3);
@@ -813,11 +887,20 @@
   color: var(--ink-3);
 }
 
+/* Pinned to the first line of the row's text, whatever wraps beside it; never broken. */
 .tl__km {
   flex: none;
+  align-self: flex-start;
   margin-left: auto;
   font: 400 var(--t-s) var(--font);
+  line-height: 1.5rem;
   color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.tl__row--event .tl__km,
+.tl__row--fold .tl__km {
+  line-height: 1.25rem;
 }
 
 .tl__row--event .tl__name,
@@ -826,8 +909,10 @@
   color: var(--ink-2);
 }
 
-.tl__row--event .tl__name .chip {
-  vertical-align: 1px;
+/* A condition's row: the colour of its strip lane, then where it starts or ends. */
+.tl__row--hazard .swatch {
+  margin-right: 6px;
+  vertical-align: -1px;
 }
 
 .tl__wx,
@@ -851,14 +936,16 @@
   margin-top: var(--s1);
 }
 
+/* A station: the map's open square. */
 .tl__fuel-mark {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   margin-right: 6px;
+  border: 1.5px solid var(--ink);
   border-radius: 1px;
-  background: var(--ink);
-  vertical-align: 1px;
+  background: var(--paper);
+  vertical-align: 0;
 }
 
 /* After a village's name in the same line. */
@@ -884,9 +971,14 @@
   transition: background-color var(--fast);
 }
 
-.tl.is-linked > .tl__row:hover,
 .tl.is-linked > .tl__row:focus-visible {
   background: var(--surface);
+}
+
+@media (hover: hover) {
+  .tl.is-linked > .tl__row:hover {
+    background: var(--surface);
+  }
 }
 
 .tl > .tl__row:focus-visible {
@@ -981,12 +1073,6 @@
   stroke: var(--cold);
   stroke-width: 1;
   stroke-dasharray: 4 3;
-}
-
-.profile__pass {
-  stroke: var(--ink-3);
-  stroke-width: 1;
-  stroke-dasharray: 2 2;
 }
 
 /* A pass on the ground line: the timeline's pass diamond. */
@@ -1085,22 +1171,45 @@
   font: 600 var(--t-xl) var(--font);
 }
 
-.fuel__list {
+.fuel__close {
   margin: var(--s3) 0;
+}
+
+/* The full list: folded on phones, the summary line a 44 px target. */
+.fuel__all {
+  margin: var(--s3) 0;
+}
+
+.fuel__all > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  cursor: pointer;
+  font: 500 var(--t-s) var(--font);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.fuel__list {
+  margin-top: var(--s1);
   border-top: 1px solid var(--line);
 }
 
 .fuel__list li {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: var(--s2);
+  /* Wide enough for «1571–1579 км» (6.9em). */
+  grid-template-columns: 7em minmax(0, 1fr);
+  gap: var(--s3);
   padding: var(--s2) 0;
   border-bottom: 1px solid var(--line);
   font: 400 var(--t-s) var(--font);
 }
 
+/* The kilometres on the first line of the row, never broken («1020–1024 км»). */
 .fuel__km {
+  align-self: start;
   color: var(--ink-3);
+  white-space: nowrap;
 }
 
 .fuel__what {

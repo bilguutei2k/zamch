@@ -3,8 +3,8 @@
  * ground height along the route from Open-Meteo's elevation model, sampled
  * every few km and once at each pass (fetchElevationProfile); until that
  * arrives, or if it cannot be had, the heights of the forecast points. Each
- * pass sits at its own height: the highest that fit are named, with a leader
- * line, and the rest carry the number they have in the list under the chart.
+ * pass sits at its own height, labelled with the number it has in the list
+ * under the chart (passes too close to tell apart share one label, «1–5»).
  * Below, the air temperature you meet at each place when you pass it,
  * computed the way the plan computes it, with the extreme-cold threshold.
  * A written summary, the numbered passes and a table follow.
@@ -20,7 +20,7 @@ import {
   forecastWindow,
   groundAt,
   groundLine,
-  layoutPassMarks,
+  passLabels,
   profilePoints,
   sampleSpacingKm,
   tempAlong,
@@ -214,7 +214,7 @@ function ProfileChart({
   );
   const axisH = lineH + 8;
 
-  /* Elevation panel: one row for pass names above the plot (kept whenever there are passes, so the height never changes). */
+  /* Elevation panel: a row above the plot for the label of a pass at the top of it. */
   const elevs = ground.map((p) => p.elevation);
   let eMin = Math.min(...elevs);
   let eMax = Math.max(...elevs);
@@ -233,16 +233,16 @@ function ProfileChart({
     ` L${x(ground[ground.length - 1].distM)},${eTop + plotH} Z`;
   const ridge = ground.map((p, i) => `${i ? 'L' : 'M'}${x(p.distM).toFixed(1)},${ye(p.elevation).toFixed(1)}`).join(' ');
 
-  const marks = layoutPassMarks(
-    passes.map((p) => ({
-      x: x(p.distM),
-      y: ye(p.markEle),
-      labelW: p.label.length * charW,
-      numW: String(p.n).length * charW + 2,
-      prio: p.markEle,
-    })),
-    { left, right: left + iw, bandBottom: bandH, plotBottom: eTop + plotH, font, lineH },
-  );
+  // Each label just above the highest marker of its group.
+  const labels = passLabels(
+    passes.map((p) => x(p.distM)),
+    charW,
+    left,
+    left + iw,
+  ).map((l) => {
+    const top = Math.min(...passes.slice(l.first, l.last + 1).map((p) => ye(p.markEle)));
+    return { ...l, y: Math.max(font, top - 7) };
+  });
 
   /* Temperature panel. */
   const coldC = HAZARD_THRESHOLDS.cold.tempC;
@@ -307,29 +307,22 @@ function ProfileChart({
           ))}
           <path d={area} class="profile__terrain" />
           <path d={ridge} class="profile__ridge" />
-          {passes.map((p, i) => {
-            const m = marks[i];
+          {passes.map((p) => {
             const px = x(p.distM);
             const py = ye(p.markEle);
             return (
-              <g key={`p${p.n}`}>
-                {m.labelX !== null && (
-                  <>
-                    <line x1={px} x2={px} y1={lineH + 2} y2={py - 5} class="profile__pass" />
-                    <text x={m.labelX} y={font} text-anchor="middle" class="chart__label">
-                      {p.label}
-                    </text>
-                  </>
-                )}
-                <path d={`M${px},${py - 4} L${px + 4},${py} L${px},${py + 4} L${px - 4},${py} Z`} class="profile__pass-mark" />
-                {m.num && (
-                  <text x={m.num.x} y={m.num.y} text-anchor="middle" class="chart__label profile__pass-num">
-                    {p.n}
-                  </text>
-                )}
-              </g>
+              <path
+                key={`p${p.n}`}
+                d={`M${px},${py - 4} L${px + 4},${py} L${px},${py + 4} L${px - 4},${py} Z`}
+                class="profile__pass-mark"
+              />
             );
           })}
+          {labels.map((l) => (
+            <text key={`n${l.first}`} x={l.x} y={l.y} text-anchor="middle" class="chart__label profile__pass-num">
+              {l.text}
+            </text>
+          ))}
           {withAxis && xAxis(eTop + plotH)}
         </svg>
         {temps.length > 0 && (
@@ -369,8 +362,8 @@ function ProfileChart({
       </div>
       <div class="profile__text">
         <p>
-          Замын хамгийн өндөр хэсэг {formatKm(highest.distM)} орчимд,{' '}
-          {formatElevation(Math.round(highest.elevation / 10) * 10)} орчим.
+          Замын хамгийн өндөр цэг {formatKm(highest.distM)} орчимд, далайн түвшнээс{' '}
+          {formatElevation(Math.round(highest.elevation / 10) * 10)} өндөрт.
           {coldest && warmest && (
             <>
               {' '}

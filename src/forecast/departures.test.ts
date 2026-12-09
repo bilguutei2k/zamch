@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { DepartureOption } from '../contracts';
 import { fromLocal, localParts } from '../lib/time';
-import { FIXTURE_HORIZON, FIXTURE_T0, makeRoute, syntheticForecast, ubMoron } from './__fixtures__/route';
+import { formatTemp, formatWind, shownSpan } from '../lib/format';
+import { FIXTURE_HORIZON, FIXTURE_T0, makeRoute, place, station, syntheticForecast, ubMoron } from './__fixtures__/route';
 import fixture from './__fixtures__/open-meteo-ub-moron.json';
 import {
   BEST_DEPARTURES_MIN_GAP_S,
   DEPARTURE_SCORE,
   LONG_TRIP_S,
   bestDepartures,
+  departureEntries,
   departureKey,
   departureLevel,
   isLongTrip,
@@ -16,7 +18,7 @@ import {
 } from './departures';
 import type { TripTotals } from './evaluate';
 import { parseForecast } from './openMeteo';
-import { samplePoints } from './sample';
+import { END_STOP_ID, START_STOP_ID, nominalTimeAt, samplePoints } from './sample';
 import { planTrip } from './timeline';
 
 const { route, forecast, points } = ubMoron();
@@ -61,7 +63,10 @@ describe('rankDepartures', () => {
         endLabel: 'Мөрөн',
       });
       expect(o.covered).toBe(p.coveredByForecast);
-      expect(o.darkS).toBeCloseTo(p.darkS, 6);
+      // The darkness as the plan prints it: its dark stretches, each by its printed times.
+      const dark = p.spans.filter((s) => s.kind === 'dark');
+      expect(o.darkS).toBe(dark.reduce((a, s) => a + shownSpan(s.fromTime, s.toTime), 0));
+      expect(Math.abs(o.darkS - p.darkS)).toBeLessThanOrEqual(60 * dark.length);
       expect(o.minTemp).toBe(p.minTemp);
       expect(o.maxGust).toBe(p.maxGust);
       for (const kind of ['cold', 'visibility'] as const) {
@@ -139,6 +144,7 @@ function cmp(a: readonly number[], b: readonly number[]): number {
 describe('level and order', () => {
   const zero: TripTotals = {
     darkS: 0,
+    darkShownS: 0,
     coldS: 0,
     windS: 0,
     snowS: 0,
@@ -232,6 +238,49 @@ describe('level and order', () => {
   });
 });
 
+describe('the numbers of a departure', () => {
+  it('are the numbers of the plan it opens, a stop between two samples included', () => {
+    // Samples lie every 2 km; a station at 101 km is reached exactly on the
+    // hour when the nearest point is coldest, the samples a minute either side.
+    const f = syntheticForecast(points, FIXTURE_T0, 96, (_p, h) => (h === 30 ? { temp: -30, gust: 15 } : {}));
+    const stops = { places: [], fuel: [station(101_000)], startLabel: 'Улаанбаатар', endLabel: 'Мөрөн' };
+    const dep = FIXTURE_T0 + 30 * HOUR - nominalTimeAt(route, 101_000);
+    const [o] = rankDepartures({ route, forecast: f, from: dep, to: dep, speedFactor: 1, ...stops });
+    const p = planTrip({ route, departure: dep, speedFactor: 1, forecast: f, ...stops });
+    expect(p.minTemp).toBe(-30);
+    expect(p.maxGust).toBe(15);
+    expect(o.minTemp).toBe(p.minTemp);
+    expect(o.maxGust).toBe(p.maxGust);
+    // Without the stops only the samples count: milder than the plan (the bug this guards against).
+    const [bare] = rankDepartures({ route, forecast: f, from: dep, to: dep, speedFactor: 1 });
+    expect(bare.minTemp!).toBeGreaterThan(-30);
+  });
+
+  it('agree with the plan for every departure on the recorded forecast, fuel and places included', () => {
+    // The recorded points, the ends and two places tagged as their own points.
+    const lun = place('Лүн', 'town', points[3].distM, 900);
+    const bulgan = place('Булган', 'aimag', points[7].distM + 1200, 300);
+    const village = place('Дашинчилэн', 'village', points[5].distM + 13_000, 800);
+    const tags = new Map([[0, START_STOP_ID], [3, lun.item.id], [7, bulgan.item.id], [11, END_STOP_ID]]);
+    const tagged = points.map((pt, i) => (tags.has(i) ? { ...pt, stopId: tags.get(i)! } : pt));
+    const f = parseForecast(fixture, tagged, FIXTURE_T0 + 20 * HOUR);
+    // Stations at odd distances fall between samples and on the hours of the forecast.
+    const fuel = Array.from({ length: 90 }, (_, i) => station(3_700 + i * 7_919));
+    const stops = { places: [lun, bulgan, village], fuel, startLabel: 'Улаанбаатар', endLabel: 'Мөрөн' };
+    const opts = rankDepartures({ route, forecast: f, from: FIXTURE_T0, to: FIXTURE_HORIZON, speedFactor: 1, ...stops });
+    for (const o of opts) {
+      const p = planTrip({ route, departure: o.departure, speedFactor: 1, forecast: f, ...stops });
+      expect(o.minTemp).toBe(p.minTemp);
+      expect(o.maxGust).toBe(p.maxGust);
+    }
+    // The departure a reader picks prints exactly what the summary prints.
+    const chosen = bestDepartures(opts)[0];
+    const p = planTrip({ route, departure: chosen.departure, speedFactor: 1, forecast: f, ...stops });
+    expect(formatTemp(chosen.minTemp!)).toBe(formatTemp(p.minTemp!));
+    expect(formatWind(chosen.maxGust!)).toBe(formatWind(p.maxGust!));
+  });
+});
+
 function opt(h: number, score: number, covered = true): DepartureOption {
   return {
     departure: FIXTURE_T0 + h * HOUR,
@@ -246,6 +295,9 @@ function opt(h: number, score: number, covered = true): DepartureOption {
   };
 }
 
+/** bestDepartures' entries as fixture hours. */
+const hours = (best: DepartureOption[]) => departureEntries(best).map((e) => e.map((o) => (o.departure - FIXTURE_T0) / HOUR));
+
 describe('bestDepartures', () => {
 
   it('picks the best options at least 3 hours apart, best first', () => {
@@ -258,11 +310,19 @@ describe('bestDepartures', () => {
       }
     }
     expect(bestDepartures(opts, 1)).toEqual([opt(1, 1)]);
+    expect(departureEntries(best)).toEqual(best.map((o) => [o]));
   });
 
-  it('breaks ties by the earlier departure', () => {
-    const best = bestDepartures([opt(6, 0), opt(0, 0), opt(3, 0), opt(9, 0)], 2);
-    expect(best.map((o) => o.departure - FIXTURE_T0)).toEqual([0, 3 * HOUR]);
+  it('makes options equal on every step one entry, never ordering them', () => {
+    // 0, 1, 2 and 6 tie for the best: one entry, in departure order, adjacent hours included,
+    // and it ends the list (9 is worse, and the reader has a choice of equal hours already).
+    const opts = [opt(6, 0), opt(0, 0), opt(1, 0), opt(2, 0), opt(9, 1), opt(10, 3, false)];
+    expect(hours(bestDepartures(opts))).toEqual([[0, 1, 2, 6]]);
+    // After a single best, a later score keeps the 3-hour gap from every hour already named,
+    // and a score with nothing left is skipped (2 and 3 are too close to 1).
+    expect(hours(bestDepartures([opt(1, 0), opt(2, 1), opt(3, 1), opt(9, 2), opt(14, 3)]))).toEqual([[1], [9], [14]]);
+    // A score partly too close keeps its other options; a tie ends the list.
+    expect(hours(bestDepartures([opt(0, 0), opt(2, 1), opt(7, 1), opt(11, 1), opt(16, 2)]))).toEqual([[0], [7, 11]]);
   });
 
   it('returns fewer when not enough covered options exist', () => {

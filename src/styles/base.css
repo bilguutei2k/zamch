@@ -10,6 +10,9 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+  /* Focus moved by the keyboard stops above the dock (fixed at the bottom
+     edge, its height in --dock-h), never under it (WCAG 2.4.11). */
+  scroll-padding-bottom: calc(var(--dock-h, 0px) + 8px);
 }
 
 body {
@@ -89,8 +92,12 @@ a {
   transition: text-decoration-color var(--fast);
 }
 
-a:hover {
-  text-decoration-thickness: 2px;
+/* Hover only where there is a pointer that hovers: on a touch screen a
+   tapped control would keep its hover look until something else is tapped. */
+@media (hover: hover) {
+  a:hover {
+    text-decoration-thickness: 2px;
+  }
 }
 
 :focus-visible {
@@ -226,9 +233,11 @@ a:hover {
     border-color var(--fast);
 }
 
-.btn:hover {
-  background: var(--fill-hover);
-  border-color: var(--fill-hover);
+@media (hover: hover) {
+  .btn:hover {
+    background: var(--fill-hover);
+    border-color: var(--fill-hover);
+  }
 }
 
 .btn[disabled] {
@@ -244,9 +253,11 @@ a:hover {
   border-color: var(--line-strong);
 }
 
-.btn--line:hover {
-  background: var(--surface);
-  border-color: var(--ink);
+@media (hover: hover) {
+  .btn--line:hover {
+    background: var(--surface);
+    border-color: var(--ink);
+  }
 }
 
 .btn--small {
@@ -273,8 +284,10 @@ a:hover {
   text-underline-offset: 3px;
 }
 
-.linkbtn:hover {
-  text-decoration-thickness: 2px;
+@media (hover: hover) {
+  .linkbtn:hover {
+    text-decoration-thickness: 2px;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -301,8 +314,10 @@ a:hover {
   transition: border-color var(--fast);
 }
 
-.input:hover {
-  border-color: var(--ink-3);
+@media (hover: hover) {
+  .input:hover {
+    border-color: var(--ink-3);
+  }
 }
 
 .input:focus-visible {
@@ -353,8 +368,10 @@ a:hover {
     color var(--fast);
 }
 
-.seg input:hover + span {
-  color: var(--ink);
+@media (hover: hover) {
+  .seg input:hover + span {
+    color: var(--ink);
+  }
 }
 
 .seg input:checked + span {

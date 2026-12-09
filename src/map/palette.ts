@@ -53,6 +53,12 @@ export interface MapPalette {
   cold: string;
   caution: string;
   severe: string;
+  /**
+   * What the results column points at (desktop): the focus-ring token, a
+   * colour no legend entry uses, so a pointed-at stretch is never read as a
+   * condition or as darkness.
+   */
+  focus: string;
 }
 
 export const PALETTES: Record<Theme, MapPalette> = {
@@ -90,6 +96,7 @@ export const PALETTES: Record<Theme, MapPalette> = {
     cold: '#0a5fb4',
     caution: '#8a4b00',
     severe: '#a61b1b',
+    focus: '#1f5edb',
   },
   dark: {
     land: '#181b1f',
@@ -125,6 +132,7 @@ export const PALETTES: Record<Theme, MapPalette> = {
     cold: '#7db8f5',
     caution: '#f2b85c',
     severe: '#ff8a7a',
+    focus: '#7fa8ff',
   },
 };
 

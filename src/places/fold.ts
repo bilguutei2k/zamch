@@ -19,7 +19,8 @@
  * - е э → e; и й ы ь → i (ь is written "i" in Latin: Говь → Govi); Latin y → i.
  * - х, Latin kh, h, x → h; ц, Latin ts, tz, c → c; ч, ch → C; ш щ, sh → S;
  *   ж, zh, j → j; Latin dz → z; w → v.
- * - Doubled letters collapse (long vowels are often typed single: Zunmod).
+ * - Doubled letters collapse (long vowels are often typed single: Zunmod);
+ *   digits never do («11-р хороолол» stays apart from «1-р хороолол»).
  * - Diacritics are dropped; hyphens, spaces and punctuation only separate words.
  */
 
@@ -128,14 +129,25 @@ export function fold(input: string, loose = true): Folded {
       continue;
     }
     const last = key.length > 0 ? key[key.length - 1] : '';
+    // Doubled letters collapse; doubled digits do not («11-р» is not «1-р», «100» not «10»).
+    const collapses = c === last && !isDigit(c);
     if (!inWord) {
       inWord = true;
       // A word whose first letter collapses into the previous word's last starts on that letter.
-      starts.push(c === last ? key.length - 1 : key.length);
+      starts.push(collapses ? key.length - 1 : key.length);
     }
-    if (c !== last) key += c;
+    if (!collapses) key += c;
   }
   return { key, starts };
+}
+
+function isDigit(c: string): boolean {
+  return c >= '0' && c <= '9';
+}
+
+/** The numbers written in a name or a query, in order: «3, 4-р хороолол» → ['3', '4']. */
+export function numbersIn(input: string): string[] {
+  return input.match(/\d+/g) ?? [];
 }
 
 /** Just the key. */

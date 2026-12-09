@@ -31,7 +31,14 @@ export interface RoutingLoadProgress extends LoadProgress {
 
 /** Messages from RoutingClient (main thread) to the routing worker. */
 export type WorkerRequest =
-  | { id: number; type: 'load'; baseUrl: string }
+  /**
+   * places: the main thread's copy of places.json (the worker then does not
+   * download it again), or 'later' when it is still downloading there and
+   * follows in a 'places' message.
+   */
+  | { id: number; type: 'load'; baseUrl: string; places?: Place[] | 'later' }
+  /** The places a 'load' with places: 'later' waits for; null: download them yourself. No reply. */
+  | { id: number; type: 'places'; places: Place[] | null }
   | { id: number; type: 'route'; from: LatLon; to: LatLon; profile: Profile }
   | {
       id: number;

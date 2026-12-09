@@ -5,7 +5,6 @@ import {
   formatCoord,
   formatDate,
   formatDateLong,
-  formatDay,
   formatDayOption,
   formatDistance,
   formatDuration,
@@ -19,14 +18,14 @@ import {
   formatTemp,
   formatTime,
   formatVisibility,
-  formatWhen,
-  formatWhenInline,
   formatWind,
+  hazardEdge,
   hazardName,
   hazardNameLower,
   hazardTone,
   placeSubtitle,
-  relativeDay,
+  dayDiff,
+  shownSpan,
   weatherText,
   westernTimeNote,
   windFrom,
@@ -68,6 +67,29 @@ describe('time', () => {
     expect(formatTime(fromLocal(2026, 12, 7, 0, 0))).toBe('00:00');
   });
 
+  it('rounds a time to the nearest minute, never cutting it off, and its day with it', () => {
+    expect(formatTime(t + 29)).toBe('07:40');
+    expect(formatTime(t + 30)).toBe('07:41');
+    expect(formatTime(t - 20)).toBe('07:40');
+    // 23:59:40 reads 00:00, so it is the next day.
+    const late = fromLocal(2026, 12, 7, 23, 59) + 40;
+    expect(formatTime(late)).toBe('00:00');
+    expect(formatDate(late)).toBe('12-р сарын 8, Мягмар');
+    expect(dayDiff(late, fromLocal(2026, 12, 7, 9))).toBe(1);
+  });
+
+  it('gives a duration between two printed times as their difference', () => {
+    // 18:04:40 and 08:29:50 print as 18:05 and 08:30: 14 h 25 min, not the 14 h 24 min between the instants.
+    const from = fromLocal(2026, 12, 7, 18, 4) + 40;
+    const to = fromLocal(2026, 12, 8, 8, 29) + 50;
+    expect(plain(formatDuration(to - from))).toBe('14 цаг 25 мин');
+    expect(plain(formatDuration(shownSpan(from, to)))).toBe('14 цаг 25 мин');
+    const a = fromLocal(2026, 12, 7, 9, 0);
+    const b = a + 11 * 3600 + 26 * 60 + 40;
+    expect(formatTime(b)).toBe('20:27');
+    expect(plain(formatDuration(shownSpan(a, b)))).toBe('11 цаг 27 мин');
+  });
+
   it('formats durations', () => {
     expect(plain(formatDuration(9 * 3600 + 40 * 60))).toBe('9 цаг 40 мин');
     expect(plain(formatDuration(45 * 60))).toBe('45 мин');
@@ -91,15 +113,12 @@ describe('time', () => {
     expect(formatDate(fromLocal(2026, 12, 8, 1, 30))).toBe('12-р сарын 8, Мягмар');
   });
 
-  it('says today, tomorrow, the day after', () => {
+  it('counts whole Ulaanbaatar days between two moments', () => {
     const now = fromLocal(2026, 12, 6, 22, 0);
-    expect(relativeDay(fromLocal(2026, 12, 6, 23, 59), now)).toBe('Өнөөдөр');
-    expect(relativeDay(fromLocal(2026, 12, 7, 0, 1), now)).toBe('Маргааш');
-    expect(relativeDay(fromLocal(2026, 12, 8, 12), now)).toBe('Нөгөөдөр');
-    expect(relativeDay(fromLocal(2026, 12, 5, 12), now)).toBe('Өчигдөр');
-    expect(relativeDay(fromLocal(2026, 12, 9, 12), now)).toBeNull();
-    expect(formatDay(fromLocal(2026, 12, 9, 12), now)).toBe('12-р сарын 9, Лхагва');
-    expect(formatWhen(fromLocal(2026, 12, 7, 7, 40), now)).toBe('Маргааш 07:40');
+    expect(dayDiff(fromLocal(2026, 12, 6, 23, 59), now)).toBe(0);
+    expect(dayDiff(fromLocal(2026, 12, 7, 0, 1), now)).toBe(1);
+    expect(dayDiff(fromLocal(2026, 12, 8, 12), now)).toBe(2);
+    expect(dayDiff(fromLocal(2026, 12, 5, 12), now)).toBe(-1);
   });
 
   it('labels departure days: today and tomorrow by name, then the date', () => {
@@ -107,8 +126,6 @@ describe('time', () => {
     expect(formatDayOption(fromLocal(2026, 12, 7, 0, 0), now)).toBe('Өнөөдөр, 12-р сарын 7, Даваа');
     expect(formatDayOption(fromLocal(2026, 12, 8, 0, 0), now)).toBe('Маргааш, 12-р сарын 8, Мягмар');
     expect(formatDayOption(fromLocal(2026, 12, 9, 0, 0), now)).toBe('12-р сарын 9, Лхагва');
-    expect(formatWhenInline(fromLocal(2026, 12, 7, 5, 48), now)).toBe('өнөөдөр 05:48');
-    expect(formatWhenInline(fromLocal(2026, 12, 10, 5, 48), now)).toBe('12-р сарын 10, Пүрэв 05:48');
   });
 
   it('writes data dates with the year, in Ulaanbaatar time', () => {
@@ -191,6 +208,19 @@ describe('hazards', () => {
     expect(hazardName('dark')).toBe('Харанхуй');
     expect(hazardName('visibility')).toBe('Үзэгдэх орчин муу');
     expect(hazardNameLower('cold')).toBe('их хүйтэн');
+  });
+
+  it('says where a condition starts and ends with a verb of its own', () => {
+    expect(hazardEdge('visibility', false, 'start')).toBe('Үзэгдэх орчин муудна');
+    expect(hazardEdge('visibility', true, 'start')).toBe('Үзэгдэх орчин маш муудна');
+    expect(hazardEdge('visibility', false, 'end')).toBe('Үзэгдэх орчин сайжирна');
+    expect(hazardEdge('wind', false, 'start')).toBe('Салхи ширүүснэ');
+    expect(hazardEdge('wind', true, 'end')).toBe('Салхи намдана');
+    expect(hazardEdge('snow', false, 'end')).toBe('Цас орохоо болино');
+    expect(hazardEdge('snow', true, 'start')).toBe('Их цас орж эхэлнэ');
+    expect(hazardEdge('blizzard', true, 'start')).toBe('Хүчтэй цасан шуурга эхэлнэ');
+    expect(hazardEdge('cold', true, 'start')).toBe('Хэт хүйтэн эхэлнэ');
+    expect(hazardEdge('cold', false, 'end')).toBe('Их хүйтэн дуусна');
   });
 
   it('describes spans with their peak', () => {

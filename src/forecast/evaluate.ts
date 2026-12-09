@@ -10,6 +10,7 @@
  * so the windows add up to the whole trip.
  */
 import type { Forecast, Route } from '../contracts';
+import { shownSpan } from '../lib/format';
 import {
   H_ANY_SEVERE,
   H_BLIZZARD,
@@ -160,6 +161,12 @@ export function sampleDetail(n: number): SampleDetail {
 
 export interface TripTotals {
   darkS: number;
+  /**
+   * The darkness as the plan of this departure prints it: each stretch in
+   * the dark (planTrip's dark spans, the same sample windows) counted as the
+   * difference of its printed start and end times (shownSpan), added up.
+   */
+  darkShownS: number;
   coldS: number;
   windS: number;
   snowS: number;
@@ -192,6 +199,7 @@ const VISIBILITY = H_VISIBILITY;
 const ANY_SEVERE = H_ANY_SEVERE;
 const maskOf = weatherMask;
 const lerpN = lerpNullable;
+const shown = shownSpan;
 
 /** Classifies every sample of the trip leaving at `departure`. */
 export function evaluateTrip(ctx: TripContext, sun: SunTable, departure: number, detail?: SampleDetail): TripTotals {
@@ -206,6 +214,9 @@ export function evaluateTrip(ctx: TripContext, sun: SunTable, departure: number,
   const table = ctx.table;
   const pb = ctx.pointBase;
   let darkS = 0;
+  let darkShownS = 0;
+  /** First sample of the dark stretch under way, or −1. */
+  let darkFrom = -1;
   let coldS = 0;
   let windS = 0;
   let snowS = 0;
@@ -263,7 +274,14 @@ export function evaluateTrip(ctx: TripContext, sun: SunTable, departure: number,
     } else {
       covered = false;
     }
-    if (m & DARK) darkS += w;
+    if (m & DARK) {
+      darkS += w;
+      if (darkFrom < 0) darkFrom = k;
+    } else if (darkFrom >= 0) {
+      // The same arithmetic as the span times in planTrip.
+      darkShownS += shown(departure + bT[darkFrom] * inv, departure + bT[k] * inv);
+      darkFrom = -1;
+    }
     if (m & COLD) coldS += w;
     if (m & WIND) windS += w;
     if (m & SNOW) snowS += w;
@@ -272,8 +290,10 @@ export function evaluateTrip(ctx: TripContext, sun: SunTable, departure: number,
     if (m & ANY_SEVERE) severeS += w;
     if (detail) detail.mask[k] = m;
   }
+  if (darkFrom >= 0) darkShownS += shown(departure + bT[darkFrom] * inv, departure + bT[n] * inv);
   return {
     darkS,
+    darkShownS,
     coldS,
     windS,
     snowS,

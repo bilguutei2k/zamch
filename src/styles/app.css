@@ -50,11 +50,18 @@
   text-decoration: none;
 }
 
-.header__nav a:hover,
 .header__nav a[aria-current='page'] {
   text-decoration: underline;
   text-decoration-thickness: 2px;
   text-underline-offset: 6px;
+}
+
+@media (hover: hover) {
+  .header__nav a:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 6px;
+  }
 }
 
 .theme {
@@ -84,9 +91,11 @@
   color: var(--ink-2);
 }
 
-.theme__btn:hover {
-  text-decoration: underline;
-  text-underline-offset: 6px;
+@media (hover: hover) {
+  .theme__btn:hover {
+    text-decoration: underline;
+    text-underline-offset: 6px;
+  }
 }
 
 .theme__btn[aria-expanded='true'] .theme__caret {
@@ -131,8 +140,10 @@
   cursor: pointer;
 }
 
-.theme__opt:hover {
-  background: var(--paper);
+@media (hover: hover) {
+  .theme__opt:hover {
+    background: var(--paper);
+  }
 }
 
 /* Drawn radios: an 18 px ring, an 8 px ink dot when chosen. */
@@ -169,8 +180,10 @@
   transform: scale(1);
 }
 
-.theme__opt:hover input {
-  border-color: var(--ink);
+@media (hover: hover) {
+  .theme__opt:hover input {
+    border-color: var(--ink);
+  }
 }
 
 @media (forced-colors: active) {
@@ -346,6 +359,14 @@
   color: var(--ink-2);
 }
 
+/* A shared link's departure had passed: said under the departure that replaced it. */
+.tripbar__note {
+  margin-top: 2px;
+  font: 400 var(--t-s) var(--font);
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+
 /* While the names load (or failed to): small text in the names' line box, so
    the bar keeps its height when they arrive. */
 .tripbar__route--pending {
@@ -390,6 +411,8 @@
     /* Holds its absolutely placed descendants (visually hidden text), which
        would otherwise make the window itself scroll. */
     position: relative;
+    /* The column scrolls here: focus stops above the dock, as on phones. */
+    scroll-padding-bottom: calc(var(--dock-h, 0px) + 8px);
     flex: 1 1 auto;
     width: var(--column);
     min-height: 0;
@@ -650,8 +673,9 @@
   max-width: 34em;
 }
 
+/* Recent trips: under the form, above the overview map. */
 .recent {
-  margin-top: var(--s4);
+  margin-top: var(--s5);
 }
 
 .recent__h {
@@ -678,8 +702,10 @@
   text-underline-offset: 3px;
 }
 
-.recent__btn:hover .recent__trip {
-  text-decoration-thickness: 2px;
+@media (hover: hover) {
+  .recent__btn:hover .recent__trip {
+    text-decoration-thickness: 2px;
+  }
 }
 
 /* ------------------------------------------------------------------ */

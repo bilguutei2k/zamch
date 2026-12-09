@@ -8,13 +8,14 @@ import { useLayoutEffect, useState } from 'preact/hooks';
 import type { TripPlan } from '../../contracts';
 import { bestDepartures, fetchForecast, planTrip, rankDepartures, samplePoints } from '../../forecast';
 import { announce } from '../../app/announce';
-import { getMeta, getPlaces, getRouter, resetRouter } from '../../app/services';
+import { GRAPH_URL, getMeta, getPlaces, getRouter, resetRouter } from '../../app/services';
 import { nowS } from '../../lib/time';
 import { loadOutline } from '../../map/outline';
+import { markUsed } from '../../pwa/register';
 import { isInsideMongolia, setCountryOutline } from '../../places/region';
 import { PlannerController, type PlannerState } from './controller';
 import { saveRecent } from './recent';
-import { coverage, headline } from './results/logic';
+import { coverage, headline } from './results/summary-logic';
 
 let controller: PlannerController | null = null;
 
@@ -59,6 +60,13 @@ export function getPlanner(): PlannerController {
     });
     controller.start();
     const c = controller;
+    // Once the road network has loaded, the service worker keeps it for
+    // offline use, also when it was downloaded before the worker took over.
+    const stopWatching = c.subscribe(() => {
+      if (c.getState().graph.status !== 'ready') return;
+      stopWatching();
+      markUsed(GRAPH_URL);
+    });
     window.addEventListener('online', () => c.setOnline(true));
     window.addEventListener('offline', () => c.setOnline(false));
     // The country outline (shared with the map, fetched once) replaces the

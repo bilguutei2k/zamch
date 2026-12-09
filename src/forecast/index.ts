@@ -72,6 +72,7 @@ export { SAMPLE_STEP_M, SAMPLE_MAX_DRIVE_S } from './evaluate';
 export {
   rankDepartures,
   bestDepartures,
+  departureEntries,
   departureLevel,
   isNightStart,
   isLongTrip,

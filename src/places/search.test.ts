@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Place } from '../contracts';
 import { PLACES } from './__fixtures__/places';
-import { fold, foldKey, withinOneEdit } from './fold';
+import { loadPlacesFile, placesFileIfLoading, placesFileNow } from './file';
+import { fold, foldKey, numbersIn, withinOneEdit } from './fold';
 import { loadPlaces, PlaceIndex, RoutingError } from './search';
 
 const index = new PlaceIndex(PLACES);
@@ -323,5 +324,159 @@ describe('loadPlaces', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{"version":2,"places":[]}')));
     await expect(loadPlaces('/data/')).rejects.toBeInstanceOf(RoutingError);
     await expect(loadPlaces('/data/')).rejects.toMatchObject({ kind: 'unsupported' });
+  });
+});
+
+describe('PlaceIndex.search: kind words, numbers, weak matches (qa-4, qa-5, design-phone-16)', () => {
+  it('finds a name written with «хот», «сум», «аймаг» or «дүүрэг» after it', () => {
+    for (const [q, want] of [
+      ['Улаанбаатар хот', 'Улаанбаатар'],
+      ['УБ хот', 'Улаанбаатар'],
+      ['Эрдэнэт хот', 'Эрдэнэт'],
+      ['Өлгий хот', 'Өлгий'],
+      ['Мөрөн сум', 'Мөрөн'],
+      ['Мөрөн сумын төв', 'Мөрөн'],
+      ['Даланзадгад сум', 'Даланзадгад'],
+      ['Баянзүрх дүүрэг', 'Баянзүрх'],
+      ['Ulaanbaatar city', 'Улаанбаатар'],
+      ['Улан-Батор город', 'Улаанбаатар'],
+    ]) {
+      expect([q, top(q)]).toEqual([q, want]);
+    }
+    // «Чингис хот» is the name itself, not «Чингис» and a kind word.
+    expect(top('Чингис хот')).toBe('Чингис хот');
+    // A kind word alone is a query like any other.
+    expect(names('хот')).toEqual(['Чингис хот']);
+  });
+
+  it('puts the place of the kind the word names first', () => {
+    // «Хөвсгөл аймаг» is the aimag: its centre Мөрөн before the soum named Хөвсгөл.
+    expect(names('Хөвсгөл аймаг').slice(0, 2)).toEqual(['Мөрөн', 'Хөвсгөл']);
+    expect(names('Хөвсгөл').slice(0, 2)).toEqual(['Хөвсгөл', 'Хөвсгөл нуур']);
+    const idx = new PlaceIndex([
+      place({ id: 'd', name: 'Сүхбаатар', kind: 'district', lat: 47.92, lon: 106.92, aimag: 'Улаанбаатар', soum: 'Сүхбаатар', rank: 30 }),
+      place({ id: 'a', name: 'Сүхбаатар', kind: 'aimag', lat: 50.23, lon: 106.21, aimag: 'Сэлэнгэ', soum: 'Сүхбаатар', rank: 80 }),
+    ]);
+    expect(idx.search('Сүхбаатар').map((p) => p.id)).toEqual(['a', 'd']);
+    expect(idx.search('Сүхбаатар дүүрэг').map((p) => p.id)).toEqual(['d', 'a']);
+  });
+
+  const quarters = new PlaceIndex([
+    place({ id: 'q1', name: '1-р хороолол', kind: 'district', lat: 47.914, lon: 106.842, aimag: 'Улаанбаатар', soum: 'Сонгинохайрхан', rank: 30 }),
+    place({ id: 'q3', name: '3, 4-р хороолол', kind: 'district', lat: 47.917, lon: 106.865, aimag: 'Улаанбаатар', alt: ['3-р хороолол', '4-р хороолол'], rank: 30 }),
+    place({ id: 'q11', name: '11-р хороолол', kind: 'district', lat: 47.92, lon: 106.85, aimag: 'Улаанбаатар', rank: 30 }),
+    place({ id: 'q13', name: '13-р хороолол', kind: 'district', lat: 47.93, lon: 106.95, aimag: 'Улаанбаатар', rank: 30 }),
+    place({ id: 'a100', name: '100 айл', kind: 'district', lat: 47.93, lon: 106.92, aimag: 'Улаанбаатар', rank: 30 }),
+  ]);
+  const qnames = (q: string) => quarters.search(q).map((p) => p.name);
+
+  it('never takes one number for another', () => {
+    expect(qnames('13-р хороолол')).toEqual(['13-р хороолол']);
+    expect(qnames('1-р хороолол')).toEqual(['1-р хороолол']);
+    expect(qnames('11-р хороолол')).toEqual(['11-р хороолол']);
+    expect(qnames('4-р хороолол')).toEqual(['3, 4-р хороолол']);
+    expect(qnames('10 айл')).toEqual([]);
+    expect(qnames('100 айл')).toEqual(['100 айл']);
+    // A number still being typed starts the names that have it.
+    expect(qnames('1')).toEqual(['1-р хороолол', '11-р хороолол', '13-р хороолол', '100 айл']);
+    expect(qnames('13')).toEqual(['13-р хороолол']);
+    // Without the quarter, «13-р хороолол» finds nothing rather than «1-р хороолол».
+    expect(names('13-р хороолол')).toEqual([]);
+  });
+
+  it('leaves out one-letter-off matches once a name matches properly', () => {
+    const idx = new PlaceIndex([
+      place({ id: 'm', name: 'Мөрөн', kind: 'aimag', lat: 49.64, lon: 100.16, aimag: 'Хөвсгөл', rank: 80 }),
+      place({ id: 'b', name: 'Борон', kind: 'village', lat: 47, lon: 104, aimag: 'Төв', rank: 10 }),
+    ]);
+    expect(idx.search('murun').map((p) => p.name)).toEqual(['Мөрөн']);
+    expect(idx.search('borun').map((p) => p.name)).toEqual(['Борон']);
+    // With no proper match, the near misses are all there is.
+    expect(idx.search('durun').map((p) => p.name)).toEqual(['Мөрөн', 'Борон']);
+    expect(top('dalanzadgat')).toBe('Даланзадгад');
+  });
+
+  it('finds letters inside one word, not across two', () => {
+    const idx = new PlaceIndex([
+      place({ id: 'air', name: 'Буянт-Ухаа олон улсын нисэх буудал', kind: 'airport', lat: 47.84, lon: 106.77, alt: ['ULN'] }),
+      place({ id: 'lake', name: 'Хөвсгөл нуур', kind: 'lake', lat: 51, lon: 100.5, latin: 'Khövsgöl Nuur' }),
+    ]);
+    expect(idx.search('ULN').map((p) => p.id)).toEqual(['air']);
+    expect(idx.search('гөлн')).toEqual([]);
+    expect(names('хорин')).toEqual(['Хархорин']);
+  });
+});
+
+describe('PlaceIndex.bestMatch', () => {
+  it('takes a name spelled out or begun, after folding and without a kind word', () => {
+    expect(index.bestMatch('Мөрөн')?.id).toBe('n2');
+    expect(index.bestMatch('murun')?.id).toBe('n2');
+    expect(index.bestMatch('Мөр')?.id).toBe('n2');
+    expect(index.bestMatch('УБ хот')?.id).toBe('n1');
+    expect(index.bestMatch('Ховд')?.id).toBe('n21');
+  });
+
+  it('takes nothing on a near miss, an in-word match or no match', () => {
+    expect(index.bestMatch('Мурэн')).toBeUndefined();
+    expect(index.bestMatch('хорин')).toBeUndefined();
+    expect(index.bestMatch('13-р хороолол')).toBeUndefined();
+    expect(index.bestMatch('')).toBeUndefined();
+  });
+});
+
+describe('PlaceIndex.subtitle for destinations', () => {
+  const idx = new PlaceIndex([
+    place({ id: 'air', name: 'Чингис хаан олон улсын нисэх буудал', kind: 'airport', lat: 47.65, lon: 106.82, aimag: 'Төв', soum: 'Сэргэлэн', alt: ['ULN', 'ZMCK'] }),
+    place({ id: 'air2', name: 'Мөрөн', kind: 'airport', lat: 49.66, lon: 100.1, aimag: 'Хөвсгөл', soum: 'Мөрөн' }),
+    place({ id: 'park', name: 'Хустай', kind: 'park', lat: 47.7, lon: 105.88, aimag: 'Төв', soum: 'Алтанбулаг', alt: ['Хустайн нуруу байгалийн цогцолборт газар'] }),
+    place({ id: 'park2', name: 'Богдхан уул', kind: 'park', lat: 47.8, lon: 107, aimag: 'Төв', soum: 'Сэргэлэн' }),
+    place({ id: 'park3', name: 'Ноён хангай дархан цаазат газар', kind: 'park', lat: 47.4, lon: 101.6, aimag: 'Архангай', soum: 'Эрдэнэмандал' }),
+  ]);
+
+  it('says what the place is, unless its name already does', () => {
+    expect(idx.subtitle(idx.byId('air')!)).not.toMatch(/^Нисэх буудал/u);
+    expect(idx.subtitle(idx.byId('air')!)).toContain('Сэргэлэн сум');
+    expect(idx.subtitle(idx.byId('air2')!)).toMatch(/^Нисэх буудал, /u);
+    expect(idx.subtitle(idx.byId('park')!)).toMatch(/^Байгалийн цогцолборт газар, .*Алтанбулаг сум/u);
+    expect(idx.subtitle(idx.byId('park2')!)).toMatch(/^Тусгай хамгаалалттай газар, /u);
+    expect(idx.subtitle(idx.byId('park3')!)).not.toMatch(/^Дархан цаазат газар/u);
+  });
+
+  it('finds an airport by its code and by «нисэх буудал»', () => {
+    expect(idx.bestMatch('ULN')?.id).toBe('air');
+    expect(idx.search('нисэх буудал').map((p) => p.id)).toContain('air');
+    expect(idx.search('Хустай')[0].id).toBe('park');
+  });
+});
+
+describe('fold: numbers', () => {
+  it('keeps doubled digits, which a doubled letter is not', () => {
+    expect(foldKey('11-р хороолол')).not.toBe(foldKey('1-р хороолол'));
+    expect(foldKey('100 айл')).not.toBe(foldKey('10 айл'));
+    expect(foldKey('Зууунмод')).toBe(foldKey('Зуунмод'));
+    expect(numbersIn('3, 4-р хороолол')).toEqual(['3', '4']);
+    expect(numbersIn('Сансар')).toEqual([]);
+  });
+});
+
+describe('loadPlacesFile', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('downloads places.json once for everyone who asks, and forgets a failure', async () => {
+    const base = 'https://example.test/once/';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
+    await expect(loadPlacesFile(base)).rejects.toMatchObject({ kind: 'network' });
+    expect(placesFileIfLoading(base)).toBeUndefined();
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ version: 1, places: PLACES })));
+    vi.stubGlobal('fetch', fetchMock);
+    const first = loadPlacesFile(base);
+    expect(placesFileIfLoading(base)).toBe(first);
+    expect(placesFileNow(base)).toBeUndefined();
+    expect(loadPlacesFile(base)).toBe(first);
+    const [a, b] = await Promise.all([first, loadPlaces(base)]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(placesFileNow(base)).toBe(a);
+    expect(b.all).toBe(a);
   });
 });

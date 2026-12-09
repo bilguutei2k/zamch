@@ -10,6 +10,7 @@ import type {
   RouteResult,
   Router,
 } from '../contracts';
+import { placesFileIfLoading, placesFileNow } from '../places/file';
 import { RoutingError } from './errors';
 import type { RoutingLoadProgress, WorkerRequest, WorkerResponse } from './protocol';
 import type { RoadLinesResult } from './roads';
@@ -61,19 +62,25 @@ export class RoutingClient implements Router {
   private lastProgress: RoutingLoadProgress | null = null;
   private loading = false;
 
+  private readonly sharePlaces: boolean;
+
   /**
    * @param dataBaseUrl URL of the data directory, ending with '/', e.g. import.meta.env.BASE_URL + 'data/'.
    * @param createWorker For tests; defaults to the bundled routing worker.
+   * @param sharePlaces Hand the worker the page's copy of places.json (places/file.ts) instead
+   *   of letting it download the file again. On by default with the bundled worker.
    */
-  constructor(dataBaseUrl: string, createWorker: () => Worker = spawnWorker) {
+  constructor(dataBaseUrl: string, createWorker: () => Worker = spawnWorker, sharePlaces = createWorker === spawnWorker) {
     this.dataBaseUrl = dataBaseUrl.endsWith('/') ? dataBaseUrl : dataBaseUrl + '/';
     this.createWorker = createWorker;
+    this.sharePlaces = sharePlaces;
   }
 
   /**
    * Loads the road network, places and fuel stations once; later calls return
    * the same promise. A listener added while loading first hears the latest
-   * progress.
+   * progress. places.json is not downloaded again when the page has it (or is
+   * downloading it): the worker is handed that copy.
    */
   load(onProgress?: (p: RoutingLoadProgress) => void): Promise<DataMeta> {
     if (!this.loadPromise) {
@@ -85,8 +92,16 @@ export class RoutingClient implements Router {
         this.loading = false;
         this.progressListeners.clear();
       };
+      const request: { type: 'load'; baseUrl: string; places?: Place[] | 'later' } = {
+        type: 'load',
+        baseUrl: absoluteUrl(this.dataBaseUrl),
+      };
+      const pending = this.sharePlaces ? placesFileIfLoading(this.dataBaseUrl) : undefined;
+      const now = this.sharePlaces ? placesFileNow(this.dataBaseUrl) : undefined;
+      if (now) request.places = now;
+      else if (pending) request.places = 'later';
       const promise: Promise<DataMeta> = this.request(
-        { type: 'load', baseUrl: absoluteUrl(this.dataBaseUrl) },
+        request,
         (p) => {
           this.lastProgress = p;
           for (const l of this.progressListeners) l(p);
@@ -105,6 +120,15 @@ export class RoutingClient implements Router {
         },
       );
       this.loadPromise = promise;
+      if (!now && pending) {
+        // The worker waits for them; on failure it downloads them itself.
+        const worker = this.worker;
+        const send = (places: Place[] | null) => {
+          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Worker.postMessage has no target origin
+          if (worker && this.worker === worker) worker.postMessage({ type: 'places', places, id: this.nextId++ } as WorkerRequest);
+        };
+        pending.then(send, () => send(null));
+      }
     }
     if (onProgress) {
       // A late listener first hears where the download is (or that it finished).

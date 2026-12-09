@@ -57,6 +57,9 @@ from zamch_data.outline import build_outline, lake_features  # noqa: E402
 from zamch_data.roads import SURFACE_PAVED  # noqa: E402
 from zamch_data.places import (  # noqa: E402
     add_extra_alt,
+    anchor_destinations,
+    dedupe_wikidata,
+    ub_quarters,
     drop_passes_off_road,
     area_km2,
     assign_admin,
@@ -67,6 +70,7 @@ from zamch_data.places import (  # noqa: E402
     promote_soum_centres,
     refine_kinds,
     snap,
+    snap_area_sights,
     sort_key,
     to_json,
     ub_districts,
@@ -179,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
     drops: collections.Counter = collections.Counter()
     place_report: dict = {}
     cands = collect_candidates(osm.features, admin.country, drops, place_report)
+    anchor_destinations(cands, osm.features, place_report)
+    cands = dedupe_wikidata(cands, place_report)
+    cands += ub_quarters(osm.evidence, place_report)
     assign_admin(cands, admin)
     districts = ub_districts(admin, [c for c in cands if c.family == "settlement"])
     assign_admin(districts, admin)
@@ -272,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     # ---------- snap places, describe islands ----------
     # Snap against the coordinates as stored in the graph file (quantised), so snapM is reproducible.
     snap(cands, g.node_lat_q / 1e5, g.node_lon_q / 1e5)
+    snap_area_sights(cands, g.node_lat_q / 1e5, g.node_lon_q / 1e5, place_report)
     cands = drop_passes_off_road(cands, polyline_segments(g), place_report)
     raw_grid = GridIndex(raw.node_lat, raw.node_lon, cell_deg=0.05)
     # Closest approach between a dropped component and the main network, over full-resolution vertices.

@@ -4,7 +4,17 @@
  */
 
 import type { RouteFailure } from '../../contracts';
-import { formatDistance, formatDuration, formatMB, formatTime, formatWhenInline, NBSP } from '../../lib/format';
+import {
+  capitalize,
+  dayDiff,
+  formatDateShort,
+  formatDistance,
+  formatDuration,
+  formatMB,
+  formatTime,
+  NBSP,
+} from '../../lib/format';
+import { whenInline } from './results/when';
 
 export type RoutingErrorKind = 'network' | 'corrupt' | 'unsupported';
 /** Why a 'network' failure happened, when the router knows (see src/routing/errors.ts). */
@@ -45,10 +55,13 @@ export const GRAPH_ERROR_DETAIL: Record<RoutingErrorDetail, string> = {
   timeout: 'Замын сүлжээг татахад хэт удаж байна. Холболт сул байж магадгүй. Дахин оролдоно уу.',
 };
 
-/** The graph could not be downloaded because the device is offline (so it was never stored). */
+/**
+ * The graph could not be downloaded because the device is offline: it is not
+ * stored on this device (the service worker's copy would have answered).
+ */
 export function graphOffline(bytes: number | null): string {
   const size = bytes ? ` (${formatMB(bytes)})` : '';
-  return `Интернэт холболтгүй байна. Замын сүлжээг${size} өмнө нь татаагүй тул одоогоор зам тооцоолох боломжгүй. Холболт сэргэмэгц автоматаар татна.`;
+  return `Интернэт холболтгүй байна. Замын сүлжээ${size} энэ төхөөрөмжид хадгалагдаагүй тул одоогоор зам тооцоолох боломжгүй. Холболт сэргэмэгц автоматаар татна.`;
 }
 
 /** The text for a graph error, by kind and detail, and whether the device is online. */
@@ -69,7 +82,7 @@ export const FORECAST_ERROR: Record<ForecastErrorKind, string> = {
   timeout:
     'Урьдчилсан мэдээний үйлчилгээнээс хариу ирсэнгүй. Холболт сул байж магадгүй. Дахин оролдоно уу.',
   'rate-limited':
-    'Урьдчилсан мэдээний үйлчилгээ хүсэлтийн хязгаарт хүрсэн байна. Хэдэн минутын дараа дахин оролдоно уу.',
+    'Урьдчилсан мэдээний үйлчилгээнд хэт олон хүсэлт ирсэн тул түр хариу өгөхгүй байна. Хэдэн минутын дараа дахин оролдоно уу.',
   server: 'Урьдчилсан мэдээний үйлчилгээ түр ажиллахгүй байна. Хэсэг хугацааны дараа дахин оролдоно уу.',
   'bad-response': 'Урьдчилсан мэдээний үйлчилгээнээс ирсэн хариуг уншиж чадсангүй. Дахин оролдоно уу.',
 };
@@ -83,32 +96,71 @@ export interface ForecastFailure {
   limit?: 'minutely' | 'hourly' | 'daily';
 }
 
-const RATE_LIMITED = 'Урьдчилсан мэдээний үйлчилгээ хүсэлтийн хязгаарт хүрсэн байна.';
+const RATE_LIMITED = 'Урьдчилсан мэдээний үйлчилгээнд хэт олон хүсэлт ирсэн тул түр хариу өгөхгүй байна.';
+const RATE_LIMITED_DAILY =
+  'Урьдчилсан мэдээний үйлчилгээнд өнөөдөр хэт олон хүсэлт ирсэн тул маргааш хүртэл хариу өгөхгүй. Маргааш дахин оролдоно уу.';
 
 /** What happened, in words, including when the planner tries again by itself. */
 export function forecastErrorText(f: ForecastFailure): string {
   if (f.kind === 'rate-limited') {
     if (f.retryAt !== undefined) return `${RATE_LIMITED} ${formatTime(f.retryAt)} цагт автоматаар дахин татна.`;
-    if (f.limit === 'daily') return `${RATE_LIMITED} Өнөөдрийн хязгаар дууссан тул маргааш дахин оролдоно уу.`;
+    if (f.limit === 'daily') return RATE_LIMITED_DAILY;
     if (f.limit === 'hourly') return `${RATE_LIMITED} Хэсэг хугацааны дараа дахин оролдоно уу.`;
   }
   return FORECAST_ERROR[f.kind];
 }
 
-/** False when a retry button would be pointless: offline, or a retry is already scheduled. */
+/**
+ * False when a retry button would be pointless: offline, a retry already
+ * scheduled, or the service's daily limit used up (it answers again tomorrow).
+ */
 export function forecastRetryable(f: ForecastFailure): boolean {
+  if (f.kind === 'rate-limited' && f.limit === 'daily') return false;
   return f.kind !== 'offline' && f.retryAt === undefined;
 }
 
+/* ------------------------------------------------------------------ */
+/* Moments inside a sentence                                           */
+/* ------------------------------------------------------------------ */
+
+/** The genitive ending after a day of the month, as the number is read: 1, 4, 9 (нэг, дөрөв, ес) take «ний». */
+export function dayGenitive(day: number): string {
+  const last = day % 10;
+  return last === 1 || last === 4 || last === 9 ? 'ний' : 'ны';
+}
+
+/** «2026 оны 12-р сарын 6» → «2026 оны 12-р сарын 6-ны»; «12-р сарын 21» → «12-р сарын 21-ний». */
+export function dateGenitive(date: string): string {
+  const m = /(\d+)$/.exec(date);
+  return m ? `${date}-${dayGenitive(Number(m[1]))}` : date;
+}
+
 /**
- * A forecast the service worker answered from its cache because the network
- * failed: say when it was fetched, and why it is not newer.
+ * A moment inside a sentence, its day before its time (the results' own day
+ * words, src/features/planner/results/when.ts): «өнөөдөр 08:34», «маргааш
+ * 07:00», «өчигдөр 22:10», «пүрэв гарагийн 07:00»; further away the date
+ * without a weekday: «12-р сарын 7-ны 08:29». Followed by «цагт», «цаг» or a
+ * bracket, never by a case ending of its own.
+ */
+export function momentInline(t: number, now: number): string {
+  const d = dayDiff(t, now);
+  if (d >= -1 && d <= 6) return whenInline(t, now, true);
+  return `${dateGenitive(formatDateShort(t))} ${formatTime(t)}`;
+}
+
+/**
+ * A forecast the service worker answered from its stored copy: online when
+ * the service failed (rate limit, server trouble), or offline. Says when it
+ * was fetched, and why it is not newer. Online it shares two phone lines with
+ * «Дахин оролдох» (a stored copy is at most 6 h old, so the day is «өнөөдөр»
+ * or «өчигдөр»), the room the summary holds for it; it sits under the
+ * forecast's own finding, so «мэдээ» needs no «урьдчилсан».
  */
 export function forecastFromCache(fetchedAt: number, now: number, online: boolean): string {
-  const why = online
-    ? 'Урьдчилсан мэдээний үйлчилгээнээс шинэ мэдээ ирээгүй тул'
-    : 'Интернэт холболтгүй тул';
-  return `${why} ${formatWhenInline(fetchedAt, now)} цагт татсан урьдчилсан мэдээг харуулж байна.`;
+  const at = momentInline(fetchedAt, now);
+  return online
+    ? `Шинэ мэдээ ирээгүй тул ${at} цагт татсан мэдээг харуулж байна.`
+    : `Интернэт холболтгүй тул ${at} цагт татсан урьдчилсан мэдээг харуулж байна.`;
 }
 
 export const GEO_ERROR: Record<GeoErrorKind, string> = {
@@ -132,8 +184,7 @@ export const OUTSIDE_POINT = 'Холбоос дахь цэг Монгол Улс
 export const MY_POSITION = 'Миний байршил';
 
 /** Offline, with the road network already on the device. */
-export const OFFLINE =
-  'Интернэт холболтгүй байна. Өмнө татсан замын сүлжээгээр зам тооцоолно, харин урьдчилсан мэдээ шинэчлэгдэхгүй.';
+export const OFFLINE = 'Интернэт холболтгүй байна. Зам тооцоолно, харин урьдчилсан мэдээ шинэчлэгдэхгүй.';
 /** Offline, before the road network was needed: it is not known yet whether it is stored. */
 export const OFFLINE_GENERIC = 'Интернэт холболтгүй байна. Урьдчилсан мэдээ, газрын зураг шинэчлэгдэхгүй.';
 export const BACK_ONLINE = 'Интернэт холболт сэргэлээ.';
@@ -142,7 +193,7 @@ export const ROUTING = 'Зам тооцоолж байна.';
 export const FORECAST_LOADING = 'Цаг агаарын урьдчилсан мэдээг татаж байна.';
 export const FORECAST_READY = 'Замын дагуух цаг агаарын урьдчилсан мэдээ ирлээ.';
 export const GRAPH_ONCE =
-  'Татсаны дараа интернэтгүй үед ч зам тооцоолно. Замын мэдээллийг долоо хоног бүр шинэчилдэг тул долоо хоногт нэг удаа дахин татна.';
+  'Нэг удаа татсаны дараа интернэтгүй үед ч зам тооцоолно. Замын мэдээлэл долоо хоног бүр шинэчлэгддэг тул долоо хоногт нэг удаа шинийг нь татна.';
 export const GRAPH_THEN_ROUTE = 'Татагдмагц замыг тооцоолно.';
 export const RETRY = 'Дахин оролдох';
 /** The results chunk (strip, departures, timeline …) did not arrive. */
@@ -152,7 +203,10 @@ export const LOCATING = 'Байршлыг тогтоож байна.';
 /** Departure picker notes (Ulaanbaatar time; coverage; a past time from a link). */
 export const UB_TIME = 'Улаанбаатарын цагаар.';
 export const BEYOND_FORECAST = 'Урьдчилсан мэдээ энэ өдрийг хамрахгүй тул цаг агаарыг харуулахгүй. Зам болон харанхуйд явах хугацааг тооцоолно.';
-export const PAST_DEPARTURE = 'Холбоос дахь гарах цаг өнгөрсөн тул ойрын бүтэн цагаар тооцоолсон.';
+/** A link's departure that had already passed, named: «Холбоос дахь гарах цаг (өнөөдөр 08:00) өнгөрсөн тул …». */
+export function pastDeparture(linkT: number, now: number): string {
+  return `Холбоос дахь гарах цаг (${momentInline(linkT, now)}) өнгөрсөн тул дараагийн бүтэн цагаар тооцоолсон.`;
+}
 export const DAYS_COVERED = 'Урьдчилсан мэдээ хамрах өдрүүд';
 export const DAYS_NOT_COVERED = 'Урьдчилсан мэдээ хамрахгүй өдрүүд';
 
@@ -173,13 +227,28 @@ export function graphWait(bytes: number | null): string {
   return `Замын сүлжээг${size} татаж байна. ${GRAPH_THEN_ROUTE}`;
 }
 
-export function routeFound(distanceM: number, durationS: number): string {
-  return `Зам олдлоо: ${formatDistance(distanceM)}, замд ${formatDuration(durationS)}.`;
+/** «Маргааш 10:26 цагт хүрнэ.», «Пүрэв гарагийн 02:10 цагт хүрнэ.»: the arrival with its day. */
+export function arrivalSentence(arrival: number, now: number): string {
+  return `${capitalize(momentInline(arrival, now))} цагт хүрнэ.`;
 }
 
-/** Said after the departure changes: the new departure, the arrival, and the main finding. */
-export function departureChanged(departureText: string, arrival: number, finding: string | null): string {
-  const base = `Гарах цаг: ${departureText}. Хүрэх: ${formatTime(arrival)}.`;
+/** «Зам олдлоо: 776 км, замд 11 цаг 27 мин. Өнөөдөр 20:26 цагт хүрнэ.» (the arrival once the plan is laid out). */
+export function routeFound(distanceM: number, durationS: number, arrival: number | null, now: number): string {
+  const found = `Зам олдлоо: ${formatDistance(distanceM)}, замд ${formatDuration(durationS)}.`;
+  return arrival === null ? found : `${found} ${arrivalSentence(arrival, now)}`;
+}
+
+/** The forecast arrived, and what it says for the trip (the summary's headline). */
+export function forecastReady(finding: string | null): string {
+  return finding ? `${FORECAST_READY} ${finding}` : FORECAST_READY;
+}
+
+/**
+ * Said after the departure changes: the new departure, the arrival with its
+ * day, and the main finding. «Гарах цаг: өнөөдөр 23:00. Маргааш 10:26 цагт хүрнэ. …»
+ */
+export function departureChanged(departure: number, arrival: number, now: number, finding: string | null): string {
+  const base = `Гарах цаг: ${momentInline(departure, now)}. ${arrivalSentence(arrival, now)}`;
   return finding ? `${base} ${finding}` : base;
 }
 

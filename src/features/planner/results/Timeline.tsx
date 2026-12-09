@@ -5,19 +5,32 @@
  * changes; villages and fuel on the open road as short lines, each with its
  * own time and kilometre. Built from timelineRows().
  *
- * Facts are inline blocks, so a line breaks only between whole facts and
- * a «·» always starts the fact it introduces.
+ * Facts are inline blocks, so a line breaks only between whole facts; a «·»
+ * is joined to the fact before it by a no-break space, so it ends a line and
+ * never starts one.
  */
 
 import { Fragment, type ComponentChildren } from 'preact';
 import type { Place, TimelineStop } from '../../../contracts';
-import { formatElevation, formatKm, formatKmRange, formatTemp, formatTime, hazardPeak, placeSubtitle } from '../../../lib/format';
+import {
+  NBSP,
+  formatElevation,
+  formatKm,
+  formatKmRange,
+  formatTemp,
+  formatTime,
+  hazardEdge,
+  hazardPeak,
+  hazardTone,
+  placeSubtitle,
+} from '../../../lib/format';
 import { HazardChip } from '../../../ui/HazardChip';
 import type { ForecastState } from '../controller';
 import {
   brandNames,
   conditionsFacts,
   fuelCount,
+  kmSpan,
   rowRange,
   stationName,
   stretchLength,
@@ -26,6 +39,7 @@ import {
   type TimelineRow,
 } from './logic';
 import { linkAttrs, useLinkGroup, useLinked, useRevealNearest } from './link';
+import { Swatch } from './marks';
 import { dayHeading, dayName } from './when';
 
 interface Props {
@@ -68,10 +82,12 @@ function stopSub(stop: TimelineStop): string {
   return '';
 }
 
+/** Closes a fact that another follows in a «·» list: the dot stays on the fact's line. */
+const DOT = `${NBSP}·`;
+
 /**
- * Facts as unbreakable pieces with a break opportunity between them. With
- * `dot`, «· » opens every fact after the first; otherwise «, » closes every
- * fact before the last.
+ * Facts as unbreakable pieces with a break opportunity between them. Every
+ * fact before the last ends with its separator: « ·» with `dot`, else «,».
  */
 function Facts({ parts, dot = false, cls = '' }: { parts: readonly ComponentChildren[]; dot?: boolean; cls?: string }) {
   return (
@@ -80,9 +96,8 @@ function Facts({ parts, dot = false, cls = '' }: { parts: readonly ComponentChil
         <Fragment key={i}>
           {i > 0 && ' '}
           <span class={`tl__fact${cls ? ` ${cls}` : ''}`}>
-            {dot && i > 0 && '· '}
             {p}
-            {!dot && i < parts.length - 1 && ','}
+            {i < parts.length - 1 && (dot ? DOT : ',')}
           </span>
         </Fragment>
       ))}
@@ -93,8 +108,9 @@ function Facts({ parts, dot = false, cls = '' }: { parts: readonly ComponentChil
 const subParts = (sub: string) => sub.split(', ');
 
 /**
- * «■ 3 ШТС · Петровис, Шунхлай», «■ 4 ШТС, Хонгор орчим · …» (the place unless
- * the line already names it), one fact per brand so a line breaks between them.
+ * «□ 3 ШТС · Петровис, Шунхлай», «□ 4 ШТС, Хонгор орчим · …» (the place unless
+ * the line already names it), one fact per brand so a line breaks between
+ * them. The open square is the map's mark for a station.
  */
 function FuelBit({ g, named }: { g: FuelGroup; named: boolean }) {
   const { names, more } = brandNames(
@@ -104,13 +120,14 @@ function FuelBit({ g, named }: { g: FuelGroup; named: boolean }) {
   const head = named && g.label ? `${fuelCount(g.stations.length)}, ${g.label}` : fuelCount(g.stations.length);
   const brands = names.map((n, i) => {
     const lastOne = i === names.length - 1;
-    return `${i === 0 ? '· ' : ''}${n}${lastOne ? (more ? ' гэх мэт' : '') : ','}`;
+    return `${n}${lastOne ? (more ? ' гэх мэт' : '') : ','}`;
   });
   return (
     <span class="tl__fuel">
       <span class="tl__fact">
         <span class="tl__fuel-mark" aria-hidden="true" />
         {head}
+        {brands.length > 0 && DOT}
       </span>
       {brands.map((b, i) => (
         <Fragment key={i}>
@@ -126,7 +143,7 @@ function FuelBit({ g, named }: { g: FuelGroup; named: boolean }) {
 function villageNames(villages: readonly TimelineStop[]): string[] {
   const names = villages.map((v) => v.label);
   if (names.length <= 3) return names;
-  return [...names.slice(0, 2), `болон өөр ${names.length - 2} суурин`];
+  return [...names.slice(0, 2), `болон өөр ${names.length - 2}${NBSP}суурин`];
 }
 
 function Time({ t }: { t: number }) {
@@ -194,14 +211,21 @@ function StopRow({ row }: { row: Extract<TimelineRow, { type: 'stop' }> }) {
 }
 
 function FoldRow({ row }: { row: Extract<TimelineRow, { type: 'fold' }> }) {
-  const km = row.toM - row.fromM >= 1000 ? formatKmRange(row.fromM, row.toM) : formatKm(row.fromM);
+  const km = kmSpan(row.fromM, row.toM).text;
   const own = new Set(row.villages.map((v) => v.label));
   const names = villageNames(row.villages);
+  // A range is stacked in the narrow time column: the dash ends the first line, never starts the second.
   return (
     <li class="tl__row tl__row--fold" {...linkAttrs(rowRange(row))}>
       <span class="tl__time num">
-        {formatTime(row.time)}
-        {row.endTime !== null && <span class="tl__until">–{formatTime(row.endTime)}</span>}
+        {row.endTime !== null ? (
+          <>
+            <span class="tl__from">{formatTime(row.time)}–</span>
+            <span class="tl__until">{formatTime(row.endTime)}</span>
+          </>
+        ) : (
+          formatTime(row.time)
+        )}
       </span>
       <span class="tl__mark" aria-hidden="true" />
       <p class="tl__name">
@@ -253,10 +277,12 @@ function Row({ row, now }: { row: TimelineRow; now: number }) {
         </EventRow>
       );
     case 'hazard': {
+      // Each kind with its own verb («Салхи ширүүснэ», «Цас орохоо болино»); the colour of its strip lane as the mark.
       const s = row.span;
       const parts: ComponentChildren[] = [
         <>
-          <HazardChip kind={s.kind} severe={s.severe} /> {row.edge === 'start' ? 'эхэлнэ' : 'дуусна'}
+          <Swatch tone={hazardTone(s.kind, s.severe)} />
+          {hazardEdge(s.kind, s.severe, row.edge)}
         </>,
       ];
       if (row.edge === 'start') {

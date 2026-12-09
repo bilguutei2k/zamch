@@ -79,6 +79,36 @@ export function labelPriority(kind: MarkKind, place: { kind: string; name: strin
   return 100 + size;
 }
 
+/** Labels keep this far from the map's left and right, and top and bottom edges, px. */
+const EDGE_X = 8;
+const EDGE_Y = 4;
+/** Half the length of the bar across each end of a pointed-at stretch, px. */
+const TICK_HALF = 13;
+/** A pointed-at stretch shorter than this on screen is marked as a point, px. */
+const MIN_STRETCH_PX = 24;
+
+const round1 = (v: number) => Math.round(v * 10) / 10;
+
+/** Bars across the route at the given distances (the ends of a pointed-at stretch), as path data. */
+function tickPath(route: Route, view: View, at: readonly number[]): string {
+  const total = route.cumDistM[route.cumDistM.length - 1] ?? 0;
+  // About 4 px of route either side gives the direction.
+  const lat = route.bbox[1];
+  const mPerPx = (111_320 * Math.cos((lat * Math.PI) / 180)) / view.k;
+  const step = Math.max(10, 4 * mPerPx);
+  let d = '';
+  for (const m of at) {
+    const [x0, y0] = project(view, ...pointAtDist(route, Math.max(0, m - step)));
+    const [x1, y1] = project(view, ...pointAtDist(route, Math.min(total, m + step)));
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    if (len < 1e-6) continue;
+    const [nx, ny] = [-(y1 - y0) / len, (x1 - x0) / len];
+    const [x, y] = project(view, ...pointAtDist(route, m));
+    d += `M${round1(x - nx * TICK_HALF)} ${round1(y - ny * TICK_HALF)}L${round1(x + nx * TICK_HALF)} ${round1(y + ny * TICK_HALF)}`;
+  }
+  return d;
+}
+
 /** Outer radii of the marks (circle plus outline), px. */
 const R_END = 7;
 const R_STOP = 4.5;
@@ -132,18 +162,19 @@ export function Overview(props: Props) {
   const spans = trip?.spans;
   const stops = trip?.stops;
 
-  // The view follows the size and the route, never the plan.
+  // The view follows the size and the route, never the plan. A long route spans
+  // about four fifths of the width: the end labels grow inward (towardOrder).
   const view: View = useMemo(() => {
     if (route) {
-      const side = Math.min(64, Math.round(width * 0.12)) + 12;
+      const side = Math.max(28, Math.round(width * 0.1));
       return fitView(atLeast(route.bbox, 1.6), width, height, {
-        top: insetTop + 20,
-        bottom: insetBottom + 16,
+        top: insetTop + 24,
+        bottom: insetBottom + 20,
         left: side,
         right: side,
       });
     }
-    const pad = Math.max(8, Math.round(Math.min(width, height) * 0.04));
+    const pad = Math.max(12, Math.round(Math.min(width, height) * 0.04));
     return fitView(countryBBox(outline), width, height, { top: pad, right: pad, bottom: pad, left: pad });
   }, [route, outline, width, height, insetTop, insetBottom]);
 
@@ -165,14 +196,25 @@ export function Overview(props: Props) {
 
   const routePx = useMemo(() => (route ? routePixels(route, view) : null), [route, view]);
 
-  // Desktop: the point or stretch the results column points at, drawn as on the detail map.
+  // Desktop: the point or stretch the results column points at, drawn as on the detail map:
+  // a wash in the focus colour with a bar across each end, or a ring.
   const focus = useRouteFocus();
   const linked = !!focus && typeof matchMedia === 'function' && matchMedia(LINKED_QUERY).matches;
   const focusMark = useMemo(() => {
     if (!route || !focus || !linked) return null;
     const total = route.cumDistM[route.cumDistM.length - 1] ?? 0;
     const a = Math.max(0, Math.min(total, focus.fromM));
-    if (focus.toM !== undefined && focus.toM - a > 1) return { band: pathData(view, [sliceByDist(route, a, Math.min(total, focus.toM))], false) };
+    if (focus.toM !== undefined && focus.toM - a > 1) {
+      const b = Math.min(total, focus.toM);
+      const [ax, ay] = project(view, ...pointAtDist(route, a));
+      const [bx, by] = project(view, ...pointAtDist(route, b));
+      // Too short on screen for its two end bars to stand apart: a ring at its middle.
+      if (Math.hypot(ax - bx, ay - by) < MIN_STRETCH_PX) {
+        const [x, y] = project(view, ...pointAtDist(route, (a + b) / 2));
+        return { x, y };
+      }
+      return { band: pathData(view, [sliceByDist(route, a, b)], false), ticks: tickPath(route, view, [a, b]) };
+    }
     const [x, y] = project(view, ...pointAtDist(route, a));
     return { x, y };
   }, [route, focus, linked, view]);
@@ -209,6 +251,17 @@ export function Overview(props: Props) {
       add('end', 'end0', at[0][0], at[0][1], R_END, label, sz(13), 600, labelPriority('end', null, 0));
     } else {
       ends.forEach((e, i) => add('end', `end${i}`, at[i][0], at[i][1], R_END, e.label, sz(13), 600, labelPriority('end', null, i)));
+      // With a route, each end's label grows towards the middle of the route, never past its end.
+      if (route && at.length === 2) {
+        const [x0, y0, x1, y1] = [Math.min(at[0][0], at[1][0]), Math.min(at[0][1], at[1][1]), Math.max(at[0][0], at[1][0]), Math.max(at[0][1], at[1][1])];
+        const [cx, cy] = project(view, (route.bbox[0] + route.bbox[2]) / 2, (route.bbox[1] + route.bbox[3]) / 2);
+        out.forEach((m, i) => {
+          const [x, y] = at[i];
+          const tx: -1 | 1 = x1 - x0 > 1 ? (x <= (x0 + x1) / 2 ? 1 : -1) : x <= cx ? 1 : -1;
+          const ty: -1 | 1 = y1 - y0 > 1 ? (y <= (y0 + y1) / 2 ? 1 : -1) : y <= cy ? 1 : -1;
+          m.item.toward = { x: tx, y: ty };
+        });
+      }
     }
 
     if (route && stops) {
@@ -246,7 +299,8 @@ export function Overview(props: Props) {
     () =>
       placeLabels(
         marks.map((m) => m.item),
-        { x0: 2, y0: 2, x1: width - 2, y1: height - 2 },
+        // No label nearer the map's edge than this: one that touches it reads as cut.
+        { x0: EDGE_X, y0: EDGE_Y, x1: width - EDGE_X, y1: height - EDGE_Y },
         obstacles,
         routePx ? [routePx] : [],
       ),
@@ -269,14 +323,15 @@ export function Overview(props: Props) {
 
       {lines && (
         <g class="ov__trip">
-          {focusMark && 'band' in focusMark && <path class="ov__focus-band" d={focusMark.band} />}
           {lines.dark.map((d, i) => (
             <path key={`d${i}`} class="ov__dark" d={d} />
           ))}
+          {focusMark && 'band' in focusMark && <path class="ov__focus-band" d={focusMark.band} />}
           <path class="ov__casing" d={lines.casing} />
           {lines.pieces.map((p, i) => (
             <path key={`p${i}`} class={`ov__route ov__route--${p.surface}${TONE_CLASS[p.tone]}`} d={p.d} />
           ))}
+          {focusMark && 'ticks' in focusMark && <path class="ov__focus-tick" d={focusMark.ticks} />}
         </g>
       )}
 

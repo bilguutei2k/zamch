@@ -40,7 +40,9 @@ function checkFuel(v: unknown): FuelStation[] {
 
 /**
  * Downloads meta.json, the graph (GRAPH_FILE), places.json and fuel.json in parallel and
- * builds the engine. Progress counts the graph download (the only large
+ * builds the engine. `pagePlaces`, when given, is the page's own copy of places.json (or
+ * its promise; null from it means: download it after all), so the file is not
+ * downloaded twice. Progress counts the graph download (the only large
  * file); when the server sends no Content-Length, the size recorded in
  * meta.json is used as the total. The phase turns 'stalled' while any of the
  * files has received nothing for STALL_WARN_MS, and 'build' once everything
@@ -50,6 +52,7 @@ export async function loadRoutingData(
   baseUrl: string,
   onProgress?: (p: RoutingLoadProgress) => void,
   opts: LoadOptions = {},
+  pagePlaces?: Place[] | Promise<Place[] | null> | null,
 ): Promise<LoadedData> {
   const ctrl = new AbortController();
   let metaBytes: number | null = null;
@@ -83,7 +86,9 @@ export async function loadRoutingData(
       report();
     },
   });
-  const placesP = fetchJson(baseUrl + 'places.json', common()).then(checkPlaces);
+  const placesP = Promise.resolve(pagePlaces ?? null).then((given) =>
+    given ? checkPlaces({ version: 1, places: given }) : fetchJson(baseUrl + 'places.json', common()).then(checkPlaces),
+  );
   const fuelP = fetchJson(baseUrl + 'fuel.json', common()).then(checkFuel);
   // Avoid unhandled rejections while another download fails first.
   for (const p of [metaP, graphP, placesP, fuelP]) p.catch(() => {});
@@ -115,6 +120,8 @@ export function createRoutingHandler(post: Post, opts: LoadOptions = {}): (req: 
   let loading: Promise<LoadedData> | null = null;
   let loadingUrl = '';
   let data: LoadedData | null = null;
+  /** Hands a load waiting for the page's places (places: 'later') what arrived. */
+  let placesArrived: ((places: Place[] | null) => void) | null = null;
 
   const fail = (id: number, e: unknown) => {
     const err = toRoutingError(e);
@@ -128,14 +135,26 @@ export function createRoutingHandler(post: Post, opts: LoadOptions = {}): (req: 
   return async (req) => {
     try {
       switch (req.type) {
+        case 'places': {
+          placesArrived?.(req.places);
+          placesArrived = null;
+          return;
+        }
         case 'load': {
           if (!loading || loadingUrl !== req.baseUrl) {
             loadingUrl = req.baseUrl;
             data = null;
+            placesArrived?.(null);
+            placesArrived = null;
+            const places =
+              req.places === 'later'
+                ? new Promise<Place[] | null>((resolve) => (placesArrived = resolve))
+                : (req.places ?? null);
             loading = loadRoutingData(
               req.baseUrl,
               (progress) => post({ id: req.id, type: 'progress', progress }),
               opts,
+              places,
             );
             loading.then(
               (d) => (data = d),

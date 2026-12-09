@@ -3,7 +3,9 @@
 **https://bilguutei2k.github.io/zamch/**
 
 A road-trip planner for Mongolia, in Mongolian. Pick any two places in the
-country (or your own position) and it tells you:
+country (or your own position): aimag and soum centres, villages, quarters
+of Улаанбаатар, passes, lakes, border crossings, tourist camps, airports,
+protected areas and sights, 1033 places in all. It tells you:
 
 - the route, distance, driving time, and how many kilometres are paved,
   unpaved or unknown, with an option to prefer paved roads;
@@ -15,8 +17,8 @@ country (or your own position) and it tells you:
 - every known fuel station along the way and the longest stretch without one;
 - the best hours to leave over the next few days: every hour rated
   тохиромжтой / дунд зэрэг / тохиромжгүй by what the road would bring
-  (severe weather, other conditions, a night start, darkness), and the best
-  three in order;
+  (severe weather, other conditions, a night start, darkness), and up to
+  three best options in order, hours that are equally good listed together;
 - ground height along the route (about every 4 km, passes at their own
   height) and the temperature you will meet;
 - a link that opens the same trip, with the forecast recalculated when it is
@@ -26,6 +28,27 @@ Routing runs on the phone. The whole Mongolian road network (about 180,000 km
 from OpenStreetMap, 1.9 MB compressed) downloads once and is searched in a
 Web Worker, so routes keep working with no signal. Only the forecast and the
 detail map need the network. There are no accounts, no server and no API keys.
+
+## Known limits
+
+- **The first plan downloads the whole road network once.** Routing runs on
+  the phone, so the app needs the graph before it can answer: 1.9 MB
+  compressed (`files.graph.bytes` in `public/data/meta.json`: 1 948 177
+  bytes at the 2026-12-05 extract). It starts on idle as soon as one end is
+  chosen, shows its progress, and is kept, so every later plan, and every
+  plan offline, needs no download for routing. The cost of that choice is
+  this first wait, worst on a shared link opened cold on a slow connection.
+  It buys a planner with no server, no accounts and no API keys that keeps
+  routing with no signal. Splitting the graph into a backbone and regional
+  tiles, so the first plan could start sooner, is not done.
+- **The forecast has a shared quota.** Open-Meteo's free tier counts calls
+  per IP address (about 10 000 a day, one per location; a plan asks for
+  20–40), and mobile carriers put many people behind one address. When it
+  runs out the app says so and shows the last stored forecast, if any.
+- **Places come from OpenStreetMap.** A destination OSM does not name
+  (some quarters of Улаанбаатар, such as Нүхт) cannot be searched, and there
+  is no picking a point on the map; your own position works anywhere.
+- **Driving times assume no stops** and normal road conditions.
 
 ## Data
 

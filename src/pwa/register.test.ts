@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { setupServiceWorker } from './register';
+import { createUsedFiles, setupServiceWorker, type UsedFiles } from './register';
 
 class FakeWorker extends EventTarget {
   state: ServiceWorkerState = 'installing';
@@ -40,7 +40,7 @@ class FakeDocument extends EventTarget {
   baseURI = 'https://user.github.io/zamch/index.html?x=1#/tuhai';
 }
 
-function setup(opts: { controlled?: boolean; lowData?: boolean } = {}) {
+function setup(opts: { controlled?: boolean; lowData?: boolean; used?: UsedFiles } = {}) {
   const container = new FakeContainer();
   if (opts.controlled) container.controller = new FakeWorker();
   const document = new FakeDocument();
@@ -55,6 +55,7 @@ function setup(opts: { controlled?: boolean; lowData?: boolean } = {}) {
         reload,
         now: () => clock,
         lowData: () => opts.lowData ?? false,
+        used: opts.used,
       },
       (apply) => updates.push(apply),
     );
@@ -89,6 +90,23 @@ describe('setupServiceWorker', () => {
     t.document.dispatchEvent(new Event('visibilitychange'));
     expect(w.posted).toEqual(['KEEP_USED', 'KEEP_USED']);
     expect(t.container.registration.update).not.toHaveBeenCalled();
+  });
+
+  it('names the files the page has used, when they are used and with every later message', async () => {
+    const used = createUsedFiles();
+    const t = setup({ used });
+    await t.start();
+    used.add('https://user.github.io/zamch/data/graph2.bin.gz');
+    const w = t.container.registration.startInstall();
+    w.become('installed');
+    t.container.changeController(w);
+    const message = { type: 'KEEP_USED', used: ['https://user.github.io/zamch/data/graph2.bin.gz'] };
+    expect(w.posted).toEqual([message]);
+    used.add('https://user.github.io/zamch/data/graph2.bin.gz');
+    expect(w.posted).toHaveLength(1);
+    used.add('https://user.github.io/zamch/assets/engine-1.js');
+    expect(w.posted).toHaveLength(2);
+    expect(w.posted[1]).toEqual({ type: 'KEEP_USED', used: [...message.used, 'https://user.github.io/zamch/assets/engine-1.js'] });
   });
 
   it('offers a waiting update once, activates it on apply, then reloads once', async () => {
