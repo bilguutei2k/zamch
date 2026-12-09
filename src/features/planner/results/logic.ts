@@ -50,6 +50,7 @@ import {
   conditionsChanged,
   mergeSpans,
   hazardOrder,
+  namesNumber,
   rankSpans,
   shownDarkS,
   type Coverage,
@@ -1199,13 +1200,19 @@ export function shareText(s: ShareInput): string {
     const merged = mergeSpans(rankSpans(plan.spans));
     const ranked = sortedCopy(merged, (a, b) => Number(b.severe) - Number(a.severe) || hazardOrder(a.kind) - hazardOrder(b.kind));
     if (ranked.length === 0 && (!cov || cov.state === 'full')) lines.push(ALL_CLEAR);
+    const hazards: string[] = [];
     for (const sp of ranked.slice(0, 3)) {
       const peak = hazardPeak(sp.kind, sp.peak);
       const name = hazardName(sp.kind, sp.severe);
-      lines.push(`${peak ? `${name}, ${peak}` : name} (${formatKmRange(sp.fromDistM, sp.toDistM)}).`);
+      hazards.push(`${peak ? `${name}, ${peak}` : name} (${formatKmRange(sp.fromDistM, sp.toDistM)}).`);
     }
-    if (plan.minTemp !== null) lines.push(`Хамгийн хүйтэн ${formatTemp(plan.minTemp)}.`);
-    if (plan.maxGust !== null && plan.maxGust >= SUMMARY_GUST_MS) lines.push(`Салхи ширүүсэхдээ ${formatWind(plan.maxGust)}.`);
+    lines.push(...hazards);
+    // A hazard line that already gives the coldest or the strongest gust is not repeated.
+    const said = hazards.join(' ');
+    if (plan.minTemp !== null && !namesNumber(said, formatTemp(plan.minTemp))) lines.push(`Хамгийн хүйтэн ${formatTemp(plan.minTemp)}.`);
+    if (plan.maxGust !== null && plan.maxGust >= SUMMARY_GUST_MS && !namesNumber(said, formatWind(plan.maxGust))) {
+      lines.push(`Салхи ширүүсэхдээ ${formatWind(plan.maxGust)}.`);
+    }
   }
   if (s.forecastLoaded && cov && cov.state !== 'full' && cov.state !== 'unknown') {
     lines.push(cov.state === 'none' ? 'Энэ аяллыг урьдчилсан мэдээ хамрахгүй.' : 'Аяллын зарим хэсгийг урьдчилсан мэдээ хамрахгүй.');

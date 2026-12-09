@@ -522,7 +522,7 @@ describe('PlaceIndex: aimag and district names, exact letters, a missed vowel (r
   });
 
   it('names the settlement a lake is reached from', () => {
-    expect(idx.subtitle(idx.byId('lake')!)).toBe('Нуур, Хатгал орчмоос, Хөвсгөл аймаг');
+    expect(idx.subtitle(idx.byId('lake')!)).toBe('Нуур, Хатгал орчим, Хөвсгөл аймаг');
     expect(idx.lakeAccess(idx.byId('lake')!)?.id).toBe('hatgal');
     const far = new PlaceIndex([place({ id: 'l', name: 'Увс нуур', kind: 'lake', lat: 50.12, lon: 92.39, aimag: 'Увс', soum: 'Тариалан' }), place({ id: 't', name: 'Тариалан', kind: 'town', lat: 49.6, lon: 91.8, aimag: 'Увс', soum: 'Тариалан', rank: 70 })]);
     expect(far.subtitle(far.byId('l')!)).toBe('Нуур, Тариалан сум, Увс аймаг');

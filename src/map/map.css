@@ -444,6 +444,12 @@
   cursor: pointer;
 }
 
+/* The visible credits («© OpenStreetMap», about 7em at the button's size) keep
+   their end of the row: a screen too narrow for both wraps the button instead. */
+.map__foot--keyed .map__more {
+  max-width: calc(100% - 7em - var(--s3));
+}
+
 .map__more--held {
   visibility: hidden;
 }

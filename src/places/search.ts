@@ -635,7 +635,7 @@ export class PlaceIndex implements PlaceSearch {
    *
    * A lake reached from a settlement on its shore (lakeAccess) says so:
    *
-   *   Хөвсгөл нуур — Нуур, Хатгал орчмоос, Хөвсгөл аймаг
+   *   Хөвсгөл нуур — Нуур, Хатгал орчим, Хөвсгөл аймаг
    */
   subtitle(place: Place): string {
     const cached = this.subtitles.get(place.id);
@@ -644,7 +644,7 @@ export class PlaceIndex implements PlaceSearch {
     const access = this.lakeAccess(place);
     if (access) {
       const where = place.aimag === 'Улаанбаатар' ? place.aimag : place.aimag ? `${place.aimag} аймаг` : '';
-      base = [`Нуур, ${access.name} орчмоос`, where].filter(Boolean).join(', ');
+      base = [`Нуур, ${access.name} орчим`, where].filter(Boolean).join(', ');
     }
     const noun = kindNoun(place);
     if (noun && !base.startsWith(noun)) base = base ? `${noun}, ${base}` : noun;

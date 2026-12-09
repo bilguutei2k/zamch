@@ -96,7 +96,7 @@ export function AboutPage() {
               <tr>
                 <th scope="col">Замын ангилал</th>
                 <th scope="col" class="num">
-                  Хатуу хучилт
+                  Хатуу хучилттай
                 </th>
                 <th scope="col" class="num">
                   Шороон
@@ -342,7 +342,7 @@ export function AboutPage() {
           </li>
           <li>Сүүлд хайсан аяллыг зөвхөн энэ хөтөч дээр хадгална.</li>
           <li>
-            Хуваалцах холбоосонд гарах, хүрэх цэг багтана. Аль нэг талбарт «Миний байршил» сонгосон бол холбоост
+            Хуваалцах холбоост гарах, хүрэх цэг багтана. Аль нэг талбарт «Миний байршил» сонгосон бол холбоост
             таны байршил ойролцоогоор 10{NBSP}м нарийвчлалтай орно.
           </li>
         </ul>
@@ -380,7 +380,7 @@ export function AboutPage() {
             </a>
             .
           </li>
-          <li>Газрын зураг харуулагч: MapLibre GL JS, BSD-3-Clause.</li>
+          <li>Газрын зургийн сан: MapLibre GL JS, BSD-3-Clause.</li>
           <li>Үсгийн хэлбэр: IBM Plex Sans, SIL Open Font License 1.1.</li>
         </ul>
       </section>

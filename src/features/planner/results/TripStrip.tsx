@@ -355,7 +355,7 @@ function StripText({ plan, route, forecast, coverage, now }: StripProps) {
                     </>
                   ) : (
                     <>
-                      нийт <span class="num">{row.total}</span>, хэсэг хэсгээр
+                      хэсгүүд нийт <span class="num">{row.total}</span>
                     </>
                   ))}
                 {i < rows.length - 1 ? '; ' : ''}

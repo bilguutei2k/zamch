@@ -310,8 +310,9 @@ function ProfileChart({
   const spacing = dense ? denseSpacingKm(dense.spacingM) : forecast ? sampleSpacingKm(forecast.points) : null;
   const when = (t: number) => etaText(t, plan.departure, now);
   // «Баруунбүрэн орчимд −27° (314 км, 16:00)»; the start needs no distance.
+  // An end already named «Хужирт орчим» only takes the case ending.
   const extremeText = (e: TempExtreme) =>
-    `${e.place ? `${e.place} орчимд ` : ''}${formatTemp(e.temp)} (${e.distM >= 500 ? `${formatKm(e.distM)}, ` : ''}${when(e.eta)})`;
+    `${e.place ? (e.place.endsWith(' орчим') ? `${e.place}д ` : `${e.place} орчимд `) : ''}${formatTemp(e.temp)} (${e.distM >= 500 ? `${formatKm(e.distM)}, ` : ''}${when(e.eta)})`;
 
   return (
     <>

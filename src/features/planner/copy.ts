@@ -205,7 +205,7 @@ export const LOCATING = 'Байршлыг тогтоож байна.';
 
 /** Departure picker notes (Ulaanbaatar time; coverage; a past time from a link). */
 export const UB_TIME = 'Улаанбаатарын цагаар.';
-export const BEYOND_FORECAST = 'Урьдчилсан мэдээ энэ өдрийг хамрахгүй тул цаг агаарыг харуулахгүй. Зам болон харанхуйд явах хугацааг тооцоолно.';
+export const BEYOND_FORECAST = 'Урьдчилсан мэдээ энэ өдрийг хамрахгүй тул цаг агаарыг харуулахгүй. Замыг тооцоолж, харанхуйд явах хугацааг харуулна.';
 /** A link's departure that had already passed, named: «Холбоос дахь гарах цаг (өнөөдөр 08:00) өнгөрсөн тул …». */
 export function pastDeparture(linkT: number, now: number): string {
   return `Холбоос дахь гарах цаг (${momentInline(linkT, now)}) өнгөрсөн тул дараагийн бүтэн цагаар тооцоолсон.`;

@@ -753,13 +753,29 @@ describe('shareText', () => {
     expect(lines[1]).toBe('Гарах: 1-р сарын 12, Даваа, 07:00.');
     expect(lines[3]).toBe('776 км, замд зогсолтгүй 10 цаг.');
     expect(lines).toContain('Их хүйтэн, -31° хүртэл (0–1 км).');
-    expect(lines).toContain('Хамгийн хүйтэн -31°.');
+    // The hazard line already gives −31°; the coldest is not said twice.
+    expect(text).not.toContain('Хамгийн хүйтэн');
     expect(text).not.toContain('Салхи ширүүсэхдээ');
     expect(lines).toContain('Харанхуйд 2 цаг.');
     expect(lines.at(-1)).toBe('https://example.org/#/?a=1&b=2');
     // Every line between the title and the link is a sentence.
     for (const l of lines.slice(1, -1)) expect(l.endsWith('.')).toBe(true);
     expect(text).not.toContain('Хатуу хучилттай замаар');
+  });
+
+  it('gives the coldest and the strongest gust when no hazard line has them', () => {
+    const text = shareText({
+      fromLabel: 'A',
+      toLabel: 'B',
+      plan: plan({ spans: [span({ kind: 'cold', peak: -31 })], minTemp: -33, maxGust: 16 }),
+      distanceM: 776_000,
+      forecastLoaded: true,
+      coverage: full,
+      url: '',
+    });
+    const lines = plain(text).split('\n');
+    expect(lines).toContain('Хамгийн хүйтэн -33°.');
+    expect(lines).toContain('Салхи ширүүсэхдээ 16 м/с.');
   });
 
   it('says the route is the paved-only choice', () => {

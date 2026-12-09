@@ -500,3 +500,13 @@ export function pavedComparison(
         : '';
   return `Хамгийн хурдан замаас ${parts.join(', ')}.${gain}`;
 }
+
+/** `needle` appears in `text` as a whole number (not as the tail of a longer one: «−3°» in «−31°»). */
+export function namesNumber(text: string, needle: string): boolean {
+  let i = text.indexOf(needle);
+  while (i >= 0) {
+    if (i === 0 || !/\d/.test(text.charAt(i - 1))) return true;
+    i = text.indexOf(needle, i + 1);
+  }
+  return false;
+}

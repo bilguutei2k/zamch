@@ -40,6 +40,7 @@ import type { ForecastState } from '../controller';
 import {
   extremesLine,
   headline,
+  namesNumber,
   pavedComparison,
   shownDarkS,
   surfaceShares,
@@ -91,7 +92,7 @@ export function mayRunLong(a: { lat: number; lon: number } | null, b: { lat: num
 }
 
 /** The line under the numbers of a trip over LONG_TRIP_S, whose times assume no stop. */
-export const LONG_TRIP_NOTE = 'Зогсолтгүй явбал. Ийм урт замд хоноглох хэрэгтэй тул үүнээс хожуу хүрнэ.';
+export const LONG_TRIP_NOTE = 'Зогсолтгүй явахаар тооцсон. Ийм урт замд хоноглох тул үүнээс хожуу хүрнэ.';
 
 export interface SummaryEnds {
   /** Display names of the two ends, for the snap notes. */
@@ -300,22 +301,12 @@ function WxNote({ tone, onRetry, children }: { tone: 'error' | 'quiet'; onRetry?
   );
 }
 
-/** `needle` appears in `text` as a whole number (not as the tail of a longer one: «−3°» in «−31°»). */
-function names(text: string, needle: string): boolean {
-  let i = text.indexOf(needle);
-  while (i >= 0) {
-    if (i === 0 || !/\d/.test(text.charAt(i - 1))) return true;
-    i = text.indexOf(needle, i + 1);
-  }
-  return false;
-}
-
 function Headline({ plan, coverage, now }: { plan: TripPlan; coverage: Coverage; now: number }) {
   const h = headline(plan, coverage, now);
   // «Хэт хүйтэн: …, −30° хүртэл.» already names the coldest; the extremes line
   // then says only what the headline does not.
-  const minTemp = plan.minTemp !== null && names(h.text, formatTemp(plan.minTemp)) ? null : plan.minTemp;
-  const maxGust = plan.maxGust !== null && names(h.text, formatWind(plan.maxGust)) ? null : plan.maxGust;
+  const minTemp = plan.minTemp !== null && namesNumber(h.text, formatTemp(plan.minTemp)) ? null : plan.minTemp;
+  const maxGust = plan.maxGust !== null && namesNumber(h.text, formatWind(plan.maxGust)) ? null : plan.maxGust;
   const extremes = extremesLine({ minTemp, maxGust }, coverage);
   return (
     <>

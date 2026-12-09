@@ -210,8 +210,8 @@ Two layers of map, so there is never a blank box:
   forecast from the stored copy while online) moves the map down once, by a
   line or two. The two number columns start at the same x in every state.
   The arrival in Ховд time sits on the «Хүрэх» line (screen readers hear the
-  Улаанбаатар time first). A trip over 14 hours gets «Зогсолтгүй явбал. Ийм
-  урт замд хоноглох хэрэгтэй тул үүнээс хожуу хүрнэ.» under the numbers. A final
+  Улаанбаатар time first). A trip over 14 hours gets «Зогсолтгүй явахаар
+  тооцсон. Ийм урт замд хоноглох тул үүнээс хожуу хүрнэ.» under the numbers. A final
   state (no route, offline without the road network) drops the placeholder
   dashes and their height and keeps only what happened: no answer is coming
   to fill the space, and a blank band reads as something missing. A forecast

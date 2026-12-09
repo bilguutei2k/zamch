@@ -78,7 +78,7 @@ checked by the validator (no Latin letters, capitalised, duplicates merged).
   longer or without a matching ref stays «хучилт тодорхойгүй».
 - **Lakes on their shore** (`places.py`): a lake is placed on its shore
   point nearest a settlement within 3 km of the water (the place it is
-  reached from, «Нуур, Хатгал орчмоос, Хөвсгөл аймаг» when that settlement
+  reached from, «Нуур, Хатгал орчим, Хөвсгөл аймаг» when that settlement
   is within 3.5 km), else on the shore point nearest a road of the graph
   (Хөвсгөл нуур at Хатгал; Увс нуур on its shore nearest a road).
 - **Places the app cannot reach** (more than 25 km from the road network)
